@@ -59,15 +59,20 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
             checked.append(v.claim)
     disputed: list[dict] = []
     if judge is not None and judge_mode != "off" and not reasons:
-        kept = []
+        kept, ask = [], []
         for c in checked:
             if judge_mode == "interpretive" and (c["kind"] not in INTERPRETIVE or c["claim"] in by_rules):
                 # rule-made claims are derived by code from the cited lines; the judge is for the model's
                 kept.append(c)
-                continue
-            texts = [store.preview(ci["ev"], 3000) for ci in c["cites"]]
-            (disputed if judge.judge(c, texts) is False else kept).append(c)
-        checked = kept
+            else:
+                ask.append(c)
+        if ask and hasattr(judge, "judge_all"):  # one call for the task's claims
+            texts = list(dict.fromkeys(store.preview(ci["ev"], 3000) for c in ask for ci in c["cites"]))
+            verdicts = judge.judge_all(ask, texts)
+        else:
+            verdicts = [judge.judge(c, [store.preview(ci["ev"], 3000) for ci in c["cites"]]) for c in ask]
+        disputed = [c for c, v in zip(ask, verdicts) if v is False]
+        checked = [c for c in checked if not any(c is d for d in disputed)]  # keep the claims' order
         if not checked:
             reasons.append("the entailment check disputed every claim")
     if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked):

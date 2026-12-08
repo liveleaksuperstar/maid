@@ -137,6 +137,11 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     rules-only regions queued behind them. Claims are now posted with `by: rules|model`, and in
     interpretive mode only the model's interpretive claims go to the judge. `--judge all`
     still judges everything.
+32. **One judge call per task**, not per claim: the HTTP judge receives the task's claims as a
+    numbered list and returns one verdict each (schema-fixed length); a malformed answer counts
+    as no opinion. Fewer calls on a busy slot; the risk is a verdict landing on the wrong
+    number, which the fixed-length schema and short lists (at most 4 model claims) keep small.
+    Also fixed: `MAID_API_KEY` was never sent (the header line had slipped out of `__init__`).
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 

@@ -29,6 +29,11 @@ class ModelError(Exception):
     pass
 
 
+JUDGE_SYSTEM = ("You check reverse-engineering claims against tool output. Answer supported=true only if the "
+                "evidence shows what the claim says. If the claim goes beyond the evidence, contradicts it, or "
+                "draws a conclusion the numbers do not support, answer false.")
+
+
 class OpenAICompatModel:
     def __init__(
         self,
@@ -46,6 +51,8 @@ class OpenAICompatModel:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.session = requests.Session()
+        if api_key:
+            self.session.headers["Authorization"] = f"Bearer {api_key}"
 
     def slots(self) -> int | None:
         """Parallel request slots the server offers (llama-server /props), or None if unknown."""
@@ -56,8 +63,6 @@ class OpenAICompatModel:
         except (requests.RequestException, ValueError, AttributeError):
             return None
         return n if isinstance(n, int) and 0 < n <= 64 else None
-        if api_key:
-            self.session.headers["Authorization"] = f"Bearer {api_key}"
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None) -> dict:
         body = {
@@ -83,13 +88,33 @@ class OpenAICompatModel:
     def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
         return self._chat(messages, schema)
 
+    def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
+        """One call for a task's claims: one model call instead of one per claim on a busy slot."""
+        if len(claims) == 1:
+            return [self.judge(claims[0], evidence)]
+        n = len(claims)
+        schema = {"type": "object", "properties": {"supported": {
+            "type": "array", "items": {"type": "boolean"}, "minItems": n, "maxItems": n}},
+            "required": ["supported"], "additionalProperties": False}
+        listed = "\n".join(f"{k + 1}. {c['claim']}" for k, c in enumerate(claims))
+        msgs = [
+            {"role": "system", "content": JUDGE_SYSTEM + " Give one verdict per claim, in order."},
+            {"role": "user", "content": "EVIDENCE:\n" + "\n\n".join(evidence)[:12000]
+             + f"\n\nCLAIMS:\n{listed}\n\nFor each claim: does the evidence support it?"},
+        ]
+        try:
+            out = self._chat(msgs, schema, max_tokens=16 + 8 * n)["supported"]
+        except (ModelError, KeyError):
+            return [None] * n
+        if not isinstance(out, list) or len(out) != n:
+            return [None] * n
+        return [bool(v) if isinstance(v, bool) else None for v in out]
+
     def judge(self, claim: dict, evidence: list[str]) -> bool | None:
         schema = {"type": "object", "properties": {"supported": {"type": "boolean"}},
                   "required": ["supported"], "additionalProperties": False}
         msgs = [
-            {"role": "system", "content": "You check reverse-engineering claims against tool output. Answer "
-             "supported=true only if the evidence shows what the claim says. If the claim goes beyond the "
-             "evidence, contradicts it, or draws a conclusion the numbers do not support, answer false."},
+            {"role": "system", "content": JUDGE_SYSTEM},
             {"role": "user", "content": "EVIDENCE:\n" + "\n\n".join(evidence)[:12000]
              + f"\n\nCLAIM: {claim['claim']}\n\nDoes the evidence support the claim?"},
         ]
