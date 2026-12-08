@@ -242,6 +242,9 @@ class Server:
         strict = args.get("judge") or ("interpretive" if args.get("model") == "openai" else "off")
         run = {"started": time.time(), "result": None, "error": None}
         db_path = s.db_path
+        # Create the schema and switch to WAL here, before the run's thread and maid_board both open
+        # the new file at once (two first connections racing for the schema lock stalled a CI run).
+        connect(db_path).close()
 
         def go():
             try:  # the coordinator opens its SQLite connection in the thread that uses it
