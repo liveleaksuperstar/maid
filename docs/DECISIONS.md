@@ -49,5 +49,5 @@ design is the doc *Small-model RE toolkit: architecture and design*.
 ## Open items
 
 - A decompiler adapter (Ghidra headless) for richer function claims.
-- COFF `.obj` support; string references through section-relative relocations in objects.
+- COFF `.obj` support; section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries) and the 4B model.

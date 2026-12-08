@@ -12,6 +12,7 @@ import bisect
 import hashlib
 import io
 import math
+import struct
 import threading
 from dataclasses import dataclass, field
 
@@ -27,6 +28,7 @@ from elftools.elf.sections import SymbolTableSection
 MAX_FILE = 256 * 1024 * 1024
 MAX_SWEEP_INSNS = 2_000_000
 MIN_STRING = 4
+_MASK64 = (1 << 64) - 1
 
 
 class UnsupportedBinary(Exception):
@@ -126,6 +128,9 @@ class Binary:
         self.stub_suffix = "@plt"
         self.stub_names: dict[int, str] = {}  # stub address -> import (Mach-O __stubs; ELF PLT is derived)
         self.reloc_names: dict[int, str] = {}  # relocated field address -> symbol (object files)
+        # relocated field address -> (S + A, pc-relative?) for symbols defined in the object itself,
+        # section symbols included: how an object file reaches its own strings and static functions
+        self.reloc_ptrs: dict[int, tuple[int, bool]] = {}
         self.fat_slice: tuple[int, int] | None = None
         self.imports: set[str] = set()
         self.exports: set[str] = set()
@@ -233,14 +238,37 @@ class Binary:
                     if not idx:
                         continue
                     sym = symtab.get_symbol(idx)
-                    if not sym.name or sym["st_info"]["type"] == "STT_SECTION":
-                        continue
+                    if relocatable:
+                        self._object_reloc(elf, sec, r, sym, base, target_base)
+                    if not sym.name or sym["st_info"]["type"] == "STT_SECTION" or sym.name.startswith(".L"):
+                        continue  # section symbols and assembler-local labels carry no useful name
                     if relocatable:
                         self.reloc_names[target_base + r["r_offset"]] = sym.name
                     else:
                         self.got_names[r["r_offset"]] = sym.name
         self.sections.sort(key=lambda x: x.addr)
         self._elf_unwind_ranges(elf)
+
+    # x86-64: R_X86_64_64, _PC32, _PLT32, _32, _32S; i386: R_386_32, _PC32, _PLT32
+    _ABS_RELOCS = {64: {1, 10, 11}, 32: {1}}
+    _PC_RELOCS = {64: {2, 4}, 32: {2, 4}}
+
+    def _object_reloc(self, elf: ELFFile, sec: RelocationSection, r, sym, base: dict[int, int],
+                      target_base: int) -> None:
+        shndx = sym["st_shndx"]
+        rtype = r["r_info_type"]
+        pcrel = rtype in self._PC_RELOCS[self.bitness]
+        if not isinstance(shndx, int) or shndx not in base or not (pcrel or rtype in self._ABS_RELOCS[self.bitness]):
+            return
+        if r.is_RELA():
+            addend = r["r_addend"]
+        else:  # REL (i386): the addend is the 32-bit value already in the field
+            field_off = elf.get_section(sec["sh_info"])["sh_offset"] + r["r_offset"]
+            if field_off + 4 > len(self.data):
+                return
+            addend = struct.unpack_from("<i", self.data, field_off)[0]
+        value = sym["st_value"] if sym["st_info"]["type"] != "STT_SECTION" else 0
+        self.reloc_ptrs[target_base + r["r_offset"]] = ((base[shndx] + value + addend) & _MASK64, pcrel)
 
     def _elf_unwind_ranges(self, elf: ELFFile) -> None:
         """Function ranges from .eh_frame FDEs: present even in stripped binaries."""
@@ -399,6 +427,16 @@ class Binary:
                     v = ins.immediate(i)
                     if v and self.section_for(v) is not None:
                         refs.append(v)
+            if self.reloc_ptrs:  # an object file: the field holds a placeholder until linked
+                for a in range(ins.ip, ins.ip + ins.len):
+                    if a in self.reloc_ptrs:
+                        val, pcrel = self.reloc_ptrs[a]
+                        t = (val + (ins.ip + ins.len - a)) & _MASK64 if pcrel else val
+                        if flow in ("call", "jump", "cjump") and ins.near_branch_target:
+                            target = t
+                        else:
+                            refs = [t]
+                        break
             text = fmt.format(ins)
             out.append(Insn(ins.ip, ins.len, text, fmt.format_mnemonic(ins), flow, target or None, refs,
                             _is_padding(ins)))

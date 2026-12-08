@@ -247,8 +247,9 @@ src/maid/
   LC_FUNCTION_STARTS) first, then call targets, code and data pointers, relocations and
   post-padding starts. Without unwind data it can split a function at an aligned block
   after padding; every byte is still covered and verified.
-- In object files, references into data sections go through section-relative relocations
-  that maid does not resolve yet, so string references are not annotated there.
+- Object files: ELF relocations (section-relative included) are resolved, so strings and
+  static calls are annotated; Mach-O objects resolve external calls only. COFF `.obj` is not
+  supported yet.
 - No decompiler yet, so claims are about calls, strings, references, constants and structure.
 - Not yet tested against a real Qwen3.5-4B run; the HTTP backend is tested against a fake
   server that checks the request shape.

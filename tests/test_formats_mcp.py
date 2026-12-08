@@ -128,6 +128,9 @@ def test_object_files_get_unique_addresses_and_named_calls(tmp_path, args):
     # the four C functions, plus the 32-bit PIC thunks (__x86.get_pc_thunk.*) gcc emits
     assert res.coverage.functions_total == len([a for a in b.symbols if b.in_code(a)])
     assert len(set(b.sections[i].addr for i in range(len(b.sections)))) == len(b.sections)
+    # section-relative relocations resolve: the password string is referenced from check_password
+    md = markdown(collect(c.con))
+    assert '"hunter2-maid"' in md and ".LC0" not in md
 
 
 def test_elf32_stripped_matches_answer_key(tmp_path):
