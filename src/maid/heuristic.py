@@ -114,6 +114,7 @@ class HeuristicModel:
                 out.append(_claim(f"The binary contains the {m[3]} ({m[1]}) at {m[4]} in {m[5]}.", "identity",
                                   [_cite(r["ev_id"], line)], "medium"))
         out += _guard(self._layout, recs)
+        out += _guard(self._payloads, recs)
         for r in recs:
             if r["tool"] != "bin.info":
                 continue
@@ -206,6 +207,35 @@ class HeuristicModel:
                 out.append(_claim(f"Most of the file is padding ({pad} of {size} bytes): it was probably inflated "
                                   "to slip past scanners and sandbox upload limits.", "hypothesis",
                                   [_cite(r["ev_id"], lines[0])], "medium"))
+        return out
+
+    @staticmethod
+    def _payloads(recs):
+        """Payloads payload.scan decoded: how, what file came out, and what the inner file shows."""
+        out = []
+        for r in recs:
+            if r["tool"] != "payload.scan":
+                continue
+            for line in r["text"].splitlines():
+                cite = [_cite(r["ev_id"], line)]
+                if m := re.match(r"source (\w+) (.+?) at (.+?) \((\d+) bytes\): ([\w-]+)(?: key ([0-9a-f]+) \((\d+) bytes\))? "
+                                 r"gives a (\S+) file of (\d+) bytes, sha256 ([0-9a-f]{64})$", line):
+                    key = f" with the {m[7]}-byte key {m[6]}" if m[6] else ""
+                    how = {"xor": "XOR", "xor-rolling": "rolling XOR", "base64": "base64", "zlib": "zlib"}.get(m[5], m[5])
+                    out.append(_claim(f"The {m[2]} at {m[3]} is an encoded {m[8]} file: undoing {how}{key} gives "
+                                      f"{m[9]} bytes with sha256 {m[10]}.", "data", cite, "high"))
+                elif m := re.match(r"payload ([0-9a-f]{12}): (\S+ \S+) \((\w+)\), entry (0x[0-9a-f]+)", line):
+                    out.append(_claim(f"The decoded payload {m[1]} is a {m[2]} {m[3]} with entry point {m[4]}.",
+                                      "data", cite, "high"))
+                elif m := re.match(r"payload ([0-9a-f]{12}) imports \((\d+)\): (.+)$", line):
+                    names = m[3].split(", ")
+                    out.append(_claim(f"The decoded payload {m[1]} imports {m[2]} functions, among them "
+                                      f"{', '.join(_fmt_name(n) for n in names[:6])}.", "data", cite, "high"))
+                elif m := re.match(r'payload ([0-9a-f]{12}) string at (\+0x[0-9a-f]+): "(.*)"$', line):
+                    if injection(m[3]):
+                        continue
+                    out.append(_claim(f'The decoded payload {m[1]} holds the string "{m[3][:120]}" at {m[2]}; '
+                                      "it may be a C2 or download address.", "hypothesis", cite, "medium"))
         return out
 
     def _junk(self, task, recs):
@@ -528,6 +558,21 @@ class HeuristicModel:
                               [_cite(ev, q, a) for ev, q, a in cites], anti.CONFIDENCE.get(cat, "medium")))
         for text, cites, _after in anti.decrypt_loops(recs):
             out.append(_claim(f"{disp} {text}.", "hypothesis", [_cite(ev, q, a) for ev, q, a in cites], "low"))
+        head = next(([_cite(d["ev_id"], d["text"].splitlines()[0])] for d in recs
+                     if d["tool"] == "disasm.range" and HEADER_RE.match(d["text"])), [])  # names the function
+        for r in recs:  # what the decode loop wrote, when the user let maid emulate it
+            if r["tool"] != "decode.emulate":
+                continue
+            runs = {}
+            for line in r["text"].splitlines():
+                if m := re.match(r"run (\d+): (.+?), from (0x[0-9a-f]+) to (0x[0-9a-f]+): reached ", line):
+                    runs[m[1]] = (line, m[2])
+                elif (m := re.match(r'run (\d+) wrote (0x[0-9a-f]+)-0x[0-9a-f]+ \((\d+) bytes\) (.+?): "(.*)"$', line)) \
+                        and m[1] in runs and not injection(m[5]):
+                    run_line, why = runs[m[1]]
+                    out.append(_claim(f'Emulated from the {why}, {disp} writes the text "{m[5][:120]}" ({m[3]} bytes) '
+                                      f"to {m[2]} {m[4]}: this is what its decode loop produces.", "data",
+                                      [_cite(r["ev_id"], run_line), _cite(r["ev_id"], line)] + head, "medium"))
         return out
 
     @staticmethod

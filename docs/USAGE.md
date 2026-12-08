@@ -9,6 +9,7 @@ maid eval      dissect a stripped build and score it against the unstripped buil
 maid judgebench  measure the judge: plant false claims with valid citations in a run
 maid accuracy  truth rate of kept claims: sample to grade, score, replay the gate
 maid evidence  print one evidence record (reopen a citation)
+maid payload   write the payloads a run decoded to files (for a separate maid run)
 maid report    regenerate report.md and report.json
 maid serve     start a local llama-server if it fits in memory, under a memory cap
 maid mcp       serve maid's tools over MCP (stdio)
@@ -26,7 +27,7 @@ symbols, and sweeps executable sections that overlap earlier code only once.
 
 ```bash
 maid run BINARY [--out DIR] [--db FILE] [model options] [--workers ROLE=N,...] [--timeout S]
-                [--procs N] [--resume [--retry-blocked]] [--decompiled FILE] [--quiet]
+                [--procs N] [--resume [--retry-blocked]] [--decompiled FILE] [--emulate] [--quiet]
 ```
 
 BINARY may be a password-protected sample ZIP (see `maid bench`): the sample is read into
@@ -46,6 +47,7 @@ Dissects BINARY and writes `DIR/maid.db`, `DIR/report.md`, `DIR/report.json` and
 | `--timeout S` | stop after S seconds with status `timeout` |
 | `--resume` | continue an existing board: checks it belongs to the same binary, takes back every task and review a killed run held, keeps all done work |
 | `--retry-blocked` | with `--resume`: give blocked tasks a fresh set of attempts |
+| `--emulate` | also interpret each decode loop in maid's confined Python model of x86 (`decode.emulate`, see [TOOLS.md](TOOLS.md)) to see what it writes. A user-only action (`emulate-code`): maid asks for a code on this terminal, or uses a `maid grant emulate-code`. It holds for this invocation only; `--resume` without it runs without emulation |
 | `--decompiled FILE` | a decompiler export (integrations/ghidra/maid_export_decompiled.py) used as extra evidence |
 | `--lease S` | seconds before a silent worker's task is taken back (default 120) |
 | `--quiet` | only the final status lines |
@@ -81,6 +83,18 @@ maid run ./sample --model openai --judge-endpoint http://127.0.0.1:8081/v1 --jud
 maid run ./sample --model openai --fallback-endpoint http://127.0.0.1:8081/v1 --fallback-model-name qwen3.5-4b
 maid run ./sample --db out/maid.db --out out --resume         # after a crash or reboot
 ```
+
+## maid payload
+
+```bash
+maid payload --db out/maid.db [--out maid-payloads] [--binary FILE]
+```
+
+Writes each payload the run decoded (the `payload.scan` records: an XOR-, base64- or
+zlib-encoded file inside a resource, the overlay or a data blob) to `--out/<sha256>.bin`. The
+bytes are decoded again from the analysed file and the record's method and key, and checked
+against the recorded sha256. The files are not marked executable; analyse one with its own
+`maid run`. `--binary` gives the analysed file if it moved since the run.
 
 ## maid board, maid thread, maid evidence, maid report
 
@@ -236,7 +250,7 @@ maid grant remote-endpoint --for https://host/v1   # an endpoint grant names its
 maid audit             # check the audit log of user-only actions
 ```
 
-Some actions belong to you alone: `execute-sample`, `sandbox-enable`, `memory-limits`,
+Some actions belong to you alone: `execute-sample`, `emulate-code`, `sandbox-enable`, `memory-limits`,
 `big-model-pass`, `delete-data`, `ghidra-script` and `remote-endpoint`. When maid needs one it
 shows a six-digit code on the controlling terminal and waits for you to type it; a model, a
 script or a pipe on stdin cannot answer. For a run without a terminal (the MCP server, a

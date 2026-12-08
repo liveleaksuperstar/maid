@@ -170,10 +170,21 @@ def cmd_run(args) -> int:
     except ValueError as e:
         print(f"maid: {e}", file=sys.stderr)
         return 2
+    emulate = "off"
+    if getattr(args, "emulate", False):
+        from .authority import Refused, require_user
+        try:
+            require_user("emulate-code", f"emulate decode loops of {binary.path} (sha256 {binary.sha256[:12]})")
+        except Refused as e:
+            print(f"maid: {e}", file=sys.stderr)
+            return 2
+        emulate = "on"
     coord = Coordinator(db, binary, model, workers, lease=args.lease, procs=procs,
                         timeout=args.timeout, strict=_judge(args), log=log,
                         judge_model=_judge_model(args), model_wait=args.model_wait,
                         critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args))
+    from .db import set_meta
+    set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -425,6 +436,44 @@ def cmd_accuracy(args) -> int:
     return 0
 
 
+def cmd_payload(args) -> int:
+    """Write the payloads a run decoded (payload.scan records) to files, made again from the binary
+    and each record's method and key. The files are data for a separate `maid run`; nothing is run."""
+    from . import payload
+    from .db import get_meta
+    from .evidence import EvidenceStore
+
+    con = connect(args.db)
+    sha = get_meta(con, "sha256") or ""
+    path = args.binary or get_meta(con, "path")
+    try:
+        binary = open_binary(path)
+    except (OSError, UnsupportedBinary, TypeError) as e:
+        print(f"maid: cannot open the analysed file {path!r}: {e} (give it with --binary)", file=sys.stderr)
+        return 2
+    if binary.sha256 != sha:
+        print(f"maid: {path} is not the file this run analysed (sha256 {sha[:12]}...)", file=sys.stderr)
+        return 2
+    os.makedirs(args.out, exist_ok=True)
+    n = 0
+    for rec in EvidenceStore(con, sha).by_tool("payload.scan"):
+        for row in rec["result"] or []:
+            blob = binary.data[row["offset"]:row["offset"] + row["size"]]
+            plain = payload.redo(row["method"], bytes.fromhex(row["key"]), blob)
+            if payload.sha256(plain) != row["sha256"]:
+                print(f"maid: {row['label']}: decoding again gave other bytes, skipped", file=sys.stderr)
+                continue
+            dest = os.path.join(args.out, row["sha256"] + ".bin")
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # not executable
+            with os.fdopen(fd, "wb") as f:
+                f.write(plain)
+            print(f"{dest}  {row['magic']} {len(plain)} bytes from {row['label']} ({row['method']})")
+            n += 1
+    if not n:
+        print("no decoded payloads in this run")
+    return 0
+
+
 def cmd_evidence(args) -> int:
     con = connect(args.db)
     sha = con.execute("SELECT v FROM meta WHERE k='sha256'").fetchone()
@@ -491,6 +540,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--quiet", action="store_true")
     r.add_argument("--resume", action="store_true", help="continue an existing board instead of starting fresh")
     r.add_argument("--force", action="store_true", help="replace an earlier run in the same database")
+    r.add_argument("--emulate", action="store_true",
+                   help="also interpret decode loops in maid's confined Python model of x86 to see what they "
+                        "write (asks for a code on this terminal, or a `maid grant emulate-code`)")
     r.add_argument("--procs", type=int, default=0,
                    help="extra function workers as separate processes, to use more than one CPU core")
     model_opts(r)
@@ -578,6 +630,12 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("--json", action="store_true", help="print the scores as JSON")
     model_opts(ac)
     ac.set_defaults(fn=cmd_accuracy)
+
+    pl = sub.add_parser("payload", help="write the payloads a run decoded to files (for a separate maid run)")
+    pl.add_argument("--db", required=True)
+    pl.add_argument("--out", default="maid-payloads")
+    pl.add_argument("--binary", help="the analysed file, if it moved since the run")
+    pl.set_defaults(fn=cmd_payload)
 
     e = sub.add_parser("evidence", help="print one evidence record (reopen a citation)")
     e.add_argument("--db", required=True)

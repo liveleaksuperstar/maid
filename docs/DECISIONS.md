@@ -783,6 +783,25 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
   facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
 
+- **Payload decryption without running the sample.** Loaders keep their second stage encrypted
+  in a resource, the overlay or a data blob, and their C2 addresses behind a decode loop.
+  `payload.scan` (on by default) undoes the common encodings in Python: a repeating XOR key is
+  read off the DOS header and stub every linker writes, so a key of up to 64 bytes costs one
+  pass; a result counts only when the output is a file whose header checks out. RC4 has no
+  constants, so its shape (a 256-entry table swapped in a loop) triggers RC4 tries with the key
+  and data the function, or its callers' set-up, loads; passphrase keys are strings, so strings
+  count there. For decoders no rule recognises, `decode.emulate` interprets the loop.
+- **An interpreter, not Unicorn.** Unicorn is QEMU's C code fed the sample's bytes, which the
+  memory-safety rule forbids, and it can call host hooks. emulate.py is Python over iced-x86's
+  decoder: about forty integer instructions, flags, rep string moves and a few SSE moves and
+  XORs; everything else, every system-reaching instruction (syscall, int, in/out, cpuid,
+  rdtsc), any call into an import or through a pointer, and any address outside the file's
+  sections and a fake stack stops the run with the reason. Reads through fs/gs give zero (the
+  stack canary), writes through them stop. It is still the sample's logic driving maid's
+  process, so it is a user-only action (`emulate-code`, per invocation), off by default, with
+  instruction, write, call-depth and time caps. Runs start at a caller's argument set-up, so
+  the decoder sees its real buffer, length and key; registers not set there are zero.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

@@ -40,6 +40,8 @@ MODEL, CODE, USER = "model", "code", "user"
 
 USER_ONLY: dict[str, str] = {
     "execute-sample": "run or load the sample, in any sandbox",
+    "emulate-code": "interpret decode loops of the sample in maid's confined Python model of x86 (no system "
+                    "calls, imports, files or network; nothing runs on the CPU)",
     "sandbox-enable": "turn on the on-host sandbox",
     "memory-limits": "start a model server outside the default memory plan (second model, larger "
                      "cache, extra server arguments, another server binary)",

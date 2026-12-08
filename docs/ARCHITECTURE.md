@@ -360,7 +360,7 @@ authority.py sets three levels:
 |---|---|---|
 | model | call the read-only evidence tools offered for its task, with checked arguments | agent.py refuses any tool not on the task's list, whatever the backend returns; tools.py refuses unknown tools and arguments; there is no file, network, setting or process tool |
 | code (coordinator, workers) | schedule tasks, enforce budgets, ask for a user action | `require_user` can only ask; it cannot grant |
-| user | run the sample, turn on the sandbox, start a model server outside the memory plan, send evidence off the machine, run the big-model pass, delete data, run an unvetted Ghidra script | a six-digit challenge typed on the controlling terminal, or a one-use signed grant made that way with `maid grant` |
+| user | run the sample, emulate its decode loops (`maid run --emulate`), turn on the sandbox, start a model server outside the memory plan, send evidence off the machine, run the big-model pass, delete data, run an unvetted Ghidra script | a six-digit challenge typed on the controlling terminal, or a one-use signed grant made that way with `maid grant` |
 
 Every request, grant, use and refusal is appended to a log whose entries are chained by
 SHA-256; `maid audit` finds an edited or removed line. The MCP server never prompts and
@@ -423,6 +423,8 @@ tests/test_memory_safety.py enforces all of this.
 | heuristic.py | the rules |
 | cipherref.py | pure-Python reference ciphers for `crypto.try` (AES, ChaCha20, RC4, TEA, XTEA, XOR) |
 | anti.py | rules for environment checks and in-place XOR loops |
+| payload.py | static payload decoding (repeating XOR from the PE header, rolling XOR, base64, zlib) and RC4's shape |
+| emulate.py | the confined x86 interpreter behind `decode.emulate`: Python on a copy of the file, no system calls or imports, off unless the user allows it |
 | agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
 | llm.py | model backends, retries, fallback |
 | validator.py | citation rules |
