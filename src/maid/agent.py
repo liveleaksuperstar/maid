@@ -29,7 +29,6 @@ SYSTEM = (
     "Never state anything the evidence does not show. Prefer several short claims over one long one. "
     "Do not narrate single instructions (\"pushes rbx\", \"compares edi to 1\"): say what the code does "
     "as a whole, what it calls with which strings or arguments, what it returns, and its likely purpose. "
-    "At most 8 claims per task. "
     'Set "next" to "done" when the task question is answered.\n'
     "Example. Evidence:\n"
     "[ev:0a1b2c3d4e5f] disasm.range ...\n"
@@ -44,6 +43,8 @@ SYSTEM = (
     "identity = names a known algorithm, library or packer (needs a sig.match record); "
     "hypothesis = an interpretation the evidence only suggests. Use confidence high only for direct reads."
 )
+MAX_CLAIMS = 8  # per step; the interpretive step lowers it (ctx.max_claims)
+MODEL_CITES = 4  # cites per model claim in the schema (the validator allows up to MAX_CITES for the rules)
 PROMPT_BUDGET_CHARS = 16000  # roughly 4K tokens of working set, per the design doc
 MAX_STEPS = 6
 MAX_REPEATS = 2  # tool calls that bring nothing new before tools are closed for the task
@@ -62,7 +63,7 @@ class TaskContext:
     feedback: str = ""
     heuristic_done: bool = False  # used by HeuristicModel
     kinds: tuple[str, ...] = KINDS  # claim kinds this step may emit
-    max_claims: int = 8
+    max_claims: int = MAX_CLAIMS
     tools_closed: bool = False  # set by the stall breaker: the model must submit claims now
     refuted: list[str] = field(default_factory=list)  # ledger: claims about this code that were refuted
     refuted_cites: dict[str, set[str]] = field(default_factory=dict)  # what each refuted claim cited
@@ -92,7 +93,7 @@ def _claim_schema(ev_ids: list[str], kinds: tuple[str, ...]) -> dict:
             "cites": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": 4,
+                "maxItems": MODEL_CITES,
                 "items": {
                     "type": "object",
                     "properties": {
@@ -110,7 +111,7 @@ def _claim_schema(ev_ids: list[str], kinds: tuple[str, ...]) -> dict:
     }
 
 
-def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: int = 8,
+def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: int = MAX_CLAIMS,
                  hyp_ids: list[int] | None = None) -> dict:
     return {
         "type": "object",
@@ -124,7 +125,7 @@ def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: 
 
 
 def action_schema(allowed_tools: list[str], ev_ids: list[str], kinds: tuple[str, ...] = KINDS,
-                  max_claims: int = 8, hyp_ids: list[int] | None = None) -> dict:
+                  max_claims: int = MAX_CLAIMS, hyp_ids: list[int] | None = None) -> dict:
     variants = [batch_schema(ev_ids, kinds, max_claims, hyp_ids)]
     for t in allowed_tools:
         variants.append({
@@ -137,7 +138,9 @@ def action_schema(allowed_tools: list[str], ev_ids: list[str], kinds: tuple[str,
 
 
 def build_messages(ctx: TaskContext) -> list[dict]:
-    parts = [f"TASK: {ctx.card}"]
+    # The limits come from the same numbers the schema enforces, so the prompt never disagrees (M2.2)
+    parts = [f"TASK: {ctx.card}",
+             f"At most {ctx.max_claims} claims in a batch, each with at most {MODEL_CITES} cites."]
     if ctx.tools_closed:
         parts.append("Tool calls are closed for this task: everything you asked for is in EVIDENCE. "
                      "Submit claims now.")
@@ -163,17 +166,59 @@ def build_messages(ctx: TaskContext) -> list[dict]:
         parts.append("OPEN HYPOTHESES from other tasks about this code. If your evidence settles one, add a "
                      'claim with "confirms": ID or "refutes": ID that cites evidence the hypothesis did not:\n'
                      + fence("hypotheses", "\n".join(f"H{i}: {t}" for i, t in ctx.hypotheses)))
-    budget = PROMPT_BUDGET_CHARS
-    previews = []
-    for ev in reversed(ctx.evidence):  # newest first gets the budget
-        p = ctx.store.preview(ev, limit=min(4000, budget))
-        if budget - len(p) < 0 and previews:
-            break
-        previews.append(p)
-        budget -= len(p)
-    parts.append("EVIDENCE:\n" + "\n\n".join(fence(p.split(" ", 1)[0].strip("[]"), p) for p in reversed(previews)))
+    shown, left_out = shown_evidence(ctx)
+    parts.append("EVIDENCE:\n" + "\n\n".join(fence(ev, p) for ev, p in shown))
+    if left_out:  # say what is missing, so the model neither guesses at it nor cites it (M1)
+        parts.append(f"NOT SHOWN, to fit the prompt: {len(left_out)} record(s) ({', '.join(left_out[:6])}"
+                     f"{', ...' if len(left_out) > 6 else ''}). Cite only records shown above; call a tool "
+                     "for a part of the code you need to see.")
     return [{"role": "system", "content": SYSTEM + "\n" + UNTRUSTED_NOTE},
             {"role": "user", "content": "\n\n".join(parts)}]
+
+
+PIN_SHARE = 0.6  # of the budget, at most, for the task's own pages; the rest goes to the newest records
+PIN_TOOLS = ("disasm.range", "rules.proven")
+
+
+def _pinned(ctx: TaskContext) -> list[str]:
+    """The task's primary evidence, in order: its own disassembly pages and the rules' proven facts.
+    Pinned so later tool results cannot push the function out of the prompt (docs/REVIEW.md M1)."""
+    lo, hi = ctx.task.get("lo"), ctx.task.get("hi")
+    out = []
+    for ev in ctx.evidence:
+        rec = ctx.store.get(ev)
+        if rec is None or rec["tool"] not in PIN_TOOLS:
+            continue
+        if rec["tool"] == "rules.proven" or (lo is not None and rec["lo"] is not None
+                                             and rec["lo"] < hi and rec["hi"] > lo):
+            out.append(ev)
+    return out
+
+
+def shown_evidence(ctx: TaskContext, budget: int = PROMPT_BUDGET_CHARS) -> tuple[list[tuple[str, str]], list[str]]:
+    """([(ev, preview)] in the task's order, [ev left out]). The pinned records come first, up to
+    PIN_SHARE of the budget, the first page always; the newest of the rest fill what remains. The
+    schema offers exactly the IDs shown, so the model cites only what it saw."""
+    previews: dict[str, str] = {}
+    pinned = _pinned(ctx)
+    pin_budget = int(budget * PIN_SHARE)
+    for ev in pinned:
+        p = ctx.store.preview(ev, limit=min(4000, max(pin_budget, 0)))
+        if len(p) > pin_budget and previews:
+            break
+        previews[ev] = p
+        pin_budget -= len(p)
+        budget -= len(p)
+    for ev in reversed(ctx.evidence):  # newest first gets the rest
+        if ev in previews or ev in pinned:
+            continue
+        p = ctx.store.preview(ev, limit=min(4000, max(budget, 200)))
+        if len(p) > budget and previews:
+            break
+        previews[ev] = p
+        budget -= len(p)
+    shown = [(ev, previews[ev]) for ev in ctx.evidence if ev in previews]
+    return shown, [ev for ev in ctx.evidence if ev not in previews]
 
 
 @dataclass
@@ -194,7 +239,7 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         res.steps += 1
         heartbeat()
         tools = [] if ctx.tools_closed else ctx.allowed_tools
-        schema = action_schema(tools, list(ctx.evidence), ctx.kinds, ctx.max_claims, [h for h, _ in ctx.hypotheses])
+        schema = action_schema(tools, [ev for ev, _ in shown_evidence(ctx)[0]], ctx.kinds, ctx.max_claims, [h for h, _ in ctx.hypotheses])
         try:
             out = model.act(build_messages(ctx), schema, ctx)
         except ModelUnavailable:
@@ -317,11 +362,11 @@ def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, err
     if getattr(model, "name", "") == "heuristic":
         return validator.check(claim)
     msgs = build_messages(ctx)
-    msgs.append({"role": "assistant", "content": str(claim)})
+    msgs.append({"role": "assistant", "content": json.dumps({"claims": [claim]}, ensure_ascii=False)})  # M2.1
     msgs.append({"role": "user", "content": "That claim was rejected: " + "; ".join(errors)
                  + ". Reply with a corrected claim batch (or an empty one if the evidence cannot support it)."})
     try:
-        out = model.act(msgs, batch_schema(list(ctx.evidence), ctx.kinds, 1), ctx)
+        out = model.act(msgs, batch_schema([ev for ev, _ in shown_evidence(ctx)[0]], ctx.kinds, 1), ctx)
     except ModelUnavailable:
         raise
     except ModelError:

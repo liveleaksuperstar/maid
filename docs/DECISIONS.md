@@ -656,6 +656,16 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   claim did not cite) passes the gate, and once reviewed the ledger row becomes `reopened`, by
   the rule that lets a task confirm a hypothesis. `ALGORITHMS` moved to names.py so the gate and
   the judge benchmark use one list.
+- **M1.** The function's own pages and the rules' proven facts are pinned at the front of the
+  prompt (up to 60% of the budget; the first page always), the newest other records fill the
+  rest, and the schema offers only the IDs shown. A "NOT SHOWN" line lists what was left out.
+  Probe over 400 sampled functions of the local CPython 3.13 binary: first page present in all
+  400, records left out in 19 (worst 103), schema IDs equal to the shown IDs in all. Not done:
+  splitting a function larger than the budget into windows with a final step over their
+  claims; the rejected-quote counts before and after need a real-model run.
+- **M2.1, M2.2.** The repair turn replays the rejected claim as JSON in the batch format, and the
+  prompt's limits (claims per batch, cites per claim) are generated from the constants the
+  schema uses; the fixed "At most 8 claims" left the system prompt.
 
 ## Open items
 
