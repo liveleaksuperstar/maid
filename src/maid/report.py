@@ -42,7 +42,8 @@ def collect(con: sqlite3.Connection) -> dict:
                        "image_base": get_meta(con, "image_base")},
             "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
             "coverage": compute(con).as_dict(), "tasks": out, "status": get_meta(con, "status"),
-            "ledger": ledger.rows(con)}
+            "ledger": ledger.rows(con),
+            "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out)}
 
 
 def _status(data: dict, cov: dict) -> str:
@@ -152,8 +153,11 @@ def markdown(data: dict) -> str:
         f"| blocked tasks | {len(cov['blocked'])} |",
         "",
         *_blocked_lines(data),
-        "Every claim below passed the validator and an independent review. Each citation names the",
-        "evidence record, the address, and the exact text quoted from the tool output.",
+        "Every claim below passed the validator twice: when it was made, and again at review, where each",
+        "cited record is also checked to still hash to its ID. Review then checks the task's scope and",
+        "disassembly coverage" + (", and a model judged whether the cited lines support the claims it was asked about"
+                                  if data.get("judged") else "; no model judged the claims in this run") + ".",
+        "Each citation names the evidence record, the address, and the exact text quoted from the tool output.",
     ]
     current = None
     for t in data["tasks"]:

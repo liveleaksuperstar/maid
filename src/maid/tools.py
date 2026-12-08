@@ -18,6 +18,7 @@ VERSION = f"maid-{__version__}"
 PAGE_INSNS = 64
 PAGE_STRINGS = 200
 MAX_DATA = 256
+MAX_SPAN = 64 * 1024  # bytes one disasm.range or junk.view call may cover (docs/REVIEW.md S5)
 
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]{1,16}$"}
 TOOL_SPECS: dict[str, dict] = {
@@ -115,6 +116,10 @@ class Tools:
             return [self.imports_list()]
         if name == "func.list":
             return [self.func_list()]
+        if name in ("junk.view", "disasm.range"):
+            start, end = _hex_arg(args, "start"), _hex_arg(args, "end")
+            if end - start > MAX_SPAN:  # one call over a 50 MB section would write ~100,000 evidence pages
+                raise ToolError(f"span {end - start:#x} is over {MAX_SPAN:#x} bytes: narrow the range")
         if name == "junk.view":
             return [self.junk_view(_hex_arg(args, "start"), _hex_arg(args, "end"))]
         if name == "strings.find":
