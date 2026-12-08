@@ -158,6 +158,7 @@ validator.py checks each claim:
 | 4 | every address, `sub_XXXX`, quoted string, `name` and `name@plt` in the claim text appears in the cited records; so does a bare known symbol or capability API (`CreateRemoteThread`, `my_helper`), and any known name after "calls", "imports" or "via" |
 | 5 | an `identity` claim needs a signature hit or two code records, or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
 | 6 | bindings: "X at 0xADDR" needs X on the cited line for 0xADDR, and "calls X" needs a cited call or jump line naming X |
+| 7 | readings: a claim naming fs:[0x28] calls it the stack canary; "is not called" cites an `xrefs.to` with no references (pointers in data count); "makes no calls" cites code without calls |
 
 ## Verification and the judge
 
@@ -168,7 +169,9 @@ task cites evidence inside its range and its disassembly covers every byte of it
 judge does not dispute it.
 
 The judge is an entailment check: given a claim and its cited evidence, does the evidence
-support it? By default (`--judge interpretive`) it reads only the model's interpretive claims,
+support it? It sees each short cited record whole (40 lines or fewer), and around the
+quoted lines and the lines the claim names otherwise; each claim is listed with the records it
+cites, and it writes its reason before its verdict. By default (`--judge interpretive`) it reads only the model's interpretive claims,
 since the rules' claims are derived by code from the lines they cite. All of a task's claims
 go to the judge in one call. With `--judge-endpoint` a second model judges, so the author
 never grades itself. A disputed claim is shown struck through in the report and never becomes
@@ -407,6 +410,7 @@ tests/test_memory_safety.py enforces all of this.
 | sigs.py, capabilities.py, runtime.py | constant signatures, import capabilities, C runtime stubs |
 | names.py | one spelling table for imports: `__X_chk`, `_s`, `64`, `_unlocked`, A/W, `@N`, `__imp_` |
 | tools.py | evidence tools |
+| glosses.py | notes on disassembly lines: the stack canary, what an import does, arithmetic idioms |
 | evidence.py | the evidence store |
 | db.py | SQLite schema, transactions, metadata |
 | decompiled.py | import of a decompiler's export as `func.decompile` evidence |
@@ -439,6 +443,7 @@ tests/test_memory_safety.py enforces all of this.
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |
+| accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |
 | report.py | Markdown and JSON report, shared structures, checks, call ranks |

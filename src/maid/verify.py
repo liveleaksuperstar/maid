@@ -21,7 +21,9 @@ from typing import Any
 
 from .evidence import EvidenceStore
 from .tools import VERSION
-from .validator import INTERPRETIVE, Validator, norm
+from .validator import HEX_RE, INTERPRETIVE, Validator, norm
+
+WHOLE_LINES = 40  # a cited record this short is shown to the judge whole
 
 
 def latest(thread: list[dict], kind: str, attempt: int) -> list[dict]:
@@ -66,16 +68,7 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
                 kept.append(c)
             else:
                 ask.append(c)
-        texts = cited_lines(store, ask)  # the cited lines in context, never a prefix that cuts them off (M2.5)
-        reasons_by: list[tuple[str, str]] = [("", "")] * len(ask)
-        if ask and hasattr(judge, "judge_explained"):  # one call, with a reason per verdict (M2.6)
-            out = judge.judge_explained(ask, texts)
-            verdicts = [v for v, _, _ in out]
-            reasons_by = [(r, ln) for _, r, ln in out]
-        elif ask and hasattr(judge, "judge_all"):
-            verdicts = judge.judge_all(ask, texts)
-        else:
-            verdicts = [judge.judge(c, cited_lines(store, [c])) for c in ask]
+        verdicts, reasons_by = judge_claims(store, judge, ask)
         disputed = [dict(c, judge_reason=r, judge_line=ln) if (r or ln) else c
                     for c, v, (r, ln) in zip(ask, verdicts, reasons_by) if v is False]
         gone = {id(c) for c, v in zip(ask, verdicts) if v is False}
@@ -106,22 +99,46 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
     return (not reasons, reasons, checked, disputed)
 
 
-def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit: int = 3000) -> list[str]:
+def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict]) -> tuple[list, list[tuple[str, str]]]:
+    """The judge's verdict on each claim (True, False, or None for no answer) and its (reason, line).
+    Review and `maid accuracy replay` both judge through here, so a replay measures what a run does."""
+    if not ask:
+        return [], []
+    texts = cited_lines(store, ask)  # the cited lines in context, never a prefix that cuts them off (M2.5)
+    if hasattr(judge, "judge_explained"):  # one call, with a reason per verdict (M2.6)
+        out = judge.judge_explained(ask, texts)
+        return [v for v, _, _ in out], [(r, ln) for _, r, ln in out]
+    if hasattr(judge, "judge_all"):
+        verdicts = judge.judge_all(ask, texts)
+    else:
+        verdicts = [judge.judge(c, cited_lines(store, [c])) for c in ask]
+    return verdicts, [("", "")] * len(ask)
+
+
+def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit: int = 3000,
+                whole: int = WHOLE_LINES) -> list[str]:
     """For each cited record, its header and the lines each quote is on with `around` lines either
     side; a record with no located quote falls back to its preview. Smaller than whole records, and
     it always holds the quote, wherever it is in the record (docs/REVIEW.md M2.5)."""
     want: dict[str, set[int]] = {}
     quotes: dict[str, list[str]] = {}
     for c in claims:
+        named = {f"{int(h, 16):#x}:" for h in HEX_RE.findall(c.get("claim", ""))}
         for ci in c.get("cites", []):
             rec = store.get(ci["ev"])
             if rec is None:
                 continue
             lines = rec["text"].splitlines()
+            if len(lines) <= whole and len(rec["text"]) <= limit:
+                # a short record is shown whole: a claim may rest on more of it than the quoted line,
+                # and a judge that sees only the quote disputes true claims (docs/ACCURACY.md)
+                want.setdefault(ci["ev"], set()).update(range(len(lines)))
+                continue
             q = norm(ci.get("quote", ""))
             hits = {k for k, ln in enumerate(lines) if q and q in norm(ln)}
             if ci.get("addr"):
                 hits = {k for k in hits if lines[k].startswith(f"{int(ci['addr'], 16):#x}:")} or hits
+            hits |= {k for k, ln in enumerate(lines) if ln.split(" ", 1)[0] in named}  # lines the claim names
             want.setdefault(ci["ev"], set()).update(hits or {-1})
             if ci.get("quote"):
                 quotes.setdefault(ci["ev"], []).append(ci["quote"])

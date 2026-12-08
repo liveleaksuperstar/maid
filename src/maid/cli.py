@@ -373,6 +373,47 @@ def cmd_judgebench(args) -> int:
     return 0
 
 
+def cmd_accuracy(args) -> int:
+    """The truth rate of kept claims: draw a sample to grade, score a graded one, replay the gate."""
+    from . import accuracy
+
+    if args.action == "sheet":
+        known = [r for path in args.known or [] for r in accuracy.load(path)]
+        rows = accuracy.sheet(connect(args.db), args.size, args.seed, known)
+        accuracy.save(args.out, rows)
+        todo = sum(r["true"] is None for r in rows)
+        print(f"{len(rows)} claims to {args.out}; {len(rows) - todo} graded from the bank, {todo} to grade "
+              f"(set \"true\" to true or false, and \"why\" for a false one)", file=sys.stderr)
+        return 0
+    rows = accuracy.load(args.file)
+    field = "kept"
+    if args.action == "replay":
+        if not args.db:
+            print("maid accuracy replay: --db (the graded run's database) is required", file=sys.stderr)
+            return 2
+        judge = None if args.model == "heuristic" else (_judge_model(args) or _model(args))
+        names = Binary(args.binary).known_names() if args.binary else None
+        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive")
+        field = "replay_kept"
+        if args.out:
+            accuracy.save(args.out, rows)
+        for r in rows:
+            if r["kept"] != r["replay_kept"] and r.get("true") is not None:
+                print(f"{'now struck' if r['kept'] else 'now kept'} ({'true' if r['true'] else 'false'}) "
+                      f"#{r.get('n')}: {r['claim']['claim'][:90]}  [{(r.get('replay_why') or '')[:100]}]",
+                      file=sys.stderr)
+    s = accuracy.score(rows, field)
+    if args.json:
+        print(json.dumps(s, indent=2))
+    else:
+        print(accuracy.markdown(s, args.label or ""))
+    if args.log:
+        accuracy.append_log(args.log, accuracy.log_row(s, args.label or args.action, args.log_model or "?",
+                                                       args.log_binary or "?"))
+        print(f"row added to {args.log}", file=sys.stderr)
+    return 0
+
+
 def cmd_evidence(args) -> int:
     con = connect(args.db)
     sha = con.execute("SELECT v FROM meta WHERE k='sha256'").fetchone()
@@ -504,6 +545,25 @@ def main(argv: list[str] | None = None) -> int:
     jb.add_argument("--json", help="also write the scores here")
     model_opts(jb)
     jb.set_defaults(fn=cmd_judgebench)
+
+    ac = sub.add_parser("accuracy", help="truth rate of kept claims: sample to grade, score, replay the gate")
+    ac.add_argument("action", choices=["sheet", "score", "replay"],
+                    help="sheet: draw claims to grade from --db; score: rates of a graded FILE; replay: re-run "
+                         "today's validator (and, with --model openai, today's judge) on a graded FILE")
+    ac.add_argument("file", nargs="?", help="graded claims, JSON lines (score, replay)")
+    ac.add_argument("--db", help="the run's maid.db (sheet, replay)")
+    ac.add_argument("--out", help="sheet: where to write the claims to grade; replay: the rows with the new verdicts")
+    ac.add_argument("--size", type=int, default=100)
+    ac.add_argument("--seed", type=int, default=1)
+    ac.add_argument("--known", action="append", help="a graded bank whose verdicts carry over to identical claims")
+    ac.add_argument("--binary", help="replay: the analysed file, for the validator's known names")
+    ac.add_argument("--label", help="what changed, for the log row")
+    ac.add_argument("--log", help="append a row to this results log (docs/ACCURACY.md)")
+    ac.add_argument("--log-model", help="model for the log row, e.g. qwen3.5-4b Q4_K_M")
+    ac.add_argument("--log-binary", help="binary for the log row, e.g. combo (42 functions)")
+    ac.add_argument("--json", action="store_true", help="print the scores as JSON")
+    model_opts(ac)
+    ac.set_defaults(fn=cmd_accuracy)
 
     e = sub.add_parser("evidence", help="print one evidence record (reopen a citation)")
     e.add_argument("--db", required=True)

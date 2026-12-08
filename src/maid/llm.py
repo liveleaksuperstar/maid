@@ -45,7 +45,15 @@ RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)  # a restarting llama-server answers 503 whi
 
 JUDGE_SYSTEM = ("You check reverse-engineering claims against tool output. Answer supported=true only if the "
                 "evidence shows what the claim says. If the claim goes beyond the evidence, contradicts it, or "
-                "draws a conclusion the numbers do not support, answer false. " + UNTRUSTED_NOTE)
+                "draws a conclusion the numbers do not support, answer false. Check every concrete detail "
+                "against the lines: each address, register, argument order, number, loop direction, and which "
+                "branch leads where. A callee's purpose (printing, logging, encryption, validation) must be "
+                "shown by its own code or a cited note, not guessed from its name or its caller. fs:[0x28] "
+                "is the compiler's stack canary: a claim that treats it as input, a threshold or data is "
+                "false. A fact or label stated in a cited note or proven-facts record counts as shown; it "
+                "need not be repeated word for word. Write the reason first, then the verdict. "
+                + UNTRUSTED_NOTE)
+JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; the 4B's context is 16K tokens
 
 
 class OpenAICompatModel:
@@ -152,23 +160,28 @@ class OpenAICompatModel:
         """(verdict, reason, the evidence line it relied on) per claim, in one call (M2.6): a few
         tokens more than a bare boolean, and a dispute can be read and checked afterwards."""
         n = len(claims)
+        # reason and line come before the verdict: a constrained decoder writes the properties in schema
+        # order, so the model reads the evidence back before it commits to true or false
         item = {"type": "object", "properties": {
-            "supported": {"type": "boolean"},
-            "reason": {"type": "string", "maxLength": 160},
-            "line": {"type": "string", "maxLength": 160}},
-            "required": ["supported", "reason", "line"], "additionalProperties": False}
+            "reason": {"type": "string", "maxLength": 200},
+            "line": {"type": "string", "maxLength": 160},
+            "supported": {"type": "boolean"}},
+            "required": ["reason", "line", "supported"], "additionalProperties": False}
         schema = {"type": "object", "properties": {"verdicts": {"type": "array", "items": item,
                                                                 "minItems": n, "maxItems": n}},
                   "required": ["verdicts"], "additionalProperties": False}
-        listed = "\n".join(f"{k + 1}. {c['claim']}" for k, c in enumerate(claims))
+        listed = "\n".join(f"{k + 1}. {c['claim']} [cites "
+                           f"{', '.join(dict.fromkeys(ci.get('ev', '?') for ci in c.get('cites', [])))}]"
+                           for k, c in enumerate(claims))
         msgs = [
             {"role": "system", "content": JUDGE_SYSTEM + " Give one verdict per claim, in order, with a short "
                                                          "reason and the evidence line it rests on."},
-            {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:12000])
-             + f"\n\nCLAIMS:\n{fence('claims', listed)}\n\nFor each claim: does the evidence support it?"},
+            {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:JUDGE_EVIDENCE_CHARS])
+             + f"\n\nCLAIMS:\n{fence('claims', listed)}\n\nFor each claim: read the records it cites, then "
+               "say whether they support it."},
         ]
         try:
-            out = self._chat(msgs, schema, max_tokens=48 + 120 * n)["verdicts"]
+            out = self._chat(msgs, schema, max_tokens=48 + 150 * n)["verdicts"]
         except ModelUnavailable:
             raise  # no verdict because nobody answered: the review waits, it is not waved through
         except (ModelError, KeyError, TypeError):

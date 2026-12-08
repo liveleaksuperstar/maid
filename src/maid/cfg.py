@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .binary import Binary, Insn
+from .glosses import CANARY_RE
 
 # jcc mnemonic -> (operator used when the jump is taken after `cmp a, b`, signedness note)
 JCC = {
@@ -72,6 +73,8 @@ def condition(setter: Insn | None, jcc: Insn) -> str:
         return f"flags ({jcc.mnemonic}) taken"
     ops = [_strip_size(o) for o in _split_operands(setter.text)]
     m = setter.mnemonic
+    if CANARY_RE.search(setter.text) and op in ("==", "!="):  # the stack protector's epilogue check
+        return "stack canary unchanged" if op == "==" else "stack canary changed (stack-protector check)"
     if m == "cmp" and len(ops) == 2:
         a, b = ops
         if op in ("<0", ">=0"):
@@ -144,6 +147,18 @@ def _skip_pad(start: int, blocks: list[Block], index: dict[int, Block]) -> int |
     return blocks[k].start if k < len(blocks) else None
 
 
+def _chk_fail_block(blocks: list[Block], start: int, names) -> Block | None:
+    """The block at start, if all it does is call __stack_chk_fail."""
+    bl = next((x for x in blocks if x.start == start), None)
+    if bl is None:
+        return None
+    calls = [i for i in bl.insns if i.flow == "call"]
+    if len(calls) == 1 and calls[0].target is not None and \
+            (names(calls[0].target) or "").split("@")[0].lstrip("_") == "stack_chk_fail":
+        return bl
+    return None
+
+
 def _noreturn_call(ins: Insn, names) -> bool:
     if ins.flow != "call" or ins.target is None:
         return False
@@ -187,7 +202,14 @@ def render(b: Binary, lo: int, hi: int, label: str, names, strings, render_ins) 
                 taken = f"{num[t]} at {t:#x}" if t in num else f"{t:#x} (outside the function)"
                 fall = [x for x in bl.succs if x != t]
                 other = f"{num[fall[0]]} at {fall[0]:#x}" if fall else "fall through"
-                out.append(f"{ins.addr:#x}: if ({condition(setter, ins)}) goto {taken} else {other}")
+                cond = condition(setter, ins)
+                fail = _chk_fail_block(blocks, t, names)
+                if fail is not None or (fall and _chk_fail_block(blocks, fall[0], names) is not None):
+                    # whatever the compiler compares (clang: cmp rcx, [rsp+X]), a branch to
+                    # __stack_chk_fail is the stack protector's check, not program logic
+                    cond = "stack canary changed (stack-protector check)" if fail is not None else \
+                        "stack canary unchanged (stack-protector check)"
+                out.append(f"{ins.addr:#x}: if ({cond}) goto {taken} else {other}")
             elif ins.flow == "jump":
                 t = ins.target
                 tgt = f"{num[t]} at {t:#x}" if t in num else (names(t) or f"{t:#x}") + " (tail jump)"

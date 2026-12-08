@@ -246,8 +246,8 @@ class HeuristicModel:
                     elif m := re.match(r"note: sweep of (\S+) stopped at (0x[0-9a-f]+) after (\d+) instructions; "
                                        r"(\d+) bytes", last):
                         out.append(_claim(f"The sweep of {m[1]} stopped at {m[2]} after {m[3]} instructions, so the "
-                                          f"{m[4]} bytes after it have no callers, call edges or idiom hits in "
-                                          "this analysis.", "data", [_cite(r["ev_id"], last)], "high"))
+                                          f"{m[4]} bytes after it are not searched for callers, call edges or "
+                                          "idiom hits.", "data", [_cite(r["ev_id"], last)], "high"))
         return out
 
     def _strings(self, task, recs):
@@ -429,6 +429,12 @@ class HeuristicModel:
                         if m:
                             out.append(_claim(f"{disp} is referenced from {m[1]} in {_fmt_name(m[3])}.",
                                               "relation", [_cite(r["ev_id"], line)]))
+                    for line in r["text"].splitlines():  # its address stored in data: called through a pointer
+                        m = re.match(r"^\[(0x[0-9a-f]+)\] holds a pointer to (0x[0-9a-f]+) \(in (\S+)\)", line)
+                        if m:
+                            out.append(_claim(f"The address of {disp} is stored at {m[1]} in {m[3]}, so it can be "
+                                              f"called through a pointer.", "relation", [_cite(r["ev_id"], line)]))
+                            break
         return out, header, mnemonics
 
     def _func(self, task, recs):

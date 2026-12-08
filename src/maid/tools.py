@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import __version__, apihash, cfg, cipherref, flow, stackstr, vm
+from . import __version__, apihash, cfg, cipherref, flow, glosses, stackstr, vm
 from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
@@ -387,6 +387,12 @@ class Tools:
             owner = f.name if f else (self.b.section_for(ins.addr).name if self.b.section_for(ins.addr) else "?")
             lines.append(f"{ins.addr:#x}: {ins.text} (in {owner})")
             rows.append({"from": ins.addr, "kind": ins.flow, "in": owner})
+        if self.b.in_code(addr):  # a function whose address sits in data can be called through a pointer
+            for slot in self.b.pointer_slots(addr):
+                sec = self.b.section_for(slot)
+                lines.append(f"[{slot:#x}] holds a pointer to {addr:#x} (in {sec.name if sec else '?'}): "
+                             f"it can be called or used through that pointer")
+                rows.append({"from": slot, "kind": "data pointer", "in": sec.name if sec else "?"})
         lines.append(f"total references={len(rows)}")
         return self.store.put("xrefs.to", VERSION, {"addr": f"{addr:#x}"}, "\n".join(lines), rows)
 
@@ -634,8 +640,15 @@ class Tools:
             table = self.fptr_table(t)
             if table:  # a table of code pointers: callbacks, dispatch tables, vtables
                 notes.append(f"{{table: {', '.join(table)}}}")
+            else:
+                strs = self.str_table(t)
+                if strs:  # a table of string pointers: names, commands, messages
+                    notes.append("{table of string pointers: " + ", ".join(f'"{escape(x[:40])}"' for x in strs) + "}")
             if n:
                 notes.append(f"<{n}>")
+                gloss = glosses.import_note(n) if ins.flow in ("call", "jump", "icall", "ijump") else None
+                if gloss:
+                    notes.append(gloss)
                 continue
             sig = self.b.sig_at(t)
             if sig:
@@ -653,6 +666,9 @@ class Tools:
             hit = apihash.lookup(v) if v is not None and v not in ins.refs else None
             if hit:
                 notes.append(f"{{api hash {hit[0]}: {hit[1]}}}")
+        idiom = glosses.idiom_note(ins.text, ins.imms)
+        if idiom:
+            notes.append(idiom)
         if ins.pad and ins.mnemonic not in ("nop", "int3"):
             notes.append("(padding)")
         if notes:
@@ -664,6 +680,22 @@ class Tools:
         cache = self.__dict__.setdefault("_fptr_cache", {})
         if addr not in cache:
             cache[addr] = [] if self.b.in_code(addr) else self._fptr_table(addr, limit)
+        return cache[addr]
+
+    def str_table(self, addr: int, limit: int = 6) -> list[str]:
+        """The strings a run of at least two pointer words at addr points to, else []."""
+        cache = self.__dict__.setdefault("_str_cache", {})
+        if addr not in cache:
+            out: list[str] = []
+            if not self.b.in_code(addr) and self.b.string_at(addr) is None:
+                width = self.b.bitness // 8
+                for k in range(limit):
+                    p = self.b.pointer_at(addr + k * width)
+                    s = self.b.string_at(p) if p else None
+                    if not s:
+                        break
+                    out.append(s)
+            cache[addr] = out if len(out) >= 2 else []
         return cache[addr]
 
     def vtables(self) -> dict[int, list[str]]:
