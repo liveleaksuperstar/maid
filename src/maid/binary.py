@@ -24,7 +24,7 @@ import iced_x86 as ix
 import pefile
 from pefile import ordlookup
 
-from . import coff, gopclntab, inflate, jumptables, macho, sigs
+from . import coff, golib, gopclntab, inflate, jumptables, macho, sigs
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -165,6 +165,8 @@ class Binary:
         self.reloc_targets: set[int] = set()  # addends of relative relocations (pointers into the image)
         self.relative_slots: dict[int, int] = {}  # slot -> value a relative relocation stores there
         self.data_symbols: dict[int, tuple[str, int]] = {}  # global variables: addr -> (name, size)
+        self.go_library: set[int] = set()  # Go runtime / standard-library functions (golib.py)
+        self.go_modules: tuple[str, ...] = ()  # a Go program's own package and module paths
         self.notes: list[str] = []  # how the file was read, when it is unusual (shown in bin.info)
         self.sweep_cut: dict[str, tuple[int, int]] = {}  # section -> [from, to) the sweep did not reach
         self.from_segments = False  # an ELF whose code came from PT_LOAD, not section headers
@@ -268,9 +270,21 @@ class Binary:
             names = gopclntab.parse(buf[k:], text)
             hits = {a: n for a, n in names.items() if self.in_code(a)}
             if len(hits) >= max(2, len(names) // 2):  # most entries land in code: it is a real table
+                # Go functions are laid out back to back: each runs to the next entry, so a weaker
+                # heuristic (a pointer into a function's tail) cannot split one in two
+                starts = sorted(hits)
+                ends = dict(zip(starts, starts[1:]))
                 for a, n in hits.items():
-                    self.symbols.setdefault(a, (n, 0))
+                    sec = self.section_for(a)
+                    end = ends.get(a)
+                    size = end - a if end and (sec is None or end <= sec.end) and end - a <= 1 << 20 else 0
+                    self.symbols.setdefault(a, (n, size))
                 self.go_functions = len(hits)
+                # runtime and standard-library functions, by the name the pclntab gives them: triage
+                # covers them as a group, so model time goes to the program's own code (golib.py)
+                self.go_modules = golib.module_paths(self.data)
+                self.go_library = {a for a, n in hits.items()
+                                   if self.symbols[a][0] == n and golib.is_library(n, self.go_modules, bare=True)}
                 return
 
     # ------------------------------------------------------------------ parsing

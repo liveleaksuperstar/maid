@@ -39,6 +39,8 @@ earlier. Without it, the last binary opened is used.
 | `maid_board` | `limit` | tasks per state, coverage, and the dissection's progress or result |
 | `maid_thread` | `task` | one task's thread |
 | `maid_report` | | the cited Markdown report |
+| `maid_story` | | the run told as a timeline from the entry point, each step a verified claim with its citations and tags |
+| `maid_diff` | `old`, `new` | two opened, dissected binaries compared: matched functions and only what changed, cited on each side |
 | `maid_close` | | closes an opened binary and frees its memory; its workspace stays |
 | `maid_claims` | `task` | the run's claims with their IDs (`c:...`), whether the report keeps them, and the analyst's verdict if any |
 | `maid_propose_verdict` | `claim`, `verdict`, `why`, `correction`, `name` | queues a verdict on one claim (right or wrong; with wrong, a correction or the function's real name) as pending. It changes nothing: the user applies it on a terminal with `maid feedback accept` (see [USAGE.md](USAGE.md#maid-feedback)). At most 200 wait at once |

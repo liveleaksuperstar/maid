@@ -187,10 +187,11 @@ def cmd_run(args) -> int:
             print(f"decompiled functions imported: {n}")
     res = coord.run()
     md, js = write(coord.con, args.out)
+    story = _story(coord.con, args.out)
     cov = res.coverage
     print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
           f"| bytes {cov.bytes_done}/{cov.exec_bytes} | blocked {len(cov.blocked)}")
-    print(f"report: {md}\njson:   {js}")
+    print(f"report: {md}\njson:   {js}" + (f"\nstory:  {story}" if story else ""))
     if res.status == "interrupted":
         print("interrupted: the report covers the work verified so far; --resume continues the run")
         return 130
@@ -541,9 +542,86 @@ def cmd_evidence(args) -> int:
     return 0
 
 
+def _story(con, out: str) -> str | None:
+    """story.md beside the report. The report is the record of the run, so a story that cannot be
+    told is a warning, never a failed run."""
+    from .story import write as write_story
+
+    try:
+        return write_story(con, out)[0]
+    except Exception as e:  # noqa: BLE001 - the report is already written; say what went wrong and go on
+        print(f"maid: story.md not written: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
 def cmd_report(args) -> int:
-    md, js = write(connect(args.db), args.out)
+    con = connect(args.db)
+    md, js = write(con, args.out)
+    story = _story(con, args.out)
+    print(md, js, *([story] if story else []))
+    return 0
+
+
+def cmd_story(args) -> int:
+    from .story import write as write_story
+
+    md, js = write_story(connect(args.db), args.out)
     print(md, js)
+    return 0
+
+
+def _is_db(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+def _run_for_diff(path: str, out: str, args) -> str | None:
+    """A diff side given as a binary is dissected first, into OUT/old or OUT/new. A complete run of
+    the same file there is reused; an unfinished one (timed out, stalled, interrupted) is resumed."""
+    db = os.path.join(out, "maid.db")
+    resume = False
+    if os.path.exists(db):
+        from .db import get_meta
+
+        con = connect(db)
+        try:
+            same = get_meta(con, "sha256") == open_binary(path).sha256
+        except UnsupportedBinary:
+            same = False
+        status = get_meta(con, "status")
+        con.close()
+        if same and status == "complete":
+            print(f"{path}: reusing the complete run in {db}")
+            return db
+        resume = same
+    print(f"{path}: {'resuming the unfinished run' if resume else 'dissecting'} in {out}")
+    ns = argparse.Namespace(**{**vars(args), "binary": path, "out": out, "db": db if resume else None,
+                               "resume": resume, "force": not resume, "quiet": True, "procs": 0,
+                               "decompiled": None})
+    rc = cmd_run(ns)
+    return db if rc in (0, 1) and os.path.exists(db) else None
+
+
+def cmd_diff(args) -> int:
+    from .diff import write as write_diff
+
+    dbs = []
+    for side, path in (("old", args.old), ("new", args.new)):
+        if not os.path.exists(path):
+            print(f"maid: {path}: no such file", file=sys.stderr)
+            return 2
+        db = path if _is_db(path) else _run_for_diff(path, os.path.join(args.out, side), args)
+        if db is None:
+            print(f"maid: {path}: could not be dissected", file=sys.stderr)
+            return 2
+        dbs.append(db)
+    md, js, d = write_diff(connect(dbs[0]), connect(dbs[1]), args.out)
+    s = d["summary"]
+    print(" | ".join(f"{k} {s.get(k, 0)}" for k in ("changed", "same code, new data", "added", "removed", "identical")))
+    print(f"diff: {md}\njson: {js}")
     return 0
 
 
@@ -708,6 +786,20 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--db", required=True)
     rp.add_argument("--out", default="maid-out")
     rp.set_defaults(fn=cmd_report)
+
+    st = sub.add_parser("story", help="tell the run as a timeline from the entry point, each step cited")
+    st.add_argument("--db", required=True)
+    st.add_argument("--out", default="maid-out")
+    st.set_defaults(fn=cmd_story)
+
+    df = sub.add_parser("diff", help="match the functions of two builds or samples and report what changed")
+    df.add_argument("old", help="the older build: a maid.db, or a binary to dissect first")
+    df.add_argument("new", help="the newer build: a maid.db, or a binary to dissect first")
+    df.add_argument("--out", default="maid-diff")
+    df.add_argument("--workers")
+    df.add_argument("--timeout", type=float)
+    model_opts(df)
+    df.set_defaults(fn=cmd_diff)
 
     sv = sub.add_parser("serve", help="start a local llama-server if it fits in memory, under a memory cap")
     sv.add_argument("model", help="GGUF file")
