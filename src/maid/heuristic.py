@@ -121,6 +121,10 @@ class HeuristicModel:
                 elif line.startswith("entry: "):
                     out.append(_claim(f"Execution starts at the entry point {line[7:]}.", "data",
                                       [_cite(r["ev_id"], line)]))
+                elif line == "note: no section headers with code: loaded from program headers":
+                    out.append(_claim("The file has no section headers that describe its code (stripped with "
+                                      "sstrip, packed, or hand-built), so its code was read from the program "
+                                      "headers.", "data", [_cite(r["ev_id"], line)], "high"))
                 elif line.startswith("toolchain: "):
                     out.append(_claim(f"The binary was built with {line[11:].split(' (')[0]}.", "identity",
                                       [_cite(r["ev_id"], line)]))
@@ -231,12 +235,17 @@ class HeuristicModel:
         out = []
         for r in recs:
             if r["tool"] == "func.list":
-                last = r["text"].splitlines()[-1]
-                m = re.match(r"total functions=(\d+) regions=(\d+) exec_bytes=(\d+)", last)
-                if m:
-                    out.append(_claim(f"A linear sweep partitions the {m[3]} executable bytes into {m[1]} "
-                                      f"functions and {m[2]} non-function regions.", "data",
-                                      [_cite(r["ev_id"], last)]))
+                for last in r["text"].splitlines():
+                    m = re.match(r"total functions=(\d+) regions=(\d+) exec_bytes=(\d+)", last)
+                    if m:
+                        out.append(_claim(f"A linear sweep partitions the {m[3]} executable bytes into {m[1]} "
+                                          f"functions and {m[2]} non-function regions.", "data",
+                                          [_cite(r["ev_id"], last)]))
+                    elif m := re.match(r"note: sweep of (\S+) stopped at (0x[0-9a-f]+) after (\d+) instructions; "
+                                       r"(\d+) bytes", last):
+                        out.append(_claim(f"The sweep of {m[1]} stopped at {m[2]} after {m[3]} instructions, so the "
+                                          f"{m[4]} bytes after it have no callers, call edges or idiom hits in "
+                                          "this analysis.", "data", [_cite(r["ev_id"], last)], "high"))
         return out
 
     def _strings(self, task, recs):
@@ -245,8 +254,8 @@ class HeuristicModel:
         recs = sorted((r for r in recs if r["tool"] == "strings.find"),
                       key=lambda r: rank.get(r["args"].get("section"), 2))
         for r in recs:
-            if r["text"] == "; strings: none found in data sections":
-                out.append(_claim("No strings of four or more printable characters were found in the data sections, which is "
+            if r["text"] == "; strings: none found":
+                out.append(_claim("No strings of four or more printable characters were found in the file's sections, which is "
                                   "typical of packed or encrypted files.", "data", [_cite(r["ev_id"], r["text"])],
                                   "medium"))
                 continue

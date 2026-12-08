@@ -35,6 +35,7 @@ class Coverage:
     rollup_done: bool = False
     blocked: list = field(default_factory=list)
     open_tasks: int = 0
+    sweep_cut: int = 0  # executable bytes the capped sweep did not reach (docs/REVIEW.md C2)
     flows_open: int = 0
     data_total: int = 0
     data_done: int = 0
@@ -59,7 +60,7 @@ class Coverage:
 
     @property
     def complete(self) -> bool:
-        return self.ready_for_rollup and self.rollup_done and not self.blocked
+        return self.ready_for_rollup and self.rollup_done and not self.blocked and not self.sweep_cut
 
     def as_dict(self) -> dict:
         return asdict(self) | {"function_ratio": round(self.function_ratio, 4),
@@ -69,6 +70,7 @@ class Coverage:
 def compute(con: sqlite3.Connection) -> Coverage:
     c = Coverage()
     c.exec_bytes = int(get_meta(con, "exec_bytes", "0") or 0)
+    c.sweep_cut = int(get_meta(con, "sweep_cut", "0") or 0)
     for k in CATALOG + ("rollup",):
         row = con.execute("SELECT state FROM tasks WHERE kind=? ORDER BY id LIMIT 1", (k,)).fetchone()
         if k == "rollup":

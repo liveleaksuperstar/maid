@@ -14,6 +14,7 @@ import hashlib
 import io
 import math
 import struct
+import sys
 import threading
 from dataclasses import dataclass, field
 
@@ -30,6 +31,7 @@ from .names import safe_name
 
 MAX_FILE = 256 * 1024 * 1024
 MAX_SWEEP_INSNS = 2_000_000
+EXEC_STRING_MIN = 24  # printable bytes that x86 code almost never produces in a row
 MIN_STRING = 4
 _MASK64 = (1 << 64) - 1
 
@@ -56,7 +58,7 @@ class Section:
         return self.addr <= a < self.end
 
 
-@dataclass
+@dataclass(slots=True)
 class Insn:
     addr: int
     length: int
@@ -72,6 +74,8 @@ class Insn:
     def end(self) -> int:
         return self.addr + self.length
 
+
+_NO_REFS: list[int] = []  # shared by every instruction without references; never mutated
 
 _FLOW = {
     ix.FlowControl.CALL: "call",
@@ -147,6 +151,9 @@ class Binary:
         self.reloc_targets: set[int] = set()  # addends of relative relocations (pointers into the image)
         self.relative_slots: dict[int, int] = {}  # slot -> value a relative relocation stores there
         self.data_symbols: dict[int, tuple[str, int]] = {}  # global variables: addr -> (name, size)
+        self.notes: list[str] = []  # how the file was read, when it is unusual (shown in bin.info)
+        self.sweep_cut: dict[str, tuple[int, int]] = {}  # section -> [from, to) the sweep did not reach
+        self.from_segments = False  # an ELF whose code came from PT_LOAD, not section headers
         self._lock = threading.Lock()
         self._sweep: dict[str, list[Insn]] | None = None
         self._strings: list[tuple[int, str, str]] | None = None
@@ -186,12 +193,19 @@ class Binary:
         self.imports = {safe_name(n) for n in self.imports}
         self.exports = {sym(n) for n in self.exports}
         renamed = {}
+        seen: dict[str, int] = {}
         for i, sec in enumerate(self.sections):
             new = safe_name(sec.name)
+            seen[new] = seen.get(new, 0) + 1
+            if seen[new] > 1:  # names are not unique (COFF /Gy, -ffunction-sections): .text, .text#2 (C3)
+                new = f"{new}#{seen[new]}"
+                while new in seen:
+                    new += "'"
+                seen[new] = 1
             if new != sec.name:
                 renamed[sec.name] = new
                 self.sections[i] = dataclasses.replace(sec, name=new)
-        self.clipped = {renamed.get(k, k): v for k, v in self.clipped.items()}
+        self.clipped = {renamed.get(k, k): v for k, v in self.clipped.items()}  # first section of a name keeps it
 
     def _go_names(self) -> None:
         """Name a Go binary's functions from its pclntab, which survives stripping."""
@@ -306,7 +320,81 @@ class Binary:
                     else:
                         self.got_names[r["r_offset"]] = sym.name
         self.sections.sort(key=lambda x: x.addr)
+        if not relocatable and not any(x.exec for x in self.sections):
+            self._elf_from_segments(elf)  # sstrip, UPX and much Linux malware: no usable section headers
+            return
         self._elf_unwind_ranges(elf)
+
+    def _elf_from_segments(self, elf: ELFFile) -> None:
+        """Sections from PT_LOAD segments (seg0, seg1, ...), imports from PT_DYNAMIC, function starts
+        from PT_GNU_EH_FRAME, for an ELF whose section headers are missing or name no code
+        (docs/REVIEW.md C1). Section headers are optional at run time; the loader reads segments."""
+        from elftools.elf.dynamic import DynamicSegment
+
+        self.sections = [x for x in self.sections if not x.exec]
+        self.from_segments = True
+        self.notes.append("no section headers with code: loaded from program headers")
+        k = 0
+        for seg in elf.iter_segments():
+            t = seg["p_type"]
+            if t == "PT_LOAD" and seg["p_filesz"]:
+                off, size = seg["p_offset"], min(seg["p_filesz"], max(0, len(self.data) - seg["p_offset"]))
+                if size <= 0:
+                    continue
+                pf = seg["p_flags"]
+                fl = "A" + ("W" if pf & 2 else "") + ("X" if pf & 1 else "")
+                self.sections.append(Section(f"seg{k}", seg["p_vaddr"], size, off, fl, bool(pf & 1), False))
+                k += 1
+        self.sections.sort(key=lambda x: x.addr)
+        for seg in elf.iter_segments():
+            if isinstance(seg, DynamicSegment):
+                try:
+                    syms = list(seg.iter_symbols())
+                    for sym in syms:
+                        if not sym.name:
+                            continue
+                        if sym["st_shndx"] == "SHN_UNDEF":
+                            self.imports.add(sym.name)
+                        elif sym["st_info"]["type"] == "STT_FUNC" and sym["st_value"]:
+                            self.symbols.setdefault(sym["st_value"], (sym.name, sym["st_size"]))
+                            self.exports.add(sym.name)
+                    for table in seg.get_relocation_tables().values():
+                        for r in table.iter_relocations():
+                            i = r["r_info_sym"]
+                            if i and i < len(syms) and syms[i].name:
+                                self.got_names[r["r_offset"]] = syms[i].name
+                            elif not i and r.is_RELA() and r["r_addend"]:
+                                self.reloc_targets.add(r["r_addend"])
+                                self.relative_slots[r["r_offset"]] = r["r_addend"]
+                except Exception:  # noqa: BLE001 - a damaged dynamic table loses imports, not the file
+                    self.notes.append("dynamic segment unreadable: imports unknown")
+            elif seg["p_type"] == "PT_GNU_EH_FRAME":
+                self._eh_frame_hdr_ranges(seg["p_vaddr"], seg["p_memsz"])
+
+    def _eh_frame_hdr_ranges(self, hdr: int, size: int) -> None:
+        """Function ranges from .eh_frame_hdr's sorted table (the common encodings only: table
+        datarel sdata4, FDE pc-relative sdata4). Each FDE's start must match its table entry."""
+        try:
+            raw = self.read(hdr, min(size, 1 << 24))
+            if len(raw) < 12 or raw[0] != 1 or raw[2] != 0x03 or raw[3] != 0x3B:
+                return
+            count = struct.unpack_from("<I", raw, 8)[0]
+            if count > 1 << 20 or 12 + count * 8 > len(raw):
+                return
+            for i in range(count):
+                loc, fde = struct.unpack_from("<ii", raw, 12 + i * 8)
+                start, fde = (hdr + loc) & 0xFFFFFFFFFFFFFFFF, (hdr + fde) & 0xFFFFFFFFFFFFFFFF
+                body = self.read(fde, 16)
+                if len(body) < 16:
+                    continue
+                begin = (fde + 8 + struct.unpack_from("<i", body, 8)[0]) & 0xFFFFFFFFFFFFFFFF
+                rng = struct.unpack_from("<I", body, 12)[0]
+                if begin == start and rng and self.in_code(start):
+                    self.func_ranges.setdefault(start, rng)
+            if self.func_ranges:
+                self.func_range_source = "eh_frame_hdr"
+        except Exception:  # noqa: BLE001 - unwind data is a hint
+            self.func_ranges.clear()
 
     # x86-64: R_X86_64_64, _PC32, _PLT32, _32, _32S; i386: R_386_32, _PC32, _PLT32
     _ABS_RELOCS = {64: {1, 10, 11}, 32: {1}}
@@ -469,7 +557,7 @@ class Binary:
         return any(s.contains(a) for s in self.code_sections)
 
     # ------------------------------------------------------------------ decoding
-    def decode(self, start: int, end: int, limit: int = MAX_SWEEP_INSNS) -> list[Insn]:
+    def decode(self, start: int, end: int, limit: int | None = None) -> list[Insn]:
         sec = self.section_for(start)
         if sec is None or sec.nobits or not sec.exec:
             return []
@@ -485,6 +573,7 @@ class Binary:
         plt_sec = sec.name.startswith(".plt") and got_plt is not None
         info = ix.InstructionInfoFactory() if got_plt is not None else None
         prev = None
+        limit = MAX_SWEEP_INSNS if limit is None else limit
         for ins in dec:
             if len(out) >= limit:
                 break
@@ -538,8 +627,9 @@ class Binary:
                             refs = [t]
                         text = _show_linked(text, placeholder, t)
                         break
-            out.append(Insn(ins.ip, ins.len, text, fmt.format_mnemonic(ins), flow, target or None, refs,
-                            _is_padding(ins), tuple(imms)))
+            # slots and interned mnemonics: about half the memory per instruction (docs/REVIEW.md C2)
+            out.append(Insn(ins.ip, ins.len, text, sys.intern(fmt.format_mnemonic(ins)), flow, target or None,
+                            refs or _NO_REFS, _is_padding(ins), tuple(imms) if imms else ()))
         return out
 
     _THUNK_REGS = (ix.Register.EAX, ix.Register.ECX, ix.Register.EDX, ix.Register.EBX,
@@ -611,6 +701,10 @@ class Binary:
         with self._lock:
             if self._sweep is None:
                 self._sweep = {s.name: self.decode(s.addr, s.end) for s in self.exec_sections}
+                for sec in self.exec_sections:  # the cap is a memory bound; where it cut, say so (C2)
+                    insns = self._sweep[sec.name]
+                    if len(insns) >= MAX_SWEEP_INSNS and insns[-1].end < sec.end:
+                        self.sweep_cut[sec.name] = (insns[-1].end, sec.end)
             return self._sweep
 
     def jump_tables(self) -> dict[int, tuple[int, list[int]]]:
@@ -659,15 +753,19 @@ class Binary:
                 return self._plt_names
         names: dict[int, str] = dict(self.stub_names)
         sw = self.sweep()
-        if self.format.startswith("PE"):  # import thunks anywhere in code: jmp [IAT slot] after a boundary
+        # import thunks anywhere in code: jmp [IAT/GOT slot] after a boundary. PE always; an ELF read
+        # from its program headers has no .plt section names to go by (C1).
+        if self.format.startswith("PE") or self.from_segments:
             for insns in sw.values():
-                prev = None
+                prev = before = None
                 for ins in insns:
-                    if ins.flow == "ijump" and (prev is None or prev.pad or prev.flow in ("ret", "jump", "ijump")):
+                    endbr = prev is not None and prev.mnemonic in ("endbr64", "endbr32")
+                    edge = lambda p: p is None or p.pad or p.flow in ("ret", "jump", "ijump")  # noqa: E731
+                    if ins.flow == "ijump" and (edge(prev) or (endbr and edge(before))):
                         slot = next((r for r in ins.refs if r in self.got_names), None)
                         if slot is not None:
-                            names.setdefault(ins.addr, self.got_names[slot])
-                    prev = ins
+                            names.setdefault(prev.addr if endbr else ins.addr, self.got_names[slot])
+                    before, prev = prev, ins
         for s in self.exec_sections:
             if not s.name.startswith(".plt"):
                 continue
@@ -686,17 +784,28 @@ class Binary:
 
     # ------------------------------------------------------------------ strings
     def strings(self) -> list[tuple[int, str, str]]:
-        """(address, section, text) for ASCII and UTF-16LE strings in non-executable allocated sections."""
+        """(address, section, text) for ASCII and UTF-16LE strings in allocated sections; in executable
+        sections only those code references or that are long (EXEC_STRING_MIN)."""
         with self._lock:
             if self._strings is not None:
                 return self._strings
         found: list[tuple[int, str, str]] = []
+        refs: set[int] | None = None
         for s in self.sections:
-            if s.exec or s.nobits:
+            if s.nobits:
                 continue
             buf = self.read(s.addr, s.size)
-            found += [(s.addr + o, s.name, t) for o, t in _ascii_runs(buf)]
-            found += [(s.addr + o, s.name, t) for o, t in _utf16_runs(buf)]
+            runs = [(s.addr + o, s.name, t) for o, t in _ascii_runs(buf)]
+            runs += [(s.addr + o, s.name, t) for o, t in _utf16_runs(buf)]
+            if s.exec:
+                # Constants in code sections (MSVC and Delphi, merged .rdata, shellcode, RWX packers):
+                # keep a run only where code references its start, or where it is long enough that
+                # instruction bytes would not produce it by chance (docs/REVIEW.md C4).
+                if refs is None:
+                    refs = {r for insns in self.sweep().values() for i in insns for r in i.refs}
+                runs = [x for x in runs if len(x[2]) >= EXEC_STRING_MIN or (
+                    x[0] in refs and len(x[2]) >= 6 and x[0] not in self.symbols and x[0] not in self.func_ranges)]
+            found += runs
         found.sort()
         with self._lock:
             self._strings = found

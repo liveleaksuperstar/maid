@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from . import __version__, cfg, cipherref, flow, vm
+from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
 from .inventory import exec_bytes, function_at, function_starting, inventory
@@ -167,7 +168,8 @@ class Tools:
             lines.append(f"section {s.name} addr={s.addr:#x} size={s.size:#x} flags={s.flags} entropy={ent:.2f}")
             secs.append({"name": s.name, "addr": s.addr, "size": s.size, "flags": s.flags, "entropy": round(ent, 2)})
         result = {"format": b.format, "arch": b.arch, "type": b.file_type, "entry": b.entry,
-                  "sections": secs}
+                  "sections": secs, "notes": list(b.notes)}
+        lines += [f"note: {n}" for n in b.notes]  # how the file was read, when that is itself a finding
         go = _go_version(b.data)
         if go:  # Go writes its version into every binary: names the toolchain even when stripped
             lines.append(f"toolchain: Go {go[1]} (build info at file offset {go[0]:#x})")
@@ -287,10 +289,14 @@ class Tools:
                              f"kind={it.source}")
         nf = sum(1 for i in items if i.kind == "func")
         lines.append(f"total functions={nf} regions={len(items) - nf} exec_bytes={exec_bytes(self.b)}")
+        for sec, (cut, end) in sorted(self.b.sweep_cut.items()):
+            lines.append(f"note: sweep of {sec} stopped at {cut:#x} after {_binary.MAX_SWEEP_INSNS} instructions; "
+                         f"{end - cut} bytes to {end:#x} have no callers, call edges or idiom hits")
         lo = min((s.addr for s in self.b.exec_sections), default=None)
         hi = max((s.end for s in self.b.exec_sections), default=None)
         return self.store.put("func.list", VERSION, {}, "\n".join(lines),
-                              {"items": [i.as_dict() for i in items], "exec_bytes": exec_bytes(self.b)}, lo, hi)
+                              {"items": [i.as_dict() for i in items], "exec_bytes": exec_bytes(self.b),
+                               "sweep_cut": {k: list(v) for k, v in self.b.sweep_cut.items()}}, lo, hi)
 
     def strings_find(self, section: str | None = None, page: int = 0) -> list[str]:
         strs = [s for s in self.b.strings() if section is None or s[1] == section]
@@ -309,7 +315,7 @@ class Tools:
                                       [{"addr": a, "text": t} for a, _, t in chunk], lo, hi))
         if not strs and section is None and page == 0:  # no strings at all is itself a finding (packed, encrypted)
             ids.append(self.store.put("strings.find", VERSION, {"section": None, "page": 0},
-                                      "; strings: none found in data sections", [], None, None))
+                                      "; strings: none found", [], None, None))
         return ids
 
     def disasm_range(self, start: int, end: int, label: str | None = None) -> list[str]:

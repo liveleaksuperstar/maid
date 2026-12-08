@@ -66,12 +66,14 @@ class Coordinator:
         self.workers: list[Worker] = []
 
     def seed(self) -> None:
+        self.binary.sweep()  # outside the transaction: a large sweep must not hold the write lock
         with tx(self.con):
             set_meta(self.con, "sha256", self.binary.sha256)
             set_meta(self.con, "path", self.binary.path)
             if self.binary.image_base is not None:  # so tools that rebase (Ghidra) can map addresses back
                 set_meta(self.con, "image_base", f"{self.binary.image_base:#x}")
             set_meta(self.con, "exec_bytes", str(exec_bytes(self.binary)))
+            set_meta(self.con, "sweep_cut", str(sum(e - c for c, e in self.binary.sweep_cut.values())))
             set_meta(self.con, "model", getattr(self.model, "name", "?"))
             pins = {"author": pin.describe(self.model)}
             if self.judge_model is not None:
@@ -237,7 +239,11 @@ class Coordinator:
                     status = "complete"
                     break
                 if cov.open_tasks == 0 and not self.board.unprocessed_done():
-                    status = "stalled"  # only Blocked work remains, or nothing left to open
+                    # only Blocked work remains, or nothing left to open; a file in which no executable
+                    # byte was found says so instead of looking like a failed analysis (C1)
+                    status = "unreadable" if cov.catalog_done.get("sweep") and not cov.exec_bytes else "stalled"
+                    if status == "unreadable":
+                        self.log("[coordinator] unreadable: no executable bytes found")
                     break
                 if self.timeout and time.time() - start > self.timeout:
                     status = "timeout"
@@ -251,6 +257,7 @@ class Coordinator:
                 w.join(timeout=10)
             with tx(self.con):
                 set_meta(self.con, "elapsed", f"{time.time() - start:.1f}")
+                set_meta(self.con, "status", status)
         return RunResult(status, compute(self.con), time.time() - start,
                          {w.name: {"done": w.done, "errors": w.errors} for w in self.workers})
 

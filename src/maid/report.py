@@ -41,8 +41,18 @@ def collect(con: sqlite3.Connection) -> dict:
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256"),
                        "image_base": get_meta(con, "image_base")},
             "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
-            "coverage": compute(con).as_dict(), "tasks": out,
+            "coverage": compute(con).as_dict(), "tasks": out, "status": get_meta(con, "status"),
             "ledger": ledger.rows(con)}
+
+
+def _status(data: dict, cov: dict) -> str:
+    if cov["complete"]:
+        return "fully dissected"
+    if cov.get("sweep_cut"):
+        return f"incomplete: the sweep was capped, {cov['sweep_cut']} executable bytes not reached"
+    if data.get("status") == "unreadable":
+        return "unreadable: no executable bytes found"
+    return "incomplete" + (f" ({data['status']})" if data.get("status") in ("stalled", "timeout", "interrupted") else "")
 
 
 def _blocked_lines(data: dict) -> list[str]:
@@ -101,7 +111,7 @@ def markdown(data: dict) -> str:
         f"- sha256: `{data['binary']['sha256']}`",
         f"- model: {data['model']}",
         *_pin_lines(data.get("model_pin")),
-        f"- status: **{'fully dissected' if cov['complete'] else 'incomplete'}**",
+        f"- status: **{_status(data, cov)}**",
         "",
         "## Coverage",
         "",

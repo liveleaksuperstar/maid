@@ -101,6 +101,10 @@ def discover(b: Binary) -> list[Item]:
                         weak(r, "pointer")
 
     items: list[Item] = []
+    stubs = b.plt_names() if b.from_segments else {}
+    for a in stubs:
+        if any(s.contains(a) for s in b.exec_sections):
+            starts.setdefault(a, "plt")
     for s in b.exec_sections:
         if b.is_stub_section(s):
             items.append(Item("region", s.addr, s.end, f"{s.name} stubs", s.name, "plt"))
@@ -115,6 +119,10 @@ def discover(b: Binary) -> list[Item]:
                 end = a + size
             if a > cursor:
                 items.append(Item("region", cursor, a, f"gap in {s.name}", s.name, "gap"))
+            if stubs and a in stubs:  # an import stub found by its jmp [GOT slot] (ELF without sections)
+                items.append(Item("region", a, end, f"{stubs[a]}@plt stub", s.name, "plt"))
+                cursor = end
+                continue
             name = b.symbols[a][0] if a in b.symbols else f"sub_{a:x}"
             items.append(Item("func", a, end, name, s.name, starts[a]))
             cursor = end
