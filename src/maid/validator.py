@@ -96,6 +96,8 @@ class Validator:
         ("mov", "0x1", "rax") is on most lines of most records; a name or a string is not."""
         if re.search(r"<[A-Za-z_][\w.@]*>", quote):  # a symbol reference as the disassembly prints it
             return False
+        if re.search(r'"[^"]{2,}"', quote):  # a quoted string literal, as the strings tool prints it
+            return False
         for w in re.findall(r"[A-Za-z_][\w@.]*", quote):
             if w in self.names or not re.fullmatch(r"[a-z][a-z0-9]{0,5}", w):
                 return False
@@ -206,7 +208,7 @@ class Validator:
             if CONFIDENCE.index(claim.get("confidence", "medium")) > weakest:
                 claim["confidence"] = CONFIDENCE[weakest]
                 notes.append(f"rests on notes without citing code: confidence capped at {CONFIDENCE[weakest]}")
-            if claim["kind"] in ("identity", "behavior") and any(n.get("kind") == "hypothesis" for n in notes_cited):
+            if claim["kind"] != "hypothesis" and any(n.get("kind") == "hypothesis" for n in notes_cited):
                 claim["kind"] = "hypothesis"
                 notes.append("rests on a hypothesis note without citing code: downgraded to hypothesis")
         if claim["kind"] == "identity":  # rule 5

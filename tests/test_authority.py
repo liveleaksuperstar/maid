@@ -271,3 +271,52 @@ def test_doctor_reports_a_shared_state_folder_and_a_broken_audit_log(tmp_path, m
     assert rows["state folder"][0] == "fail" and "chmod 700" in rows["state folder"][1]
     assert rows["audit log"][0] == "fail"
     assert doctor.main() == 1
+
+
+def test_a_remote_judge_needs_consent_even_when_the_author_is_local(monkeypatch):
+    """Codex P1: --judge-endpoint (and --judge-model-name with a remote --endpoint) asked nobody."""
+    import argparse
+
+    from maid import cli
+    asked = []
+    monkeypatch.setattr(authority, "require_user", lambda action, detail, for_=None: asked.append(for_))
+    monkeypatch.setattr(cli, "_ALLOWED", set())
+    a = argparse.Namespace(model="heuristic", endpoint="http://192.0.2.7/v1", judge_endpoint=None,
+                           judge_model_name="big", model_name="m")
+    cli._judge_model(a)
+    a2 = argparse.Namespace(model="heuristic", endpoint="http://127.0.0.1/v1", judge_endpoint="http://192.0.2.8/v1",
+                            judge_model_name=None, model_name="m", fallback_endpoint=None, synth_endpoint=None)
+    cli._judge_model(a2)
+    cli._check_endpoints(a2)  # asked once per URL in a process, not again
+    assert asked == ["http://192.0.2.7/v1", "http://192.0.2.8/v1"]
+
+
+def test_doctor_runs_when_a_dependency_is_missing(tmp_path):
+    """Codex on PR 21: `maid doctor` imported the dependencies it was meant to report."""
+    import subprocess
+    import sys
+    code = ("import sys; sys.modules['iced_x86'] = None\n"
+            "from maid.entry import main; sys.exit(main(['doctor']))\n")
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, MAID_STATE_DIR=str(tmp_path / "st")))
+    assert "Traceback" not in p.stderr, p.stderr
+    assert "python" in p.stdout
+
+
+def test_grant_scope_keeps_path_case_and_folds_host_case():
+    assert authority.scope_of("https://Host.example/TenantA/v1") == authority.scope_of("https://host.example/TenantA/v1/")
+    assert authority.scope_of("https://host.example/TenantA/v1") != authority.scope_of("https://host.example/tenanta/v1")
+
+
+def test_audit_head_starts_from_a_log_written_before_it(tmp_path, monkeypatch):
+    """Codex on PR 12: an upgraded install's head counted from 0, so cutting old entries went unseen."""
+    monkeypatch.setenv("MAID_STATE_DIR", str(tmp_path))
+    for i in range(4):
+        authority.audit("e", "remote-endpoint", str(i), "me")
+    os.remove(authority._head_path())  # as before audit.head existed
+    authority.audit("e", "remote-endpoint", "4", "me")
+    assert authority.audit_head()["count"] == 5
+    lines = open(authority.audit_path()).readlines()
+    open(authority.audit_path(), "w").writelines(lines[:2])
+    n, problems = authority.verify_audit()
+    assert n == 2 and problems

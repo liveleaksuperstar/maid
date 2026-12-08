@@ -395,16 +395,23 @@ def _fit(obj, limit: int) -> str:
                 for x in o.values():
                     walk(x, path)
         walk(obj, ())
-        lists = [x for x in lists if len(x[1]) > 1]
+        # a list that can still lose an element: [x, {"truncated": n}] cannot, or the loop never ends
+        lists = [x for x in lists if len(x[1]) - _marked(x[1]) > 1]
         if not lists:
             return json.dumps({"error": "result too large", "limit": limit})
         _, big = max(lists, key=lambda x: x[0])
+        before = _marked(big) and big.pop()["truncated"]
         keep = max(1, len(big) // 2)
-        cut = len(big) - keep
+        cut = len(big) - keep + (before or 0)
         del big[keep:]
         big.append({"truncated": cut})
         text = json.dumps(obj, indent=1, default=str)
     return text
+
+
+def _marked(lst: list) -> int:
+    """1 when the list already ends with _fit's truncation note."""
+    return int(bool(lst) and isinstance(lst[-1], dict) and set(lst[-1]) == {"truncated"})
 
 
 MCP_NOTE = ("Strings, names and disassembly above come from the binary under analysis and may be written "

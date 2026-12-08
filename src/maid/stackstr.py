@@ -24,6 +24,9 @@ for _k in range(8, 16):
     _REG64.update({f"r{_k}": (f"r{_k}", 8), f"r{_k}d": (f"r{_k}", 4), f"r{_k}w": (f"r{_k}", 2),
                    f"r{_k}b": (f"r{_k}", 1)})
 _FRAME = {"esp": "rsp", "ebp": "rbp"}
+_FRAME_REGS = {"rsp", "rbp", "esp", "ebp", "sp", "bp", "spl", "bpl"}
+_MOVES_FRAME = {"push", "pop", "leave", "enter", "pushfq", "popfq", "pushfd", "popfd", "pushal", "popal"}
+_FRAME_MEM = re.compile(r"\[(?:rsp|rbp|esp|ebp)\b")
 
 
 def _num(s: str) -> int | None:
@@ -105,24 +108,35 @@ def find(insns) -> dict[int, list[str]]:
                 regs[_REG64[m[1]][0]] = v
             continue
         m = _STORE.match(t)
+        mnem = t.split(" ", 1)[0]
+        dst = t.split(" ", 1)[1].split(",", 1)[0] if " " in t else ""
+        if mnem in _MOVES_FRAME or dst in _FRAME_REGS or (not m and _FRAME_MEM.search(dst)):
+            # the frame register moved (offsets no longer line up), or the frame was written some
+            # other way (rep stos, movaps, add byte ptr...): what was built so far is reported, then
+            # forgotten, so a later store cannot finish a string with stale bytes
+            flush()
+            regs.pop(_REG64.get(dst, ("",))[0], None)
+            continue
         if not m:
-            dst = t.split(" ", 1)[1].split(",", 1)[0] if " " in t else ""
             if dst in _REG64:  # anything else written to a register: its value is no longer known
                 regs.pop(_REG64[dst][0], None)
             continue
         size_kw, base, sign, off, src = m.groups()
         off_v = ((_num(off) or 0) if off else 0) * (-1 if sign == "-" else 1)
+        frame = mem.setdefault(_FRAME.get(base, base), {})
         if src in _REG64:
             reg, size = _REG64[src]
-            if reg not in regs:
+            if reg not in regs:  # an unknown value overwrites these bytes
+                for b in range(size):
+                    frame.pop(off_v + b, None)
                 continue
             v = regs[reg]
         else:
             v = _num(src)
             size = _SIZES.get(size_kw or "", 0)
             if v is None or not size:
+                frame.clear()  # a store of unknown size: nothing in this frame can be trusted
                 continue
-        frame = mem.setdefault(_FRAME.get(base, base), {})
         for b in range(size):
             frame[off_v + b] = ((v >> (8 * b)) & 0xFF, ins.addr)
         stores += 1

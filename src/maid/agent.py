@@ -212,9 +212,8 @@ def shown_evidence(ctx: TaskContext, budget: int = PROMPT_BUDGET_CHARS) -> tuple
         previews[ev] = p
         pin_budget -= len(p)
         budget -= len(p)
-    for ev in reversed(ctx.evidence):  # newest first gets the rest
-        if ev in previews or ev in pinned:
-            continue
+    rest = [ev for ev in reversed(ctx.evidence) if ev not in pinned] + [ev for ev in pinned if ev not in previews]
+    for ev in rest:  # the newest records, then any pinned page past its share, while the budget lasts
         p = ctx.store.preview(ev, limit=min(4000, max(budget, 200)))
         if len(p) > budget and previews:
             break

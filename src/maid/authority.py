@@ -34,6 +34,7 @@ import socket
 import sys
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit, urlunsplit
 
 MODEL, CODE, USER = "model", "code", "user"
 
@@ -119,7 +120,7 @@ def audit(event: str, action: str, detail: str, by: str) -> dict:
             os.write(fd, (json.dumps(entry, sort_keys=True) + "\n").encode())
         finally:
             os.close(fd)
-        head = audit_head()
+        head = audit_head() if os.path.exists(_head_path()) else {"count": _count_entries(path) - 1}
         tmp = _head_path() + ".tmp"
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             json.dump({"count": head.get("count", 0) + 1, "hash": entry["hash"]}, f)
@@ -127,9 +128,25 @@ def audit(event: str, action: str, detail: str, by: str) -> dict:
     return entry
 
 
+def _count_entries(path: str) -> int:
+    """Lines in the log: the head of a log written before audit.head existed starts from here."""
+    try:
+        with open(path, "rb") as f:
+            return sum(1 for _ in f)
+    except OSError:
+        return 0
+
+
 def verify_audit(path: str | None = None) -> tuple[int, list[str]]:
-    """(entries, problems): a broken chain means a line was edited, inserted or removed."""
-    path = path or audit_path()
+    """(entries, problems): a broken chain means a line was edited, inserted or removed. The log and
+    its head are read under the state lock, so an append in between is not taken for a cut."""
+    if path is None or path == audit_path():
+        with _locked():
+            return _verify(audit_path())
+    return _verify(path)
+
+
+def _verify(path: str) -> tuple[int, list[str]]:
     problems, prev, n = [], "0" * 64, 0
     try:
         with open(path) as f:
@@ -199,7 +216,14 @@ def scope_of(what: str | None) -> str:
     """What a grant is for (an endpoint URL, a script), as a hash; empty for an unscoped grant."""
     if not what:
         return ""
-    return hashlib.sha256(what.strip().rstrip("/").lower().encode()).hexdigest()
+    what = what.strip().rstrip("/")
+    try:  # only the scheme and host are case-insensitive: /TenantA/v1 and /tenanta/v1 may differ
+        u = urlsplit(what)
+        if u.scheme and u.netloc:
+            what = urlunsplit((u.scheme.lower(), u.netloc.lower(), u.path, u.query, u.fragment))
+    except ValueError:
+        pass
+    return hashlib.sha256(what.encode()).hexdigest()
 
 
 @dataclass

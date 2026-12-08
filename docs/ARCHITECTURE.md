@@ -414,6 +414,7 @@ tests/test_memory_safety.py enforces all of this.
 | authority.py | permission levels, user-only actions, grants, audit log, fences for sample text |
 | `__main__.py` | `python -m maid`, used to start worker processes (`maid run --procs`) |
 | procs.py | starts and stops maid's own worker processes (`python -m maid worker` only) |
+| entry.py | the `maid` command: runs `maid doctor` before importing the dependencies it checks |
 | doctor.py | `maid doctor`: versions, helper programs, state-folder modes, audit chain |
 | heuristic.py | the rules |
 | cipherref.py | pure-Python reference ciphers for `crypto.try` (AES, ChaCha20, RC4, TEA, XTEA, XOR) |
