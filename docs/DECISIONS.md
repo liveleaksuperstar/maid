@@ -231,6 +231,19 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     Tests (tests/test_recovery.py) take the model down mid-run and bring it back, keep it down
     for good, crash a worker, kill a run holding an hour-long lease and resume it, and drive a
     real HTTP server through 503s, a closed port and a fallback.
+42. **Inflated files are cut, not refused.** A pumped Lumma loader (1.27 GB, mostly zeros) hit the
+    256 MiB limit. inflate.py reads the file in 1 MiB blocks, hashes all of it (the sha256 stays
+    the sample's identity) and records every run of one byte value of 8 MiB or more. A file over
+    the limit is loaded up to the first run after which only padding and at most 32 MiB of other
+    content remain, never cutting inside the image its headers describe (PE section table, ELF
+    section headers); the content after the cut is kept as islands. A section that runs into the
+    padding is clipped there. Offsets are unchanged because the loaded bytes are the file's own
+    prefix. A file whose real content exceeds the limit is still refused.
+43. **`file.layout` tool (in triage).** Lists padding runs, islands (entropy, magic), sections cut at
+    the padding, the PE overlay and every PE resource (type/name/language, offset, size, entropy,
+    magic: MZ+PE, ELF, ZIP, GZIP, 7Z, RAR, CAB, PNG). Rules state the padding as fact and flag an
+    embedded executable (in a resource or after the padding), RCDATA of 1 MiB or a quarter of the
+    file, high-entropy RCDATA, a large overlay, and a file that is mostly padding.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 

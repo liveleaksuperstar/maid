@@ -80,6 +80,7 @@ class HeuristicModel:
             else:
                 out.append(_claim(f"The binary contains the {m[3]} ({m[1]}) at {m[4]} in {m[5]}.", "identity",
                                   [_cite(r["ev_id"], line)], "medium"))
+        out += self._layout(recs)
         for r in recs:
             if r["tool"] != "bin.info":
                 continue
@@ -99,6 +100,50 @@ class HeuristicModel:
                     else:
                         out.append(_claim(f"Executable section {name} has entropy {ent:.2f}, consistent with "
                                           "ordinary unpacked code.", "data", [_cite(r["ev_id"], line)], "medium"))
+        return out
+
+    @staticmethod
+    def _layout(recs):
+        """Pumped files, embedded executables, large or encrypted-looking resources and overlay."""
+        out = []
+        for r in recs:
+            if r["tool"] != "file.layout":
+                continue
+            lines = r["text"].splitlines()
+            size = int(re.match(r"file: (\d+)", lines[0])[1]) if lines and lines[0].startswith("file: ") else 0
+            pad = 0
+            for line in lines:
+                cite = [_cite(r["ev_id"], line)]
+                if m := re.match(r"padding (0x[0-9a-f]{2}): (0x[0-9a-f]+)-(0x[0-9a-f]+) \((\d+) bytes\)", line):
+                    pad += int(m[4])
+                    out.append(_claim(f"The file holds {m[4]} bytes of the single byte {m[1]} from {m[2]} to {m[3]}.",
+                                      "data", cite))
+                elif m := re.match(r"island (0x[0-9a-f]+) size=(\d+) entropy=([\d.]+) magic=(\S+)", line):
+                    what = {"MZ+PE": "an embedded PE executable", "ELF": "an embedded ELF executable"}.get(
+                        m[4], "high-entropy data, possibly encrypted or compressed" if float(m[3]) > 7.2 else None)
+                    if what:
+                        out.append(_claim(f"After the padding, offset {m[1]} holds {what} ({m[2]} bytes).",
+                                          "hypothesis", cite, "medium"))
+                elif m := re.match(r"resource (\S+) offset=(0x[0-9a-f]+) size=(\d+) entropy=([\d.]+) magic=(\S+)",
+                                   line):
+                    kind, n, ent, magic = m[1].split("/")[0], int(m[3]), float(m[4]), m[5]
+                    if magic in ("MZ+PE", "ELF"):
+                        out.append(_claim(f"Resource {m[1]} at {m[2]} is an embedded {magic.split('+')[-1]} "
+                                          "executable.", "hypothesis", cite, "medium"))
+                    elif kind == "RCDATA" and (n >= 1 << 20 or (size and n * 4 >= size)):
+                        out.append(_claim(f"Resource {m[1]} at {m[2]} is unusually large for RCDATA ({n} bytes"
+                                          f", entropy {m[4]}); it may hold a payload.", "hypothesis", cite, "medium"))
+                    elif kind == "RCDATA" and ent > 7.2 and magic == "-" and n >= 4096:
+                        out.append(_claim(f"Resource {m[1]} at {m[2]} has entropy {m[4]} over {n} bytes, which "
+                                          "suggests encrypted or compressed data.", "hypothesis", cite, "medium"))
+                elif m := re.match(r"overlay (0x[0-9a-f]+) size=(\d+)", line):
+                    if int(m[2]) >= 1 << 20:
+                        out.append(_claim(f"The file carries {m[2]} bytes of overlay from {m[1]}, after its last "
+                                          "section.", "data", cite))
+            if size and pad * 2 >= size:
+                out.append(_claim(f"Most of the file is padding ({pad} of {size} bytes): it was probably inflated "
+                                  "to slip past scanners and sandbox upload limits.", "hypothesis",
+                                  [_cite(r["ev_id"], lines[0])], "medium"))
         return out
 
     def _sweep(self, task, recs):

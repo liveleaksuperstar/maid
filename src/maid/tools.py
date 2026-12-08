@@ -21,6 +21,7 @@ MAX_DATA = 256
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]{1,16}$"}
 TOOL_SPECS: dict[str, dict] = {
     "bin.info": {"type": "object", "properties": {}, "additionalProperties": False},
+    "file.layout": {"type": "object", "properties": {}, "additionalProperties": False},
     "imports.list": {"type": "object", "properties": {}, "additionalProperties": False},
     "func.list": {"type": "object", "properties": {}, "additionalProperties": False},
     "strings.find": {
@@ -84,6 +85,8 @@ class Tools:
             raise ToolError(f"unexpected arguments {sorted(extra)}")
         if name == "bin.info":
             return [self.bin_info()]
+        if name == "file.layout":
+            return [self.file_layout()]
         if name == "imports.list":
             return [self.imports_list()]
         if name == "func.list":
@@ -128,6 +131,39 @@ class Tools:
         result = {"format": b.format, "arch": b.arch, "type": b.file_type, "entry": b.entry,
                   "sections": secs}
         return self.store.put("bin.info", VERSION, {}, "\n".join(lines), result)
+
+    def file_layout(self) -> str:
+        """Padding runs, content after the padding, the PE overlay and resources, embedded files."""
+        b, lay = self.b, self.b.layout
+        lines = [f"file: {lay.size} bytes on disk, {len(b.data)} loaded"
+                 + (f" (cut at {lay.cut:#x}: the rest is padding and {len(lay.islands)} island(s))"
+                    if lay.trimmed else "")]
+        result: dict = {"size": lay.size, "loaded": len(b.data), "padding": [], "islands": [], "resources": [],
+                        "overlay": None}
+        for r in lay.runs[:32]:
+            lines.append(f"padding 0x{r.byte:02x}: {r.start:#x}-{r.end:#x} ({r.size} bytes)")
+            result["padding"].append({"start": r.start, "end": r.end, "byte": r.byte})
+        for off, blob in lay.islands[:32]:
+            lines.append(f"island {off:#x} size={len(blob)} entropy={entropy(blob[:1 << 20]):.2f}"
+                         f" magic={_magic(blob)}")
+            result["islands"].append({"offset": off, "size": len(blob), "magic": _magic(blob)})
+        for name, n in b.clipped.items():
+            lines.append(f"section {name}: {n} bytes past the cut (padding)")
+        if b.format.startswith("PE"):
+            from .inflate import image_end
+
+            end = image_end(b.data[:1 << 16])
+            if end and lay.size > end:
+                lines.append(f"overlay {end:#x} size={lay.size - end} (after the last section's data)")
+                result["overlay"] = {"offset": end, "size": lay.size - end}
+            for res in _pe_resources(b.data)[:200]:
+                blob = b.data[res["offset"]:res["offset"] + min(res["size"], 1 << 20)]
+                cut = " clipped" if res["offset"] + res["size"] > len(b.data) else ""
+                res["magic"] = _magic(blob)
+                lines.append(f"resource {res['type']}/{res['name']}/{res['lang']} offset={res['offset']:#x} "
+                             f"size={res['size']} entropy={entropy(blob):.2f} magic={res['magic']}{cut}")
+                result["resources"].append(res)
+        return self.store.put("file.layout", VERSION, {}, "\n".join(lines), result)
 
     def imports_list(self) -> str:
         b = self.b
@@ -402,3 +438,44 @@ class Tools:
             if it.lo == start and it.hi == end:
                 return f"{'function' if it.kind == 'func' else 'region'} {it.name}"
         return "range"
+
+
+_MAGICS = ((b"MZ", "MZ"), (b"\x7fELF", "ELF"), (b"PK\x03\x04", "ZIP"), (b"\x1f\x8b", "GZIP"),
+           (b"7z\xbc\xaf\x27\x1c", "7Z"), (b"Rar!", "RAR"), (b"MSCF", "CAB"), (b"\x89PNG", "PNG"))
+
+
+def _magic(blob: bytes) -> str:
+    for sig, name in _MAGICS:
+        if blob.startswith(sig):
+            if name == "MZ" and len(blob) >= 0x40:  # a real PE has its signature where e_lfanew says
+                k = int.from_bytes(blob[0x3C:0x40], "little")
+                return "MZ+PE" if blob[k:k + 4] == b"PE\0\0" else "MZ"
+            return name
+    return "-"
+
+
+def _pe_resources(data: bytes) -> list[dict]:
+    """Leaf resources of a PE: type, name, language, file offset and size (pefile, bounded)."""
+    import pefile
+
+    try:
+        pe = pefile.PE(data=data, fast_load=True)
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
+    except Exception:  # noqa: BLE001 - malformed resources: report none rather than fail the tool
+        return []
+    names = {k: v[3:] for k, v in pefile.RESOURCE_TYPE.items() if isinstance(k, int)}
+    out = []
+    for t in getattr(getattr(pe, "DIRECTORY_ENTRY_RESOURCE", None), "entries", [])[:64]:
+        tname = str(t.name) if t.name is not None else names.get(t.id, str(t.id))
+        for n in getattr(getattr(t, "directory", None), "entries", [])[:512]:
+            nname = str(n.name) if n.name is not None else str(n.id)
+            for lang in getattr(getattr(n, "directory", None), "entries", [])[:16]:
+                d = getattr(lang, "data", None)
+                if d is None:
+                    continue
+                try:
+                    off = pe.get_offset_from_rva(d.struct.OffsetToData)
+                except Exception:  # noqa: BLE001
+                    continue
+                out.append({"type": tname, "name": nname, "lang": lang.id, "offset": off, "size": d.struct.Size})
+    return out

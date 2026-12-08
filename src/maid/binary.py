@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import iced_x86 as ix
 import pefile
 
-from . import coff, gopclntab, jumptables, macho, sigs
+from . import coff, gopclntab, inflate, jumptables, macho, sigs
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -116,14 +116,15 @@ def entropy(buf: bytes) -> float:
 
 class Binary:
     def __init__(self, path: str):
-        with open(path, "rb") as fh:
-            data = fh.read(MAX_FILE + 1)
-        if len(data) > MAX_FILE:
-            raise UnsupportedBinary(f"file larger than {MAX_FILE} bytes")
+        try:
+            data, self.layout = inflate.load(path, MAX_FILE)
+        except ValueError as e:
+            raise UnsupportedBinary(f"file too large: {e}") from e
         self.path = path
         self.data = data
-        self.sha256 = hashlib.sha256(data).hexdigest()
+        self.sha256 = self.layout.sha256  # of the whole file, padding included: the sample's identity
         self.sections: list[Section] = []
+        self.clipped: dict[str, int] = {}  # section -> bytes past the cut of an inflated file
         self.symbols: dict[int, tuple[str, int]] = {}  # addr -> (name, size)
         self.got_names: dict[int, str] = {}  # import slot (ELF GOT / PE IAT) -> imported symbol
         self.slot_suffix = "@got"
@@ -344,7 +345,13 @@ class Binary:
             if size == 0:
                 continue
             if sec.PointerToRawData + size > len(self.data):
-                raise UnsupportedBinary(f"section {name} extends past end of file")
+                if not self.layout.trimmed or sec.PointerToRawData + size > self.layout.size:
+                    raise UnsupportedBinary(f"section {name} extends past end of file")
+                # an inflated file cut at its padding: keep the part of the section before the cut
+                size = max(0, len(self.data) - sec.PointerToRawData)
+                self.clipped[name] = sec.PointerToRawData + min(raw, vsize or raw) - len(self.data)
+                if size == 0:
+                    continue
             ch = sec.Characteristics
             fl = "A" + ("W" if ch & 0x80000000 else "") + ("X" if ch & 0x20000000 else "")
             self.sections.append(Section(name, base + sec.VirtualAddress, size, sec.PointerToRawData, fl,
