@@ -21,7 +21,7 @@ from typing import Any
 
 from .evidence import EvidenceStore
 from .tools import VERSION
-from .validator import INTERPRETIVE, Validator
+from .validator import INTERPRETIVE, Validator, norm
 
 
 def latest(thread: list[dict], kind: str, attempt: int) -> list[dict]:
@@ -66,13 +66,20 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
                 kept.append(c)
             else:
                 ask.append(c)
-        if ask and hasattr(judge, "judge_all"):  # one call for the task's claims
-            texts = list(dict.fromkeys(store.preview(ci["ev"], 3000) for c in ask for ci in c["cites"]))
+        texts = cited_lines(store, ask)  # the cited lines in context, never a prefix that cuts them off (M2.5)
+        reasons_by: list[tuple[str, str]] = [("", "")] * len(ask)
+        if ask and hasattr(judge, "judge_explained"):  # one call, with a reason per verdict (M2.6)
+            out = judge.judge_explained(ask, texts)
+            verdicts = [v for v, _, _ in out]
+            reasons_by = [(r, ln) for _, r, ln in out]
+        elif ask and hasattr(judge, "judge_all"):
             verdicts = judge.judge_all(ask, texts)
         else:
-            verdicts = [judge.judge(c, [store.preview(ci["ev"], 3000) for ci in c["cites"]]) for c in ask]
-        disputed = [c for c, v in zip(ask, verdicts) if v is False]
-        checked = [c for c in checked if not any(c is d for d in disputed)]  # keep the claims' order
+            verdicts = [judge.judge(c, cited_lines(store, [c])) for c in ask]
+        disputed = [dict(c, judge_reason=r, judge_line=ln) if (r or ln) else c
+                    for c, v, (r, ln) in zip(ask, verdicts, reasons_by) if v is False]
+        gone = {id(c) for c, v in zip(ask, verdicts) if v is False}
+        checked = [c for c in checked if id(c) not in gone]  # keep the claims' order
         if not checked:
             reasons.append("the entailment check disputed every claim")
     if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked):
@@ -97,6 +104,41 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         if not covered(ranges, lo, hi):
             reasons.append(f"disassembly evidence does not cover all of [{lo:#x}, {hi:#x})")
     return (not reasons, reasons, checked, disputed)
+
+
+def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit: int = 3000) -> list[str]:
+    """For each cited record, its header and the lines each quote is on with `around` lines either
+    side; a record with no located quote falls back to its preview. Smaller than whole records, and
+    it always holds the quote, wherever it is in the record (docs/REVIEW.md M2.5)."""
+    want: dict[str, set[int]] = {}
+    for c in claims:
+        for ci in c.get("cites", []):
+            rec = store.get(ci["ev"])
+            if rec is None:
+                continue
+            lines = rec["text"].splitlines()
+            q = norm(ci.get("quote", ""))
+            hits = {k for k, ln in enumerate(lines) if q and q in norm(ln)}
+            if ci.get("addr"):
+                hits = {k for k in hits if lines[k].startswith(f"{int(ci['addr'], 16):#x}:")} or hits
+            want.setdefault(ci["ev"], set()).update(hits or {-1})
+    out = []
+    for ev, hits in want.items():
+        if -1 in hits:
+            out.append(store.preview(ev, limit))
+            continue
+        rec = store.get(ev)
+        lines = rec["text"].splitlines()
+        keep = sorted({j for k in hits for j in range(max(0, k - around), min(len(lines), k + around + 1))})
+        body, prev = [], None
+        for j in keep:
+            if prev is not None and j != prev + 1:
+                body.append("...")
+            body.append(lines[j])
+            prev = j
+        head = store.preview(ev, 0).split("\n", 1)[0]
+        out.append(head + "\n" + "\n".join(body)[:limit])
+    return out
 
 
 def write_notes(task: dict, claims: list[dict], store: EvidenceStore) -> list[str]:

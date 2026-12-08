@@ -163,8 +163,9 @@ def test_openai_backend_sends_api_key_and_judges_a_batch_in_one_call():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             seen.append((self.headers.get("Authorization"), body))
-            n = body["response_format"]["json_schema"]["schema"]["properties"]["supported"].get("maxItems", 1)
-            reply = {"supported": [True, False, True][:n]} if n > 1 else {"supported": True}
+            n = body["response_format"]["json_schema"]["schema"]["properties"]["verdicts"]["maxItems"]
+            reply = {"verdicts": [{"supported": v, "reason": f"r{k}", "line": f"0x{k}: nop"}
+                                  for k, v in enumerate([True, False, True][:n])]}
             data = json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -181,9 +182,11 @@ def test_openai_backend_sends_api_key_and_judges_a_batch_in_one_call():
         m = OpenAICompatModel(f"http://127.0.0.1:{srv.server_port}/v1", "qwen3.5-4b", api_key="k123")
         claims = [{"claim": f"claim {k}"} for k in range(3)]
         assert m.judge_all(claims, ["evidence"]) == [True, False, True]
+        assert m.judge_explained(claims, ["evidence"])[1] == (False, "r1", "0x1: nop")  # M2.6
     finally:
         srv.shutdown()
-    assert len(seen) == 1 and seen[0][0] == "Bearer k123"
+    assert len(seen) == 2 and seen[0][0] == "Bearer k123"
+    assert seen[0][1]["seed"] == 1 and seen[0][1]["cache_prompt"] is True  # M2.4, M2.3
     assert "3. claim 2" in seen[0][1]["messages"][1]["content"]
 
 

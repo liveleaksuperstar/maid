@@ -291,7 +291,9 @@ class Worker(threading.Thread):
                                                           "text": "reviewed without the entailment check"})
         for c in disputed:
             board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c})
-            ledger.refute(board.con, task, c, "disputed by the entailment check", self.name)
+            why = c.get("judge_reason") or ""
+            ledger.refute(board.con, task, c, "disputed by the entailment check" + (f": {why}" if why else ""),
+                          self.name)
         if ok and judge is not None and self.critic != "off":
             ok, reasons, claims = self._critique(board, store, task, claims, judge)
         if ok:
