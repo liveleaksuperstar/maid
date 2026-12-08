@@ -156,6 +156,14 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     stb_image run quoted a proven rule claim ("In sub_6a20, when eax != 0 it goes to ...") that
     was shown to it as plain text, not as evidence. The rules' claims are now written as one
     `rules.proven` record, shown in place of the plain list and citable like any tool output.
+35. **Go binaries name themselves.** A stripped Go binary keeps its pclntab (function entry
+    to name, for stack traces); gopclntab.py reads the Go 1.2, 1.16, 1.18 and 1.20+ layouts
+    with every offset bounds-checked, from `.gopclntab` / `__gopclntab` or, on PE, found by
+    its magic in read-only data and accepted only when most entries land in code. On a
+    stripped 8 MB Go program (/usr/bin/paruz) 7,907 functions get their real names (main.main,
+    runtime.main, ...); the full run completes in 106 s. Also checked tonight: a static glibc
+    binary (1,141 functions) scores boundary precision and recall 0.998, call graph 1.0, every
+    citation valid, in 12 s.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 

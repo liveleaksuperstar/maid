@@ -232,6 +232,7 @@ src/maid/
   jumptables.py  switch jump tables (absolute, PIC-relative, i386 GOT-relative)
   demangle.py    Itanium C++ demangler (pure Python)
   msvc_demangle.py  MSVC C++ demangler (pure Python)
+  gopclntab.py   Go function names from pclntab (survives stripping)
   decompiled.py  import of a decompiler's export (Ghidra script in integrations/)
   capabilities.py  import names -> capabilities
   runtime.py     C-runtime start-up stubs

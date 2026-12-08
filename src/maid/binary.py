@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import iced_x86 as ix
 import pefile
 
-from . import coff, jumptables, macho, sigs
+from . import coff, gopclntab, jumptables, macho, sigs
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -166,6 +166,27 @@ class Binary:
         self.sections.sort(key=lambda x: x.addr)
         if self.bitness not in DECODERS:
             raise UnsupportedBinary(f"architecture {self.arch} has no decoder yet")
+        self._go_names()
+
+    def _go_names(self) -> None:
+        """Name a Go binary's functions from its pclntab, which survives stripping."""
+        cands = [x for x in self.sections if x.name in (".gopclntab", "__gopclntab")]
+        if not cands and getattr(self, "file_type", "") not in ("MH_OBJECT", "COFF_OBJ", "ET_REL"):
+            cands = [x for x in self.sections if not x.exec and not x.nobits and x.size < 64 << 20
+                     and x.name in (".rdata", ".rodata", ".data.rel.ro", "__rodata", "__const", ".noptrdata")]
+        for sec in cands:
+            buf = self.read(sec.addr, sec.size)
+            k = 0 if sec.name in (".gopclntab", "__gopclntab") else gopclntab.find(buf)
+            if k < 0:
+                continue
+            text = next((x.addr for x in self.exec_sections if x.name in (".text", "__text")), None)
+            names = gopclntab.parse(buf[k:], text)
+            hits = {a: n for a, n in names.items() if self.in_code(a)}
+            if len(hits) >= max(2, len(names) // 2):  # most entries land in code: it is a real table
+                for a, n in hits.items():
+                    self.symbols.setdefault(a, (n, 0))
+                self.go_functions = len(hits)
+                return
 
     # ------------------------------------------------------------------ parsing
     def _load_elf(self) -> None:
