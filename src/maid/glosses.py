@@ -108,11 +108,17 @@ MAGIC_DIV = {0x55555556: "signed division by 3", 0xAAAAAAAB: "unsigned division 
 
 _SHR_SIGN = re.compile(r"^shr (\w+), (0x1f|0x3f|31|63)$")
 _SAR_SIGN = re.compile(r"^sar (\w+), (0x1f|0x3f|31|63)$")
+_REG32 = re.compile(r"^(?:e[a-z]{2}|r\d+d)$")  # eax, esi, r8d
+_REG64 = re.compile(r"^(?:r[a-z]{2}|r\d+)$")  # rax, rsi, r8
 _LEA_MUL = re.compile(r"^lea (\w+), \[(\w+)\+(\w+)\*([248])\]$")
 
 
 def import_note(name: str) -> str | None:
-    """What a named import does, for a call line: {system: runs a shell command: system(command)}."""
+    """What an import does, for a call line: {runs a shell command: system(command)}. Only for a name
+    the loader resolved to an import (system@plt, CreateFileW@iat): a function of the binary that is
+    merely called `system` may do anything."""
+    if not _SUFFIX_RE.search(name):
+        return None
     bare = _SUFFIX_RE.sub("", name)
     text = IMPORTS.get(bare) or IMPORTS.get(bare.lstrip("_"))
     return f"{{{text}}}" if text else None
@@ -122,18 +128,18 @@ def idiom_note(text: str, imms: tuple[int, ...] = ()) -> str | None:
     """What an arithmetic idiom computes, or None."""
     if CANARY_RE.search(text):
         return CANARY_NOTE
-    m = _SHR_SIGN.match(text)
-    if m:
-        return f"{{{m[1]} = its sign bit: 1 if it was negative, else 0}}"
-    m = _SAR_SIGN.match(text)
-    if m:
-        return f"{{{m[1]} = -1 if it was negative, else 0}}"
+    for rx, what in ((_SHR_SIGN, "its sign bit: 1 if it was negative, else 0"),
+                     (_SAR_SIGN, "-1 if it was negative, else 0")):
+        m = rx.match(text)
+        # the shift must be the operand's width minus one: shr rax, 31 leaves 33 bits, not the sign
+        if m and ((_REG32.match(m[1]) and int(m[2], 0) == 31) or (_REG64.match(m[1]) and int(m[2], 0) == 63)):
+            return f"{{{m[1]} = {what}}}"
     m = _LEA_MUL.match(text)
     if m and m[2] == m[3]:
         return f"{{{m[1]} = {m[2]} * {int(m[4]) + 1}}}"
-    if text.startswith(("imul", "mul", "mov")):
-        for v in imms:
-            hit = MAGIC_DIV.get(v & 0xFFFFFFFF)
-            if hit:
-                return f"{{{v & 0xFFFFFFFF:#x}: compiler's {hit}}}"
+    if text.startswith(("imul", "mov")):
+        for v in imms:  # the exact 32-bit constant, never the low half of a wider one
+            hit = MAGIC_DIV.get(v) if 0 <= v <= 0xFFFFFFFF else None
+            if hit:  # the constant, not a proven division: the multiply-high and shift must follow
+                return f"{{{v:#x} is the multiplier compilers use for {hit}, if a multiply-high follows}}"
     return None

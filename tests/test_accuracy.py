@@ -24,7 +24,10 @@ def test_idiom_notes():
     assert "-1 if it was negative" in glosses.idiom_note("sar ecx, 0x1f")
     assert glosses.idiom_note("lea ecx, [rcx+rcx*2]") == "{ecx = rcx * 3}"
     assert glosses.idiom_note("lea eax, [rdi+rsi]") is None  # a plain sum: nothing to explain
+    assert glosses.idiom_note("shr rax, 0x1f") is None  # 33 bits left, not the sign
+    assert glosses.idiom_note("sar eax, 0x3f") is None
     assert "division by 3" in glosses.idiom_note("imul rax, rax, 0x55555556", (0x55555556,))
+    assert glosses.idiom_note("mov rax, 0x1aaaaaaab", (0x1AAAAAAAB,)) is None  # not a 32-bit magic
     assert glosses.idiom_note("mov rax, fs:[0x28]") == glosses.CANARY_NOTE
     assert glosses.idiom_note("sub rax, fs:[0x28]") == glosses.CANARY_NOTE
     assert glosses.idiom_note("mov eax, 1") is None
@@ -32,7 +35,7 @@ def test_idiom_notes():
 
 def test_import_notes():
     assert "shell command" in glosses.import_note("system@plt")
-    assert "shell command" in glosses.import_note("system")
+    assert glosses.import_note("system") is None  # a local function named system: unknown
     assert "canary" in glosses.import_note("__stack_chk_fail@plt")
     assert "read(fd, buf, n)" in glosses.import_note("read@plt")
     assert glosses.import_note("my_helper") is None
