@@ -285,15 +285,18 @@ class HeuristicModel:
 
     @staticmethod
     def _fields(disp, recs, limit: int = 2):
-        """Structure fields: offsets read and written through a pointer argument register (x86-64).
+        """Structure fields: offsets read and written through a pointer argument.
 
-        Registers are followed through plain copies along the straight-line start of the function,
-        up to the first unconditional jump or return, and forgotten when written or after a call.
+        x86-64 argument registers, and i386 stack arguments once loaded into a register, are
+        followed through plain copies along the straight-line start of the function, up to the
+        first unconditional jump or return, and forgotten when written or after a call.
         """
         arg_regs = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
         clobbered = ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11")
         alias = {r: r for r in arg_regs}
         seen: dict[str, dict[int, tuple[set, str, str, str]]] = {}
+        delta, frame = 0, None  # bytes pushed since entry; delta when ebp was set from esp
+        prev = ""
         for r in recs:
             if r["tool"] != "disasm.range":
                 continue
@@ -307,27 +310,47 @@ class HeuristicModel:
                     return _fields_out(disp, seen, limit)
                 ops = [x.strip() for x in rest.split(",")] if rest else []
                 for k, o in enumerate(ops):
-                    fm = re.search(r"\[(r[a-z0-9]+)(?:\+(0x[0-9a-f]+|\d+))?\]", o)
-                    if fm and fm[1] in alias and "*" not in o and op not in ("lea", "nop"):
+                    fm = re.search(r"\[(r[a-z0-9]+|e[a-z]{2})(?:\+(0x[0-9a-f]+|\d+))?\]", o)
+                    base = _REG32.get(fm[1], fm[1]) if fm else None
+                    if fm and base in alias and "*" not in o and op not in ("lea", "nop"):
                         off = int(fm[2], 0) if fm[2] else 0
                         write = k == 0 and op not in ("cmp", "test", "push", "ucomisd", "comisd", "bt")
-                        rw = seen.setdefault(alias[fm[1]], {}).setdefault(off, (set(), r["ev_id"], f"{addr}: {insn}", addr))
+                        rw = seen.setdefault(alias[base], {}).setdefault(off, (set(), r["ev_id"], f"{addr}: {insn}", addr))
                         rw[0].add("writes" if write else "reads")
                         if write and op not in ("mov", "movss", "movsd", "movaps", "movups", "movdqa", "movdqu",
                                                 "stosb", "stosd", "stosq") and not op.startswith("set"):
                             rw[0].add("reads")  # add [m], 1 reads the field first
+                after_call, prev = prev == "call", op
                 if op == "call":
                     for c in clobbered:
                         alias.pop(c, None)
                     continue
                 dst = ops[0] if ops else ""
+                if op == "pop" and after_call:
+                    pass  # call next; pop R: the pop takes back what the call pushed
+                elif op in ("push", "pop") and ops:  # i386 stack bookkeeping, so [esp+X] can be read
+                    delta += (4 if dst in _REG32 or dst.startswith(("dword", "0x")) or dst.isdigit() else 8) * \
+                        (1 if op == "push" else -1)
+                elif op in ("sub", "add") and dst == "esp" and len(ops) > 1 and re.fullmatch(r"0x[0-9a-f]+|\d+", ops[1]):
+                    delta += int(ops[1], 0) * (1 if op == "sub" else -1)
+                    continue
+                elif op == "mov" and ops == ["ebp", "esp"]:
+                    frame = delta
+                    continue
+                sm = re.fullmatch(r"(?:dword ptr )?\[(esp|ebp)\+(0x[0-9a-f]+|\d+)\]", ops[1]) \
+                    if op == "mov" and dst in _REG32 and len(ops) > 1 else None
+                if sm and (sm[1] == "esp" or frame is not None):
+                    rel = int(sm[2], 0) - (delta if sm[1] == "esp" else frame) - 4
+                    if rel >= 0 and rel % 4 == 0:
+                        alias[_REG32[dst]] = f"stack argument {rel // 4 + 1}"
+                        continue
                 if dst in _REG64 or dst in _REG32:
                     full = _REG32.get(dst, dst)
                     if op in ("cmp", "test", "push"):
                         continue
                     src = ops[1] if len(ops) > 1 else ""
-                    if op == "mov" and src in alias and dst in _REG64:
-                        alias[full] = alias[src]
+                    if op == "mov" and _REG32.get(src, src) in alias and (dst in _REG64) == (src in _REG64):
+                        alias[full] = alias[_REG32.get(src, src)]
                     else:
                         alias.pop(full, None)
         return _fields_out(disp, seen, limit)
@@ -480,6 +503,7 @@ def _fields_out(disp, seen, limit):
         if writes:
             parts.append("writes offsets " + ", ".join(_off(o) for o in writes))
         cites = [_cite(v[1], v[2], v[3]) for v in offs.values()]
-        out.append(_claim(f"{disp} treats the pointer passed in {reg} as a structure: it "
+        who = f"its {reg}" if reg.startswith("stack") else reg
+        out.append(_claim(f"{disp} treats {who} as a pointer to a structure: it "
                           f"{' and '.join(parts)}.", "hypothesis", cites, "medium"))
     return out

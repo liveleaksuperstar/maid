@@ -302,9 +302,27 @@ def test_structure_fields_through_pointer_argument(tmp_path):
     assert res.status == "complete", res
     claims = [r[0] for r in c.con.execute(
         "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
-    hit = [x for x in claims if x.startswith("`bump` treats the pointer passed in rdi as a structure")]
+    hit = [x for x in claims if x.startswith("`bump` treats rdi as a pointer to a structure")]
     assert hit, [x for x in claims if "structure" in x]
     assert "writes offsets 0, 0x10, 0x14" in hit[0] and "reads offsets 0x10" in hit[0], hit[0]
     rejected = [r[0] for r in c.con.execute(
-        "SELECT body FROM thread WHERE kind = 'rejected' AND body LIKE '%as a structure%'")]
+        "SELECT body FROM thread WHERE kind = 'rejected' AND body LIKE '%pointer to a structure%'")]
     assert not rejected, rejected
+
+
+
+def test_structure_fields_through_i386_stack_argument(tmp_path):
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    exe = str(tmp_path / "fields32")
+    r = subprocess.run(["gcc", "-m32", "-O1", "-o", exe, os.path.join(HERE, "fixtures", "fields.c")],
+                       capture_output=True)
+    if r.returncode:
+        pytest.skip("no 32-bit multilib")
+    b, c, res = run(exe, tmp_path, timeout=120)
+    assert res.status == "complete", res
+    claims = [r[0] for r in c.con.execute(
+        "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+    hit = [x for x in claims if x.startswith("`bump` treats its stack argument 1 as a pointer to a structure")]
+    assert hit, [x for x in claims if "structure" in x]
+    assert "0x10" not in hit[0] and "writes offsets 0, 8, 0xc" in hit[0], hit[0]  # i386 layout: 4-byte long

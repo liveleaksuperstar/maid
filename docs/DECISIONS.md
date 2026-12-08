@@ -124,7 +124,9 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     offsets read and written through them. Two or more offsets give a hypothesis such as "bump
     treats the pointer passed in rdi as a structure: it reads offsets 0x10 and writes offsets 0,
     0x10, 0x14". Offsets are written the way the disassembler writes them, so each one is cited.
-    sqlite3: 1478 such claims, none rejected. 32-bit stack arguments are not followed yet.
+    sqlite3: 1478 such claims, none rejected. i386 stack arguments are followed too: pushes,
+    pops and `sub/add esp` are counted (the `call next; pop` idiom nets to zero), `[esp+X]`
+    and `[ebp+X]` loads are mapped to argument numbers, giving "its stack argument 1".
 31. **The judge reads only the model's claims** (default `--judge interpretive`). The 9B run
     on stb_image showed verification as the bottleneck: with one slot, the verifier spent its
     model calls judging rule-made "behavior" and "hypothesis" claims ("makes no direct calls",
@@ -185,6 +187,6 @@ Where it is still weak, most important first:
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
 - Narrowing virtual-call candidates by the object's type; structure layouts across functions (types shared by
-  callers and callees) and through 32-bit stack arguments; MSVC name demangling.
+  callers and callees); MSVC name demangling.
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.
