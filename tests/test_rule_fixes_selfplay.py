@@ -45,7 +45,15 @@ __attribute__((noinline)) void rev(char *s, unsigned long len) {
 __attribute__((noinline)) void dec(unsigned char *b, unsigned long n, unsigned char k) {
     for (unsigned long i = 0; i < n; i++) b[i] ^= k;
 }
-int main(int c, char **v) { rev(v[0], c); dec((unsigned char *)v[0], c, 0x5a); return v[0][0]; }
+__attribute__((noinline)) unsigned dec_sum(unsigned char *b, unsigned long n, unsigned char k) {
+    unsigned sum = 0;
+    for (unsigned long i = 0; i < n; i++) { sum += b[i]; b[i] ^= k; }
+    return sum;
+}
+int main(int c, char **v) {
+    rev(v[0], c); dec((unsigned char *)v[0], c, 0x5a);
+    return v[0][0] + dec_sum((unsigned char *)v[0], c, 0x33);
+}
 """
 
 
@@ -101,3 +109,4 @@ def test_xor_loop_rule_needs_the_xor_on_the_stored_byte(tmp_path, opt):
         return anti.decrypt_loops([t.store.get(e) for e in t.disasm_range(a, a + s)])
     assert not loops("rev")
     assert loops("dec")
+    assert loops("dec_sum")  # the byte is copied before the XOR (review follow-up)
