@@ -189,6 +189,7 @@ model, not MCP, not a run on its own, so a sample cannot plant entries for the n
 
 ```bash
 maid grant ACTION      # allow one use of a user-only action, within 15 minutes
+maid grant remote-endpoint --for https://host/v1   # an endpoint grant names its URL
 maid audit             # check the audit log of user-only actions
 ```
 
@@ -200,7 +201,12 @@ scheduled job), run `maid grant ACTION` on a terminal first: it makes one signed
 use. Every request, grant, use and refusal goes to an append-only, hash-chained log
 (`~/.local/state/maid/audit.log`, or `$MAID_STATE_DIR`); `maid audit` reports any edited or
 removed line. Model endpoints that are not on this machine (`--endpoint`, `--judge-endpoint`,
-`--fallback-endpoint`) count as `remote-endpoint`.
+`--fallback-endpoint`) count as `remote-endpoint`, and its grant is for that one URL (`--for`):
+a grant for one server does not allow another. An endpoint is local only when every address its
+host resolves to is loopback, so `x.localhost` pointing elsewhere still needs your grant; maid
+refuses a model server's redirect. Grants and log appends hold a lock, so two processes cannot
+spend one grant or fork the chain, and `audit.head` records the newest entry, so a log cut short
+at the end shows too.
 
 ## maid mcp
 

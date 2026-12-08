@@ -207,7 +207,7 @@ class Server:
         for k in ("endpoint", "fallback_endpoint", "judge_endpoint"):
             url = args.get(k)
             if url and not is_local(url):
-                require_user("remote-endpoint", f"MCP dissect {k}={url}", NoTerminal())
+                require_user("remote-endpoint", f"MCP dissect {k}={url}", NoTerminal(), for_=url)
         s = self._session(args)
         if s.run and s.run["thread"].is_alive():
             raise ToolError("a dissection is already running on this binary; see maid_board")
