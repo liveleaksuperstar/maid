@@ -246,3 +246,33 @@ def test_quote_under_the_wrong_record_is_moved_to_the_right_one(elf_pair, tmp_pa
     assert [c["cites"][0]["ev"] for c in res.accepted] == [page]
     assert "moved" in res.accepted[0]["validator_notes"][0]
     assert len(res.rejected) == 1
+
+
+def test_cut_off_reply_is_asked_again_with_more_room():
+    budgets = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            budgets.append(body["max_tokens"])
+            cut = len(budgets) == 1
+            msg = '{"claims": [{"claim": "unfinish' if cut else json.dumps({"claims": [], "next": "done"})
+            out = {"choices": [{"message": {"content": msg}, "finish_reason": "length" if cut else "stop"}]}
+            data = json.dumps(out).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        m = OpenAICompatModel(f"http://127.0.0.1:{srv.server_port}/v1", "qwen3.5-4b", max_tokens=100)
+        assert m.act([{"role": "user", "content": "hi"}], {"type": "object"}) == {"claims": [], "next": "done"}
+    finally:
+        srv.shutdown()
+    assert budgets == [100, 200]

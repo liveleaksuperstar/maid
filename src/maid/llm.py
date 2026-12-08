@@ -42,7 +42,7 @@ class OpenAICompatModel:
         api_key: str | None = None,
         timeout: float = 600,  # a single-slot local server queues requests from all workers
         temperature: float = 0.2,
-        max_tokens: int = 1024,
+        max_tokens: int = 2048,  # four claims with quoted cites can pass 1024 (three cut-off replies on stb_image)
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -64,7 +64,7 @@ class OpenAICompatModel:
             return None
         return n if isinstance(n, int) and 0 < n <= 64 else None
 
-    def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None) -> dict:
+    def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True) -> dict:
         body = {
             "model": self.model,
             "messages": messages,
@@ -77,8 +77,13 @@ class OpenAICompatModel:
         try:
             r = self.session.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout)
             r.raise_for_status()
-            content = r.json()["choices"][0]["message"]["content"]
-            out = json.loads(content)
+            choice = r.json()["choices"][0]
+            if choice.get("finish_reason") == "length":
+                budget = body["max_tokens"]
+                if retry:  # a cut-off reply is never valid JSON: ask once more with twice the room
+                    return self._chat(messages, schema, max_tokens=2 * budget, retry=False)
+                raise ModelError(f"model reply cut off at {budget} tokens")
+            out = json.loads(choice["message"]["content"])
         except (requests.RequestException, KeyError, IndexError, ValueError) as e:
             raise ModelError(f"model call failed: {e}") from e
         if not isinstance(out, dict):

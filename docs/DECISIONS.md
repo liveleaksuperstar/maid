@@ -175,6 +175,12 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     set that holds the quote (whitespace folded; with an address, only to a record that covers
     it) and notes the move on the claim. The validator's rules are unchanged. The rest were
     real mistakes, mostly a wrong block address in a copied branch line, and stay rejected.
+    Rerun with the fix: 42.2 min, rejected 96 → 27, dropped 66 → 43, citation validity
+    0.950 → 0.986, 53 cites moved, 12 disputed by the judge; structure and call graph unchanged.
+37. **A cut-off reply is asked again.** That rerun lost three model steps to replies cut at
+    1,024 tokens (four claims with quoted cites run long), which can never parse. The default
+    budget is now 2,048, and a reply the server reports as cut off (`finish_reason: length`)
+    is requested once more with twice the room before it counts as a failed step.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
