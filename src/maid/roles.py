@@ -28,11 +28,17 @@ def _hx(v: int | None) -> str:
     return f"{v:#x}" if v is not None else "?"
 
 
+def _sigs(tools: Tools, t: dict) -> list[str]:
+    ev = tools.sig_match(t["lo"], t["hi"])
+    rec = tools.store.get(ev)
+    return [ev] if rec and rec["result"] else []
+
+
 KINDS: dict[str, KindSpec] = {
     "triage": KindSpec(
         lambda t: "Identify the file format, architecture and entry point, and say whether the code looks packed.",
-        lambda tools, t: [tools.bin_info()],
-        (),
+        lambda tools, t: [tools.bin_info(), tools.sig_match()],
+        ("sig.match",),
     ),
     "sweep": KindSpec(
         lambda t: "Report how the executable sections were partitioned into functions and regions.",
@@ -52,8 +58,8 @@ KINDS: dict[str, KindSpec] = {
     "func": KindSpec(
         lambda t: (f"Explain function {t['payload'].get('name')} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
                    "calls, which strings and data it uses, who calls it, and what it most likely does."),
-        lambda tools, t: tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])],
-        ("disasm.range", "xrefs.to", "data.read", "strings.find"),
+        lambda tools, t: tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t),
+        ("disasm.range", "xrefs.to", "data.read", "strings.find", "sig.match"),
     ),
     "region": KindSpec(
         lambda t: (f"Classify the non-function region {t['payload'].get('name')} at [{_hx(t['lo'])}, "

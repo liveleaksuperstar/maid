@@ -21,6 +21,7 @@ pytest
 maid run ./some-binary --out out          # offline, no model needed
 maid board --db out/maid.db               # the kanban board and coverage
 maid thread --db out/maid.db 7            # one task's thread: claims, rejections, reviews
+maid evidence --db out/maid.db ev:1a2b3c4d5e6f   # reopen the exact tool output behind a citation
 ```
 
 With a local model behind llama.cpp (any OpenAI-compatible server works):
@@ -139,6 +140,18 @@ the claim text appears in the cited records; `identity` claims without a signatu
 code records are downgraded to `hypothesis`. A rejected claim gets one repair attempt with the
 error messages, then is dropped and logged.
 
+## Signatures and identity claims
+
+`sig.match` scans for well-known constants (AES S-boxes and T-tables, SHA-1/SHA-256/SHA-512,
+MD5, CRC-32, Blowfish, ChaCha/Salsa, TEA, Base64, FNV, UPX). Disassembly marks references to
+them (`<sig:AES_SBOX>`), and function tasks receive the matches inside or referenced from
+their range. An `identity` claim ("this function uses AES") is only accepted when it cites a
+`sig.match` record or two independent code records; otherwise it is downgraded to
+`hypothesis`.
+
+The report writes one file per cited record under `evidence/`, and every citation links to
+it, so a reader can open the exact tool output a claim rests on.
+
 ## Defaults chosen (open questions in the design doc)
 
 | Question | Default in v0.1 |
@@ -188,6 +201,7 @@ src/maid/
   mcp_server.py  MCP server (stdio JSON-RPC)
   inventory.py   partition of executable bytes into functions and regions
   tools.py       tool adapters; each call writes evidence records
+  sigs.py        known-algorithm constant signatures
   evidence.py    append-only, content-addressed evidence store
   validator.py   citation rules 0-5
   agent.py       per-task model loop, live JSON schema, repair
@@ -208,6 +222,6 @@ src/maid/
 - Function discovery is a linear sweep plus symbols, call targets, code pointers, data
   pointers, relocations and post-padding starts. It can split a function at an aligned block
   that follows padding; every byte is still covered and verified.
-- No decompiler yet, so claims are about calls, strings, references and structure.
+- No decompiler yet, so claims are about calls, strings, references, constants and structure.
 - Not yet tested against a real Qwen3.5-4B run; the HTTP backend is tested against a fake
   server that checks the request shape.

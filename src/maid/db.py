@@ -10,6 +10,7 @@ import sqlite3
 from contextlib import contextmanager
 from typing import Iterator
 
+SCHEMA_VERSION = 1
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS evidence(
   ev_id TEXT PRIMARY KEY,
@@ -95,10 +96,12 @@ def connect(path: str) -> sqlite3.Connection:
     con.execute("PRAGMA busy_timeout=60000")
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
-    with tx(con):
-        for stmt in SCHEMA.split(";"):
-            if stmt.strip():
-                con.execute(stmt)
+    if con.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+        with tx(con):
+            for stmt in SCHEMA.split(";"):
+                if stmt.strip():
+                    con.execute(stmt)
+            con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     return con
 
 

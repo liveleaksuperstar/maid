@@ -32,6 +32,11 @@ TOOL_SPECS: dict[str, dict] = {
         "required": ["start", "end"],
         "additionalProperties": False,
     },
+    "sig.match": {
+        "type": "object",
+        "properties": {"start": HEX, "end": HEX},
+        "additionalProperties": False,
+    },
     "xrefs.to": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"], "additionalProperties": False},
     "data.read": {
         "type": "object",
@@ -85,6 +90,10 @@ class Tools:
             return self.strings_find(sec, page)
         if name == "disasm.range":
             return self.disasm_range(_hex_arg(args, "start"), _hex_arg(args, "end"))
+        if name == "sig.match":
+            if "start" in args or "end" in args:
+                return [self.sig_match(_hex_arg(args, "start"), _hex_arg(args, "end"))]
+            return [self.sig_match()]
         if name == "xrefs.to":
             return [self.xrefs_to(_hex_arg(args, "addr"))]
         if name == "data.read":
@@ -203,6 +212,21 @@ class Tools:
         lines.append(f"total references={len(rows)}")
         return self.store.put("xrefs.to", VERSION, {"addr": f"{addr:#x}"}, "\n".join(lines), rows)
 
+    def sig_match(self, start: int | None = None, end: int | None = None) -> str:
+        """Known-algorithm constants in the whole binary, or those inside / referenced from a range."""
+        hits = self.b.sig_hits()
+        if start is not None and end is not None:
+            referenced = set()
+            for ins in self.b.decode(start, end):
+                referenced.update(ins.refs)
+            hits = [h for h in hits if start <= h[1] < end or h[1] in referenced]
+        lines = [f"; signature scan ({len(hits)} matches)"]
+        lines += [f"match {r.name} ({r.category}: {r.description}) at {a:#x} in {sec}" for r, a, sec in hits]
+        args = {} if start is None else {"start": f"{start:#x}", "end": f"{end:#x}"}
+        return self.store.put("sig.match", VERSION, args, "\n".join(lines),
+                              [{"rule": r.name, "category": r.category, "addr": a, "section": sec}
+                               for r, a, sec in hits])
+
     def data_read(self, addr: int, size: int) -> str:
         buf = self.b.read(addr, min(size, MAX_DATA))
         if not buf:
@@ -233,6 +257,10 @@ class Tools:
             n = self.name(t)
             if n:
                 notes.append(f"<{n}>")
+                continue
+            sig = self.b.sig_at(t)
+            if sig:
+                notes.append(f"<sig:{sig.name}>")
                 continue
             s = self.b.string_at(t)
             if s:

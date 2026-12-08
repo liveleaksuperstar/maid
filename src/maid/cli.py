@@ -101,6 +101,20 @@ def cmd_worker(args) -> int:
     return 0
 
 
+def cmd_evidence(args) -> int:
+    con = connect(args.db)
+    sha = con.execute("SELECT v FROM meta WHERE k='sha256'").fetchone()
+    from .evidence import EvidenceStore
+
+    rec = EvidenceStore(con, sha["v"] if sha else "").get(args.ev)
+    if rec is None:
+        print("no such evidence", file=sys.stderr)
+        return 1
+    print(f"{rec['ev_id']}  {rec['tool']} {json.dumps(rec['args'])}")
+    print(rec["text"])
+    return 0
+
+
 def cmd_report(args) -> int:
     md, js = write(connect(args.db), args.out)
     print(md, js)
@@ -147,6 +161,11 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--name")
     model_opts(w)
     w.set_defaults(fn=cmd_worker)
+
+    e = sub.add_parser("evidence", help="print one evidence record (reopen a citation)")
+    e.add_argument("--db", required=True)
+    e.add_argument("ev")
+    e.set_defaults(fn=cmd_evidence)
 
     rp = sub.add_parser("report", help="regenerate report.md and report.json")
     rp.add_argument("--db", required=True)

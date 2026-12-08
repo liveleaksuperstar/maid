@@ -9,6 +9,7 @@ import sqlite3
 from .board import Board
 from .coverage import compute
 from .db import get_meta
+from .evidence import EvidenceStore
 
 ORDER = ["triage", "sweep", "imports", "strings", "func", "region", "rollup"]
 
@@ -31,9 +32,13 @@ def collect(con: sqlite3.Connection) -> dict:
             "model": get_meta(con, "model"), "coverage": compute(con).as_dict(), "tasks": out}
 
 
+def _ev_file(ev: str) -> str:
+    return "evidence/" + ev.replace(":", "_") + ".txt"
+
+
 def _cite(c: dict) -> str:
     a = f" @ {c['addr']}" if c.get("addr") else ""
-    return f"`{c['ev']}`{a}: “{c['quote']}”"
+    return f"[`{c['ev']}`]({_ev_file(c['ev'])}){a}: “{c['quote']}”"
 
 
 def markdown(data: dict) -> str:
@@ -84,4 +89,20 @@ def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
         json.dump(data, f, indent=2)
     with open(mp, "w") as f:
         f.write(markdown(data))
+    # One file per cited record, so every citation in the report opens the exact tool output.
+    sha = data["binary"]["sha256"]
+    store = EvidenceStore(con, sha or "")
+    os.makedirs(os.path.join(out_dir, "evidence"), exist_ok=True)
+    cited = {ci["ev"] for t in data["tasks"] for c in t["claims"] for ci in c["cites"]}
+    for ev in sorted(cited):
+        rec = store.get(ev)
+        if rec is None:
+            continue
+        with open(os.path.join(out_dir, _ev_file(ev)), "w") as f:
+            f.write(f"{ev}\ntool: {rec['tool']} {rec['version']}\nargs: {json.dumps(rec['args'])}\n")
+            if rec["lo"] is not None:
+                f.write(f"range: [{rec['lo']:#x}, {rec['hi']:#x})\n")
+            if rec["derived_from"]:
+                f.write(f"derived from: {', '.join(rec['derived_from'])}\n")
+            f.write("\n" + rec["text"] + "\n")
     return mp, jp

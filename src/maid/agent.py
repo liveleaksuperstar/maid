@@ -22,7 +22,17 @@ SYSTEM = (
     "record; give addr as the instruction or string address the quote is on. Write addresses as 0x hex, "
     "function names as sub_XXXX or `name`, imports as name@plt, string literals in double quotes. "
     "Never state anything the evidence does not show. Prefer several short claims over one long one. "
-    'Set "next" to "done" when the task question is answered.'
+    'Set "next" to "done" when the task question is answered.\n'
+    "Example. Evidence:\n"
+    "[ev:0a1b2c3d4e5f] disasm.range ...\n"
+    "; function sub_401126 [0x401126, 0x401150) page 1/1\n"
+    "0x401136: call 0x401030  ; <puts@plt>\n"
+    "Good claim:\n"
+    '{"claim": "sub_401126 calls puts@plt at 0x401136.", "kind": "relation", "confidence": "high", '
+    '"cites": [{"ev": "ev:0a1b2c3d4e5f", "addr": "0x401136", "quote": "0x401136: call 0x401030"}, '
+    '{"ev": "ev:0a1b2c3d4e5f", "quote": "<puts@plt>"}]}\n'
+    "Kinds: identity (what it is, e.g. a known algorithm), behavior (what it does), data (layout, "
+    "strings, constants), relation (calls, references), hypothesis (a guess the evidence only suggests)."
 )
 PROMPT_BUDGET_CHARS = 16000  # roughly 4K tokens of working set, per the design doc
 MAX_STEPS = 6

@@ -33,6 +33,8 @@ def test_elf_fully_dissected(elf_pair, tmp_path, which):
     data = json.load(open(js))
     assert data["coverage"]["complete"]
     assert "puts@plt" in open(md).read()
+    ev_files = os.listdir(os.path.join(str(tmp_path / "out"), "evidence"))
+    assert ev_files and all(f.startswith("ev_") for f in ev_files)
 
 
 def test_stripped_recovers_every_real_function(elf_pair):
@@ -123,3 +125,26 @@ def test_cli_run_and_board(elf_pair, tmp_path, capsys):
     assert os.path.exists(os.path.join(out, "report.md"))
     assert cli(["board", "--db", os.path.join(out, "maid.db")]) == 0
     assert '"complete": true' in capsys.readouterr().out
+    ev = os.listdir(os.path.join(out, "evidence"))[0][:-4].replace("_", ":", 1)
+    assert cli(["evidence", "--db", os.path.join(out, "maid.db"), ev]) == 0
+    assert ev in capsys.readouterr().out
+
+
+def test_signatures_back_identity_claims(tmp_path):
+    import shutil
+    import subprocess
+
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    exe = str(tmp_path / "crypto")
+    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe,
+                    os.path.join(os.path.dirname(__file__), "fixtures", "crypto.c")], check=True)
+    subprocess.run(["strip", exe], check=True)
+    b, c, res = run(exe, tmp_path, timeout=60)
+    assert res.status == "complete"
+    names = {r.name for r, _, _ in b.sig_hits()}
+    assert "AES_SBOX" in names and names & {"TEA_DELTA", "TEA_DELTA_NEG"}
+    data = json.load(open(write(c.con, str(tmp_path / "o"))[1]))
+    identity = [cl for t in data["tasks"] if t["kind"] == "func" for cl in t["claims"] if cl["kind"] == "identity"]
+    assert any("AES_SBOX" in cl["claim"] for cl in identity)
+    assert any("TEA_DELTA" in cl["claim"] for cl in identity)

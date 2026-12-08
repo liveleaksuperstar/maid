@@ -49,8 +49,24 @@ class HeuristicModel:
         return None  # no opinion; the validator already ran
 
     # ------------------------------------------------------------------ per task kind
+    @staticmethod
+    def _sig_lines(recs):
+        for r in recs:
+            if r["tool"] == "sig.match":
+                for line in r["text"].splitlines()[1:]:
+                    m = re.match(r"^match (\w+) \((\w+): (.+)\) at (0x[0-9a-f]+) in (\S+)$", line)
+                    if m:
+                        yield r, line, m
+
     def _triage(self, task, recs):
         out = []
+        for r, line, m in self._sig_lines(recs):
+            if m[2] == "packer":
+                out.append(_claim(f"The binary contains the {m[3]} at {m[4]}, so it is probably packed.",
+                                  "hypothesis", [_cite(r["ev_id"], line)], "medium"))
+            else:
+                out.append(_claim(f"The binary contains the {m[3]} ({m[1]}) at {m[4]} in {m[5]}.", "identity",
+                                  [_cite(r["ev_id"], line)], "medium"))
         for r in recs:
             if r["tool"] != "bin.info":
                 continue
@@ -158,7 +174,21 @@ class HeuristicModel:
         return out, header, mnemonics
 
     def _func(self, task, recs):
-        out, _, _ = self._code_claims(task, recs)
+        out, header, _ = self._code_claims(task, recs)
+        if header is None:
+            return out
+        disp = _fmt_name(header[3])
+        for r, line, m in self._sig_lines(recs):
+            cites = [_cite(r["ev_id"], line)]
+            for d in recs:  # the instruction that references the table, if any
+                if d["tool"] == "disasm.range":
+                    ref = next((ln for ln in d["text"].splitlines() if f"<sig:{m[1]}>" in ln), None)
+                    if ref:
+                        cites.append(_cite(d["ev_id"], ref.split("  ;")[0], ref.split(":")[0]))
+                        break
+            else:  # the constant sits inside the function's own code: cite the function header
+                cites.append(_cite(header[0], header[1]))
+            out.insert(1, _claim(f"{disp} uses the {m[3]} ({m[1]}) at {m[4]}.", "identity", cites, "medium"))
         return out
 
     def _region(self, task, recs):

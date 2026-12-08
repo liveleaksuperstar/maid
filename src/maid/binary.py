@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import iced_x86 as ix
 import pefile
 
-from . import macho
+from . import macho, sigs
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -382,6 +382,19 @@ class Binary:
             if self._sweep is None:
                 self._sweep = {s.name: self.decode(s.addr, s.end) for s in self.exec_sections}
             return self._sweep
+
+    def sig_hits(self):
+        """Signature matches over every file-backed section (computed once)."""
+        with self._lock:
+            if getattr(self, "_sig_hits", None) is None:
+                secs = [(x.name, x.addr, self.read(x.addr, x.size), x.exec) for x in self.sections if not x.nobits]
+                self._sig_hits = sigs.scan(secs)
+                self._sig_at = {a: r for r, a, _ in self._sig_hits}
+            return self._sig_hits
+
+    def sig_at(self, addr: int):
+        self.sig_hits()
+        return self._sig_at.get(addr)
 
     def xref_index(self) -> dict[int, list[Insn]]:
         """target address -> instructions that branch to or reference it (built once)."""
