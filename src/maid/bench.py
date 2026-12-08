@@ -2,7 +2,7 @@
 
 Each sample is a password-protected ZIP (as malware repositories serve them). maid reads the
 sample out of the ZIP into memory (samplezip.py), dissects it like any binary, and scores the
-report against what public write-ups say the family does (bench/families.json): a trait is
+report against what public write-ups say the family does (maid/data/families.json): a trait is
 found when a validated claim matches its pattern. Nothing is executed; the samples stay zipped
 and outside the repository.
 
@@ -19,7 +19,7 @@ import re
 import sqlite3
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FAMILIES = os.path.join(HERE, "..", "..", "bench", "families.json")
+FAMILIES = os.path.join(HERE, "data", "families.json")  # package data, so `maid bench` works after pip install
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 # maid said the code is packed, or the file carries an encrypted payload for later (a loader)
 PACKED = re.compile(r"suggests packed|probably packed|may hold a payload|encrypted or compressed payload|"
@@ -52,6 +52,17 @@ def score(report: dict, spec: dict) -> dict:
             "claims": len(texts)}
 
 
+def controls(report: dict, families: dict) -> list[dict]:
+    """Traits a clean program "has": every family's patterns run over a program that is not malware
+    (curl, a browser helper). Each hit is a false positive of the regex scoring (B1.3)."""
+    out = []
+    for fam, spec in families.items():
+        for t in score(report, spec)["traits"]:
+            if t["found"]:
+                out.append({"family": fam, "id": t["id"], "claim": t["claim"]})
+    return out
+
+
 def rejected(db: str) -> int:
     con = sqlite3.connect(db)
     try:
@@ -69,6 +80,15 @@ def markdown(rows: list[dict]) -> str:
         out.append(f"| {r['sample'][:16]} | {r.get('family') or '?'} | {r['status']} | {r.get('elapsed', 0):.0f} s | "
                    f"{r.get('functions', '?')} | {s.get('packed', '?')} | {s.get('found', 0)}/{s.get('total', 0)} | "
                    f"{r.get('rejected', '?')} |")
+    ctl = [r for r in rows if r.get("control")]
+    if ctl:
+        n = sum(len(r.get("false_traits") or []) for r in ctl)
+        out += ["", "## Clean controls", "",
+                f"Programs that are not malware, scored against every family's traits: {n} trait match(es), "
+                "each a false positive of the pattern scoring.", ""]
+        for r in ctl:
+            hits = r.get("false_traits") or []
+            out.append(f"- {r['sample']}: " + (", ".join(f"{h['family']}/{h['id']}" for h in hits) or "none"))
     for r in rows:
         if not r.get("score"):
             continue

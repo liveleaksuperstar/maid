@@ -6,7 +6,10 @@ unstripped build's symbols:
   boundary precision / recall   function starts found vs. symbol starts
   exact ranges                  share of true functions whose [start, end) maid got exactly
   call-graph recall             verified "X calls Y" claims vs. direct calls in the answer key
-  citation validity             accepted claims / all claims the model emitted
+  citation validity             accepted / (accepted + rejected) claims: the quotes were found and
+                                the entities grounded, NOT that the claims are true (B1.2)
+  model quote validity          the same over the model's claims only: the rules build claims from
+                                the lines they cite, so theirs cannot fail (B1.1)
   cost                          wall time, model steps, tasks reworked
 """
 
@@ -40,6 +43,9 @@ class Scores:
     claims_rejected: int
     claims_dropped: int
     citation_validity: float
+    model_claims_accepted: int
+    model_claims_rejected: int
+    model_quote_validity: float | None
     model_steps: int
     reworked_tasks: int
     elapsed_s: float | None = None
@@ -93,13 +99,16 @@ def score(con: sqlite3.Connection, truth_path: str, elapsed: float | None = None
             q = CALL_QUOTE_RE.match(ci.get("quote", "").strip())
             if q and rng[0] <= int(q[1], 16) < rng[1]:
                 found_edges.add((rng[0], int(q[2], 16)))
-    acc = rej = steps = 0
+    acc = rej = steps = macc = mrej = 0
     dropped = con.execute("SELECT COUNT(*) n FROM thread WHERE kind = 'dropped'").fetchone()["n"]
     for r in con.execute("SELECT kind, body FROM thread WHERE kind IN ('claim', 'rejected')"):
+        by_model = (json.loads(r["body"]) or {}).get("by") != "rules"
         if r["kind"] == "claim":
             acc += 1
+            macc += by_model
         else:
             rej += 1
+            mrej += by_model
     for r in con.execute("SELECT result FROM tasks WHERE result IS NOT NULL"):
         steps += (json.loads(r["result"]) or {}).get("steps", 0) or 0
     rework = con.execute("SELECT COUNT(*) n FROM tasks WHERE rework > 0").fetchone()["n"]
@@ -111,5 +120,32 @@ def score(con: sqlite3.Connection, truth_path: str, elapsed: float | None = None
         call_graph_recall=_ratio(len(found_edges & true_edges), len(true_edges)),
         claims_accepted=acc, claims_rejected=rej, claims_dropped=dropped,
         citation_validity=_ratio(acc, acc + rej),
+        model_claims_accepted=macc, model_claims_rejected=mrej,
+        model_quote_validity=_ratio(macc, macc + mrej) if macc + mrej else None,
         model_steps=steps, reworked_tasks=rework, elapsed_s=elapsed,
     )
+
+
+def claim_sample(con: sqlite3.Connection, n: int = 100, seed: int = 1) -> str:
+    """A random sample of accepted model claims with their cited lines, as a checklist to mark true
+    or false by hand (or with a larger model and the source): the number "citation validity" is
+    not, namely how many accepted claims are true (docs/REVIEW.md B1.2)."""
+    import random
+
+    from .evidence import EvidenceStore
+    from .verify import cited_lines
+
+    from .db import get_meta
+    store = EvidenceStore(con, get_meta(con, "sha256") or "")
+    rows = [json.loads(r["body"]) for r in con.execute(
+        "SELECT th.body FROM thread th JOIN tasks t ON t.id = th.task_id WHERE th.kind = 'claim' "
+        "AND t.state = 'done' AND json_extract(th.body, '$.attempt') = t.attempts ORDER BY th.rowid")]
+    model = [b["claim"] for b in rows if b.get("by") != "rules"]
+    random.Random(seed).shuffle(model)
+    out = [f"# Accepted model claims to check ({min(n, len(model))} of {len(model)})", "",
+           "Mark each [x] true or [ ] false from the cited lines and, where you have it, the source.", ""]
+    for k, c in enumerate(model[:n], 1):
+        out += [f"## {k}. {c['claim']}", f"_{c['kind']}, {c.get('confidence', '?')}_", "", "- [ ] true", "", "```"]
+        out += [ln for t in cited_lines(store, [c]) for ln in t.splitlines()][:40]
+        out += ["```", ""]
+    return "\n".join(out)

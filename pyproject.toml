@@ -31,5 +31,8 @@ maid = "maid.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+maid = ["data/*.json"]  # bench family traits ship with the package (docs/REVIEW.md B1.6)
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -206,6 +206,7 @@ class Worker(threading.Thread):
         # names. The call graph never depends on the model remembering to mention a call.
         res = run_agent(ctx, RULES, validator, heartbeat=beat)
         by_rules = {c["claim"] for c in res.accepted}
+        rules_rejected = len(res.rejected)  # the first rejections, if any, are the rules' own (eval splits them)
         stub = any(" is probably the runtime stub " in c["claim"] for c in res.accepted)
         if type(model) is not HeuristicModel and not stub:  # a real model (or a test double) adds claims
             ctx.heuristic_done = False
@@ -230,8 +231,9 @@ class Worker(threading.Thread):
         for c in res.accepted:
             board.post(task["id"], self.name, "claim", {"attempt": attempt, "claim": c,
                                                         "by": "rules" if c["claim"] in by_rules else "model"})
-        for r in res.rejected:
-            board.post(task["id"], self.name, "rejected", {"attempt": attempt, **r})
+        for k, r in enumerate(res.rejected):
+            board.post(task["id"], self.name, "rejected", {"attempt": attempt, **r,
+                                                           "by": "rules" if k < rules_rejected else "model"})
             if ledger.refutable(r["errors"]):
                 ledger.refute(board.con, task, r["claim"], "; ".join(r["errors"]), "validator")
         for r in res.dropped:
@@ -292,7 +294,9 @@ class Worker(threading.Thread):
                                                           "text": "reviewed without the entailment check"})
         for c in disputed:
             board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c})
-            ledger.refute(board.con, task, c, "disputed by the entailment check", self.name)
+            why = c.get("judge_reason") or ""
+            ledger.refute(board.con, task, c, "disputed by the entailment check" + (f": {why}" if why else ""),
+                          self.name)
         if ok and judge is not None and self.critic != "off":
             ok, reasons, claims = self._critique(board, store, task, claims, judge)
         if ok:

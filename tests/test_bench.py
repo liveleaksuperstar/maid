@@ -86,3 +86,25 @@ def test_pumped_pe_overlay_is_called_filler(tmp_path, pe_path):
     t = Tools(b, EvidenceStore(connect(str(tmp_path / "x.db")), b.sha256))
     text = t.store.get(t.file_layout())["text"]
     assert "overlay filler 0x00:" in text
+
+
+def test_families_ship_with_the_package():
+    """B1.6: maid bench must find its traits after a plain pip install, not only in a checkout."""
+    import maid
+    path = bench.FAMILIES
+    assert os.path.commonpath([path, os.path.dirname(maid.__file__)]) == os.path.dirname(maid.__file__)
+    assert bench.load_families()
+    import tomllib
+    cfg = tomllib.load(open(os.path.join(os.path.dirname(__file__), "..", "pyproject.toml"), "rb"))
+    assert "data/*.json" in cfg["tool"]["setuptools"]["package-data"]["maid"]
+
+
+def test_clean_controls_report_false_positive_traits():
+    """B1.3: a clean program's claims that match a family's patterns are counted, not ignored."""
+    fams = {"x": {"traits": [{"id": "http_c2", "what": "HTTP C2", "source": "s", "pattern": "POST|Content-Type"},
+                             {"id": "browser", "what": "browser theft", "source": "s", "pattern": "Cookies"}]}}
+    rep = {"tasks": [{"claims": [{"claim": 'main references the string "Content-Type: text/plain".'}]}]}
+    hits = bench.controls(rep, fams)
+    assert [h["id"] for h in hits] == ["http_c2"]
+    md = bench.markdown([{"sample": "control-curl", "status": "complete", "control": True, "false_traits": hits}])
+    assert "Clean controls" in md and "x/http_c2" in md

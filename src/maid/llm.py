@@ -56,7 +56,8 @@ class OpenAICompatModel:
         api_key: str | None = None,
         timeout: float = 600,  # a single-slot local server queues requests from all workers
         temperature: float = 0.2,
-        max_tokens: int = 2048,  # four claims with quoted cites can pass 1024 (three cut-off replies on stb_image)
+        max_tokens: int = 2048,
+        seed: int = 1,  # sent with every request and recorded in the pin, so a run can be repeated (M2.4)  # four claims with quoted cites can pass 1024 (three cut-off replies on stb_image)
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -64,6 +65,7 @@ class OpenAICompatModel:
         self.timeout = timeout
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.seed = seed
         self.retry_delays = RETRY_DELAYS
         self.session = requests.Session()
         from .authority import is_local
@@ -101,6 +103,8 @@ class OpenAICompatModel:
             "response_format": {"type": "json_schema", "json_schema": {"name": "step", "strict": True,
                                                                         "schema": schema}},
             "chat_template_kwargs": {"enable_thinking": False},
+            "seed": self.seed,
+            "cache_prompt": True,  # llama-server reuses the KV cache for the prompt's unchanged prefix (M2.3)
         }
         try:
             r = self._post(body)
@@ -144,44 +148,45 @@ class OpenAICompatModel:
         """One critic step (critic.py): a challenge or a verdict, as JSON."""
         return self._chat(messages, schema, max_tokens=512)
 
-    def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
-        """One call for a task's claims: one model call instead of one per claim on a busy slot."""
-        if len(claims) == 1:
-            return [self.judge(claims[0], evidence)]
+    def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
+        """(verdict, reason, the evidence line it relied on) per claim, in one call (M2.6): a few
+        tokens more than a bare boolean, and a dispute can be read and checked afterwards."""
         n = len(claims)
-        schema = {"type": "object", "properties": {"supported": {
-            "type": "array", "items": {"type": "boolean"}, "minItems": n, "maxItems": n}},
-            "required": ["supported"], "additionalProperties": False}
+        item = {"type": "object", "properties": {
+            "supported": {"type": "boolean"},
+            "reason": {"type": "string", "maxLength": 160},
+            "line": {"type": "string", "maxLength": 160}},
+            "required": ["supported", "reason", "line"], "additionalProperties": False}
+        schema = {"type": "object", "properties": {"verdicts": {"type": "array", "items": item,
+                                                                "minItems": n, "maxItems": n}},
+                  "required": ["verdicts"], "additionalProperties": False}
         listed = "\n".join(f"{k + 1}. {c['claim']}" for k, c in enumerate(claims))
         msgs = [
-            {"role": "system", "content": JUDGE_SYSTEM + " Give one verdict per claim, in order."},
+            {"role": "system", "content": JUDGE_SYSTEM + " Give one verdict per claim, in order, with a short "
+                                                         "reason and the evidence line it rests on."},
             {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:12000])
              + f"\n\nCLAIMS:\n{fence('claims', listed)}\n\nFor each claim: does the evidence support it?"},
         ]
         try:
-            out = self._chat(msgs, schema, max_tokens=16 + 8 * n)["supported"]
-        except ModelUnavailable:
-            raise
-        except (ModelError, KeyError):
-            return [None] * n
-        if not isinstance(out, list) or len(out) != n:
-            return [None] * n
-        return [bool(v) if isinstance(v, bool) else None for v in out]
-
-    def judge(self, claim: dict, evidence: list[str]) -> bool | None:
-        schema = {"type": "object", "properties": {"supported": {"type": "boolean"}},
-                  "required": ["supported"], "additionalProperties": False}
-        msgs = [
-            {"role": "system", "content": JUDGE_SYSTEM},
-            {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:12000])
-             + f"\n\nCLAIM: {fence('claim', claim['claim'])}\n\nDoes the evidence support the claim?"},
-        ]
-        try:
-            return bool(self._chat(msgs, schema, max_tokens=32)["supported"])
+            out = self._chat(msgs, schema, max_tokens=48 + 120 * n)["verdicts"]
         except ModelUnavailable:
             raise  # no verdict because nobody answered: the review waits, it is not waved through
-        except (ModelError, KeyError):
-            return None
+        except (ModelError, KeyError, TypeError):
+            return [(None, "", "")] * n
+        if not isinstance(out, list) or len(out) != n:
+            return [(None, "", "")] * n
+        res = []
+        for v in out:
+            ok = v.get("supported") if isinstance(v, dict) else None
+            res.append((ok if isinstance(ok, bool) else None, str(v.get("reason", ""))[:160] if isinstance(v, dict)
+                        else "", str(v.get("line", ""))[:160] if isinstance(v, dict) else ""))
+        return res
+
+    def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
+        return [v for v, _, _ in self.judge_explained(claims, evidence)]
+
+    def judge(self, claim: dict, evidence: list[str]) -> bool | None:
+        return self.judge_explained([claim], evidence)[0][0]
 
 
 class FallbackModel:
@@ -230,3 +235,8 @@ class FallbackModel:
 
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         return self._call("judge_all", claims, evidence)
+
+    def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
+        if all(hasattr(m, "judge_explained") for m in self.models):
+            return self._call("judge_explained", claims, evidence)
+        return [(v, "", "") for v in self.judge_all(claims, evidence)]

@@ -126,7 +126,9 @@ def build(con: sqlite3.Connection, sha: str, seed: int = 1, limit: int = 200) ->
 
 
 def evidence_for(store: EvidenceStore, claim: dict, limit: int = 3000) -> list[str]:
-    return [store.preview(ci["ev"], limit) for ci in claim["cites"]]
+    """What review shows the judge: the cited lines in context (verify.cited_lines)."""
+    from .verify import cited_lines
+    return cited_lines(store, [claim], limit=limit)
 
 
 def score(cases: list[Case], judge: Any, store: EvidenceStore) -> Score:
