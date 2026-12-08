@@ -7,6 +7,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.11", "3.13"]
     steps:
@@ -18,3 +19,17 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib clang lld llvm
       - run: pip install -e '.[dev]'
       - run: pytest -q
+  # Rules that hold for one compiler's code generation only are detection gaps. The build tests run
+  # again with clang so such a gap shows up as a named failure (docs/REVIEW.md T1).
+  clang:
+    runs-on: ubuntu-latest
+    env:
+      MAID_TEST_CC: clang
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: sudo apt-get update && sudo apt-get install -y gcc-multilib clang lld llvm
+      - run: pip install -e '.[dev]'
+      - run: pytest -q tests/test_e2e.py

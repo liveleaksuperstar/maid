@@ -375,6 +375,7 @@ tests/test_memory_safety.py enforces all of this.
 | cfg.py, jumptables.py | basic blocks, branch conditions, switch tables |
 | demangle.py, msvc_demangle.py | Itanium and MSVC demanglers |
 | sigs.py, capabilities.py, runtime.py | constant signatures, import capabilities, C runtime stubs |
+| names.py | one spelling table for imports: `__X_chk`, `_s`, `64`, `_unlocked`, A/W, `@N`, `__imp_` |
 | tools.py | evidence tools |
 | evidence.py | the evidence store |
 | db.py | SQLite schema, transactions, metadata |

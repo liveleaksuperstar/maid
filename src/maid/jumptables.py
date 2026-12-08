@@ -33,12 +33,21 @@ _ADDIMM = re.compile(r"^add (\w+), (0x[0-9a-f]+)$")
 _CMP = re.compile(r"^cmp (\w+|byte ptr \[[^\]]+\]), (0x[0-9a-f]+|\d+)$")  # a byte compared in memory: bytecode dispatch
 
 
+_FLAG_NEUTRAL = {"lea", "mov", "movzx", "movsx", "movsxd", "nop"}
+
+
 def _bound(window: list["Insn"]) -> int | None:
     """Entries in the table, from the last `cmp r, N` + `ja`/`jae` before the jump."""
     for k in range(len(window) - 1, 0, -1):
         j = window[k]
         if j.mnemonic in ("ja", "jae", "jnbe", "jnb"):
-            m = _CMP.match(window[k - 1].text)
+            # the cmp may sit a few instructions earlier when the compiler schedules flag-neutral
+            # instructions (lea, mov, movzx) between it and the branch (gcc 13 -O2)
+            m = None
+            for p in range(k - 1, max(-1, k - 4), -1):
+                m = _CMP.match(window[p].text)
+                if m or window[p].mnemonic not in _FLAG_NEUTRAL:
+                    break
             if m:
                 n = int(m[2], 0)
                 return n + 1 if j.mnemonic in ("ja", "jnbe") else n

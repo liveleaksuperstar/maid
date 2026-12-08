@@ -101,7 +101,9 @@ IDIOMS: tuple[tuple[Rule, tuple[tuple[tuple[str | None, int], ...], ...]], ...] 
     (Rule("FNV1_PRIME_32", "hash", "FNV-1/FNV-1a 32-bit (offset basis, multiply by prime 0x01000193)", b""),
      (((None, 0x811C9DC5), ("imul", 0x01000193)),)),
     (Rule("SDBM_HASH", "hash", "sdbm string hash (h * 65599 + c)", b""),
-     ((("shl", 6), ("shl", 16)), (("imul", 65599),))),
+     ((("shl", 6), ("shl", 16)), (("imul", 65599),),
+      # gcc 13 at -O1 and above: h * 65599 = ((h << 10) + h) << 6 - h
+      (("shl", 10), ("shl", 6)))),
     (Rule("AES_SBOX_GEN", "crypto", "AES S-box computed at run time (xtime reduction 0x1b and affine constant "
           "0x63)", b""),
      ((("xor", 0x1B), ("xor", 0x63)), (("xor", 0x63), ("xor", 0x1B)), (("xor", 0x11B), ("xor", 0x63)))),
