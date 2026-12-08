@@ -43,7 +43,6 @@ AUTO_NAME = re.compile(r"^(sub|fun|FUN|func|loc)_[0-9a-fA-F]+$")
 BINARY_KINDS = ("triage", "sweep", "imports", "strings", "flow", "vm", "special", "junk")  # modules restate functions
 GROUP_CALL_RE = re.compile(r"^(\S+) calls (.+ at 0x[0-9a-f]+)\.$")
 CALL_ITEM_RE = re.compile(r"^(\S+) at (0x[0-9a-f]+)$")
-ADDR_MIN = 0x400  # hex values at or above this are taken for addresses and masked; below, constants
 MAX_HUNK_LINES = 8
 MAX_HUNKS = 6
 
@@ -69,8 +68,57 @@ def split_calls(c: dict) -> list[dict]:
     return out
 
 
-def _mask(text: str) -> str:
-    return HEX_RE.sub(lambda m: "0x#" if int(m[0], 16) >= ADDR_MIN else m[0], text)
+SECTION_RE = re.compile(r"^section \S+ addr=(0x[0-9a-f]+) size=(0x[0-9a-f]+)", re.M)
+RANGE_RE = re.compile(r"\[0x[0-9a-f]+, 0x[0-9a-f]+\)")
+# words after which a number in a claim is a place in the binary, not a value
+ADDR_WORDS = re.compile(r"(?:\bat|\bto|\bfrom|\bgoto|\bobject|\[)\s*$")
+VALUE_OPS = re.compile(r"^(?:cmp|test|add|sub|adc|sbb|and|or|xor|imul|shl|shr|sar|sal|rol|ror|bt\w*)$")
+BRANCHES = re.compile(r"^(?:j\w+|call|loop\w*|jmp)$")
+FAR = 0x10000  # a value this large inside a section is taken for an address even without context
+
+
+class Masker:
+    """Tells addresses from constants, so a moved function compares equal while a changed limit,
+    flag or offset still shows. A hex value is an address when its context says so (a branch or
+    call target, an absolute memory operand, "at", "to", "from" or "object" in a claim, a [lo, hi)
+    range), or when it is a large value inside one of the side's sections (a pointer in non-PIE
+    code). Position-independent code reaches its own addresses relative to rip, which the
+    disassembly shows as [0x...], so a small immediate is never taken for an address: 0x1000 in
+    `mov eax, 0x1000` stays a value even when a function starts at 0x1000. The immediate of a
+    compare or of arithmetic is always a value."""
+
+    def __init__(self, sections: list[tuple[int, int]]):
+        self.sections = sections
+
+    def is_addr(self, v: int) -> bool:
+        return v >= FAR and any(lo <= v < hi for lo, hi in self.sections)
+
+    def _sub(self, text: str, ctx) -> str:
+        def one(m):
+            v = int(m[0], 16)
+            return "0x#" if ctx(text, m.start(), v) or self.is_addr(v) else m[0]
+        return HEX_RE.sub(one, text)
+
+    def code(self, code: str) -> str:
+        op = code.split(" ", 1)[0]
+        if VALUE_OPS.match(op):  # compared, added, masked: a value, whatever it happens to equal
+            return HEX_RE.sub(lambda m: m[0] if "[" not in code else self._bracket(code, m), code)
+        branch = bool(BRANCHES.match(op))
+
+        def ctx(text, i, v):
+            if branch:
+                return True
+            before = text[:i]
+            return before.endswith("[") and text[i:].split("]", 1)[0].startswith(f"{v:#x}")  # [0x4010]
+        return self._sub(code, ctx)
+
+    def _bracket(self, code: str, m) -> str:
+        """In an arithmetic instruction only an absolute memory operand ([0x4010]) is an address."""
+        return "0x#" if code[:m.start()].endswith("[") and code[m.end():].startswith("]") else m[0]
+
+    def claim(self, text: str) -> str:
+        text = RANGE_RE.sub("[0x#, 0x#)", text)
+        return self._sub(text, lambda t, i, v: bool(ADDR_WORDS.search(t[max(0, i - 8):i])))
 
 
 @dataclass
@@ -93,12 +141,12 @@ class Func:
         return self.hi - self.lo
 
 
-def _norm_line(body: str) -> tuple[str, list[str]]:
+def _norm_line(body: str, masker: Masker) -> tuple[str, list[str]]:
     """An instruction without its addresses; the import names and strings its comment names."""
     code, _, comment = body.partition("  ;")
     feats = [n for n in ANGLE_RE.findall(comment) if "@" in n]
     feats += re.findall(r'"((?:[^"\\]|\\.)*)"', comment)
-    return _mask(code.strip()), feats
+    return masker.code(code.strip()), feats
 
 
 class Side:
@@ -116,8 +164,15 @@ class Side:
             if t["kind"] == "func" and t["lo"] is not None:
                 name = t["name"] or t["key"]
                 self.funcs[name] = Func(name, t["lo"], t["hi"], claims=[x for c in t["claims"] for x in split_calls(c)])
+        self.masker = self._masker()
         self._code()
         self._features()
+
+    def _masker(self) -> Masker:
+        sections = []
+        for rec in self.store.by_tool("bin.info"):
+            sections += [(int(a, 16), int(a, 16) + int(n, 16)) for a, n in SECTION_RE.findall(rec["text"])]
+        return Masker(sections)
 
     def _code(self) -> None:
         by_name: dict[str, dict[int, tuple[str, str]]] = {}
@@ -135,7 +190,7 @@ class Side:
             f.lines = [(a, ln, ev) for a, (ln, ev) in sorted(got.items()) if f.lo <= a < f.hi]
             feats = set()
             for _, ln, _ in f.lines:
-                n, fs = _norm_line(LINE_RE.match(ln)[2])
+                n, fs = _norm_line(LINE_RE.match(ln)[2], self.masker)
                 f.norm.append(n)
                 feats.update(fs)
             f.digest = hashlib.sha256("\n".join(f.norm).encode()).hexdigest() if f.norm else ""
@@ -309,6 +364,7 @@ class Namer:
     and every function name of the new side replaced by the name of its old match."""
 
     def __init__(self, old: Side, new: Side, pairs: dict[str, str]):
+        self.maskers = {"old": old.masker, "new": new.masker}
         back = {b: a for a, b in pairs.items()}
         self.maps = {"old": {n: f"<{n}>" for n in old.funcs},
                      "new": {n: f"<{back[n]}>" if n in back else f"<+{n}>" for n in new.funcs}}
@@ -322,7 +378,7 @@ class Namer:
         r = self.res[side]
         if r is not None:
             text = r.sub(lambda m: self.maps[side][m[1]], text)
-        return _mask(text)
+        return self.maskers[side].claim(text)
 
 
 def claim_delta(namer: Namer, old_claims: list, new_claims: list) -> tuple[list, list]:

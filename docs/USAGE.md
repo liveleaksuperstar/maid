@@ -107,8 +107,8 @@ maid story --db out/maid.db --out out      # story.md, story.json, evidence/
 
 Compares two builds of a program (a patch) or two samples of one family. Each side is a
 finished run's `maid.db` or a binary; a binary is dissected first into `OUT/old` or `OUT/new`
-with the model options given (the rules alone by default), and a finished run of the same file
-there is reused.
+with the model options given (the rules alone by default). A complete run of the same file there
+is reused, and an unfinished one (timed out, stalled, interrupted) is resumed.
 
 ```bash
 maid diff ./app-1.0 ./app-1.1 --out diff                       # offline, the rules alone

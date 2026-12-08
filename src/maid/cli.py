@@ -477,22 +477,28 @@ def _is_db(path: str) -> bool:
 
 
 def _run_for_diff(path: str, out: str, args) -> str | None:
-    """A diff side given as a binary is dissected first, into OUT/old or OUT/new; a finished run of
-    the same file there is reused."""
+    """A diff side given as a binary is dissected first, into OUT/old or OUT/new. A complete run of
+    the same file there is reused; an unfinished one (timed out, stalled, interrupted) is resumed."""
     db = os.path.join(out, "maid.db")
+    resume = False
     if os.path.exists(db):
         from .db import get_meta
 
+        con = connect(db)
         try:
-            same = get_meta(connect(db), "sha256") == open_binary(path).sha256
+            same = get_meta(con, "sha256") == open_binary(path).sha256
         except UnsupportedBinary:
             same = False
-        if same:
-            print(f"{path}: reusing the run in {db}")
+        status = get_meta(con, "status")
+        con.close()
+        if same and status == "complete":
+            print(f"{path}: reusing the complete run in {db}")
             return db
-    print(f"{path}: dissecting into {out}")
-    ns = argparse.Namespace(**{**vars(args), "binary": path, "out": out, "db": None, "resume": False,
-                               "force": True, "quiet": True, "procs": 0, "decompiled": None})
+        resume = same
+    print(f"{path}: {'resuming the unfinished run' if resume else 'dissecting'} in {out}")
+    ns = argparse.Namespace(**{**vars(args), "binary": path, "out": out, "db": db if resume else None,
+                               "resume": resume, "force": not resume, "quiet": True, "procs": 0,
+                               "decompiled": None})
     rc = cmd_run(ns)
     return db if rc in (0, 1) and os.path.exists(db) else None
 

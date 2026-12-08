@@ -110,11 +110,41 @@ def test_diff_of_a_run_with_itself_is_empty(diffed):
 def test_diff_reuses_runs_and_takes_databases(diffed, builds, capsys):
     out, d = diffed
     assert cli(["diff", builds[0], builds[1], "--out", str(out)]) == 0
-    assert "reusing the run" in capsys.readouterr().out
+    assert "reusing the complete run" in capsys.readouterr().out
     out2 = out / "again"
     assert cli(["diff", str(out / "old" / "maid.db"), str(out / "new" / "maid.db"), "--out", str(out2)]) == 0
     assert json.load(open(out2 / "diff.json"))["summary"] == d["summary"]
     assert cli(["diff", str(out / "nope"), builds[1], "--out", str(out2)]) == 2
+
+
+def test_diff_resumes_an_unfinished_side(diffed, builds, capsys):
+    """A side whose run stopped early is resumed, not reused as if it were complete."""
+    out, d = diffed
+    con = connect(str(out / "old" / "maid.db"))
+    con.execute("UPDATE meta SET v='timeout' WHERE k='status'")
+    con.close()
+    assert cli(["diff", builds[0], builds[1], "--out", str(out)]) == 0
+    said = capsys.readouterr().out
+    assert "resuming the unfinished run" in said and "reusing the complete run" in said
+    from maid.db import get_meta
+    assert get_meta(connect(str(out / "old" / "maid.db")), "status") == "complete"
+    assert json.load(open(out / "diff.json"))["summary"] == d["summary"]
+
+
+def test_diff_keeps_changed_constants(tmp_path):
+    """A changed limit or flag is a change even when the value is large; only addresses are masked."""
+    src = "int limit(int x) {{ return x > {0} ? {0} : x; }}\nint main(int c, char **v) {{ return limit(c); }}\n"
+    outs = []
+    for k, v in enumerate(("0x1000", "0x2000")):
+        (tmp_path / f"c{k}.c").write_text(src.format(v))
+        exe = _cc(str(tmp_path / f"c{k}.c"), str(tmp_path / f"c{k}"))
+        assert cli(["run", exe, "--out", str(tmp_path / f"o{k}"), "--quiet"]) in (0, 1)
+        outs.append(connect(str(tmp_path / f"o{k}" / "maid.db")))
+    d = compare(*outs)
+    changed = [r for r in d["functions"] if r["status"] == "changed"]
+    assert changed, d["summary"]
+    quoted = " ".join(ci["quote"] for r in changed for h in r["hunks"] for ci in h.get("old", []) + h.get("new", []))
+    assert "0x1000" in quoted and "0x2000" in quoted
 
 
 def test_diff_leaves_out_citations_that_no_longer_match(diffed, tmp_path):

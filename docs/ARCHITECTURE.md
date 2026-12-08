@@ -374,8 +374,12 @@ model writes it: every step is a verified claim with its own citations.
 ### Diff mode
 
 `maid diff` (diff.py) compares two finished runs. It reads each side's function claims and the
-function's instructions from its `disasm.range` records, with every value of 0x400 or more taken
-for an address and masked. Functions are matched in four passes:
+function's instructions from its `disasm.range` records, with addresses masked and values kept.
+A number is an address by its place (a branch or call target, an absolute memory operand
+`[0x...]`, "at", "to", "from" or "object" in a claim, a `[lo, hi)` range) or when it is 0x10000 or
+more and inside one of the side's sections (a pointer in non-PIE code). Position-independent code
+reaches its own addresses relative to rip, so a small immediate stays a value, and so does the
+immediate of a compare or of arithmetic: a changed limit or flag is a change. Functions are matched in four passes:
 
 1. identical masked code (copies of one body pair up in address order);
 2. names: real symbols, and the rules' identity claims ("probably main", runtime stubs), when
