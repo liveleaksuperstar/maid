@@ -1,0 +1,114 @@
+"""A worker instance: claims tasks for its role off the board, does them, hands them to Review.
+
+Workers run as threads inside `maid run`, or as separate processes via `maid worker`;
+both share the board through the same SQLite file, so the locking story is identical.
+"""
+
+from __future__ import annotations
+
+import threading
+import traceback
+from typing import Any
+
+from .agent import run_agent
+from .binary import Binary
+from .board import Board, Conflict
+from .db import connect
+from .evidence import EvidenceStore
+from .roles import ROLES, make_context
+from .tools import Tools
+from .validator import Validator
+from .verify import review, write_notes
+
+
+class Worker(threading.Thread):
+    def __init__(self, name: str, role: str, db_path: str, binary: Binary, model: Any,
+                 stop: threading.Event, lease: float = 120.0, poll: float = 0.05, strict: bool = False):
+        super().__init__(name=name, daemon=True)
+        if role not in ROLES:
+            raise ValueError(f"unknown role {role!r}")
+        self.role = role
+        self.db_path = db_path
+        self.binary = binary
+        self.model = model
+        self.stop = stop
+        self.lease = lease
+        self.poll = poll
+        self.strict = strict
+        self.done = 0
+        self.errors: list[str] = []
+
+    def run(self) -> None:
+        con = connect(self.db_path)
+        board = Board(con)
+        store = EvidenceStore(con, self.binary.sha256)
+        tools = Tools(self.binary, store)
+        validator = Validator(store, self.binary.known_names())
+        while not self.stop.is_set():
+            if self.role == "verify":
+                task = board.claim_review(self.name, self.lease)
+            else:
+                task = board.claim(ROLES[self.role], self.name, self.lease)
+            if task is None:
+                self.stop.wait(self.poll)
+                continue
+            try:
+                if self.role == "verify":
+                    self._verify(board, store, validator, task)
+                else:
+                    self._work(board, tools, validator, task)
+                self.done += 1
+            except Conflict as e:  # lost the lease; someone else has it now
+                self.errors.append(f"task {task['id']}: {e}")
+            except Exception as e:  # noqa: BLE001 - report and give the task back
+                self.errors.append(f"task {task['id']}: {e!r}")
+                board.post(task["id"], self.name, "error", {"error": repr(e), "trace": traceback.format_exc()[-2000:]})
+                if self.role != "verify":
+                    try:
+                        board.release(task["id"], self.name, repr(e))
+                    except Conflict:
+                        pass
+        con.close()
+
+    def _work(self, board: Board, tools: Tools, validator: Validator, task: dict) -> None:
+        attempt = task["attempts"]
+        feedback = "\n".join(
+            "; ".join(m["body"].get("reasons", [])) for m in board.thread(task["id"]) if m["kind"] == "review"
+            and not m["body"].get("approved")
+        )
+        ctx = make_context(tools, task, feedback)
+        board.post(task["id"], self.name, "comment", {"attempt": attempt, "text": f"claimed by {self.name}"})
+        res = run_agent(ctx, self.model, validator,
+                        heartbeat=lambda: board.heartbeat(task["id"], self.name, self.lease))
+        board.post(task["id"], self.name, "evidence", {"attempt": attempt, "ev": ctx.evidence})
+        for c in res.accepted:
+            board.post(task["id"], self.name, "claim", {"attempt": attempt, "claim": c})
+        for r in res.rejected:
+            board.post(task["id"], self.name, "rejected", {"attempt": attempt, **r})
+        for e in res.tool_errors:
+            board.post(task["id"], self.name, "error", {"attempt": attempt, "error": e})
+        board.submit(task["id"], self.name, {
+            "attempt": attempt, "accepted": len(res.accepted), "rejected": len(res.rejected), "steps": res.steps,
+            "inventory": _inventory(tools, ctx) if task["kind"] == "sweep" else None,
+        })
+
+    def _verify(self, board: Board, store: EvidenceStore, validator: Validator, task: dict) -> None:
+        judge = self.model if self.strict else None
+        ok, reasons, claims = review(task, board.thread(task["id"]), store, validator, judge)
+        if ok:
+            notes = write_notes(task, claims, store)
+            board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": True,
+                                                         "notes": notes})
+            board.approve(task["id"], self.name)
+        else:
+            board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": False,
+                                                         "reasons": reasons})
+            board.reject(task["id"], self.name, reasons)
+
+
+def _inventory(tools: Tools, ctx) -> dict | None:
+    for ev in ctx.evidence:
+        rec = tools.store.get(ev)
+        if rec and rec["tool"] == "func.list":
+            return rec["result"]
+    return None

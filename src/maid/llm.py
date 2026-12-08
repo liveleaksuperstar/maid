@@ -1,0 +1,87 @@
+"""Model backends.
+
+`OpenAICompatModel` talks to any OpenAI-compatible endpoint (llama.cpp `llama-server`,
+vLLM, SGLang) and constrains every reply to a JSON schema, so a claim without an
+evidence ID from the live store cannot be generated. Thinking is turned off for
+these short structured steps (see the design doc's "Thinking mode").
+
+`HeuristicModel` (in heuristic.py) needs no model at all: it writes claims by reading
+the same evidence text a model would see. It is the offline baseline and test double.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Protocol
+
+import requests
+
+
+class Model(Protocol):
+    name: str
+
+    def act(self, messages: list[dict], schema: dict, ctx: Any) -> dict: ...
+
+    def judge(self, claim: dict, evidence: list[str]) -> bool | None: ...
+
+
+class ModelError(Exception):
+    pass
+
+
+class OpenAICompatModel:
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8080/v1",
+        model: str = "qwen3.5-4b",
+        api_key: str | None = None,
+        timeout: float = 180,
+        temperature: float = 0.2,
+        max_tokens: int = 1024,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.name = f"openai-compat:{model}"
+        self.timeout = timeout
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.session = requests.Session()
+        if api_key:
+            self.session.headers["Authorization"] = f"Bearer {api_key}"
+
+    def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None) -> dict:
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": max_tokens or self.max_tokens,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "step", "strict": True,
+                                                                        "schema": schema}},
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        try:
+            r = self.session.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout)
+            r.raise_for_status()
+            content = r.json()["choices"][0]["message"]["content"]
+            out = json.loads(content)
+        except (requests.RequestException, KeyError, IndexError, ValueError) as e:
+            raise ModelError(f"model call failed: {e}") from e
+        if not isinstance(out, dict):
+            raise ModelError("model reply is not a JSON object")
+        return out
+
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
+        return self._chat(messages, schema)
+
+    def judge(self, claim: dict, evidence: list[str]) -> bool | None:
+        schema = {"type": "object", "properties": {"supported": {"type": "boolean"}},
+                  "required": ["supported"], "additionalProperties": False}
+        msgs = [
+            {"role": "system", "content": "You check reverse-engineering claims. Answer only from the evidence."},
+            {"role": "user", "content": "EVIDENCE:\n" + "\n\n".join(evidence)[:12000]
+             + f"\n\nCLAIM: {claim['claim']}\n\nDoes the evidence support the claim?"},
+        ]
+        try:
+            return bool(self._chat(msgs, schema, max_tokens=32)["supported"])
+        except (ModelError, KeyError):
+            return None

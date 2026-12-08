@@ -1,0 +1,87 @@
+"""Final report: only verified claims, each with its citations, plus the coverage table."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+
+from .board import Board
+from .coverage import compute
+from .db import get_meta
+
+ORDER = ["triage", "sweep", "imports", "strings", "func", "region", "rollup"]
+
+
+def collect(con: sqlite3.Connection) -> dict:
+    board = Board(con)
+    tasks = sorted(board.tasks(), key=lambda t: (ORDER.index(t["kind"]) if t["kind"] in ORDER else 99,
+                                                 t["lo"] or 0, t["id"]))
+    out = []
+    for t in tasks:
+        th = board.thread(t["id"])
+        claims = [m["body"]["claim"] for m in th
+                  if m["kind"] == "claim" and m["body"].get("attempt") == t["attempts"]] if t["state"] == "done" else []
+        reviews = [m["body"] for m in th if m["kind"] == "review"]
+        out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
+                    "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
+                    "rework": t["rework"], "claims": claims,
+                    "last_review": reviews[-1] if reviews else None})
+    return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256")},
+            "model": get_meta(con, "model"), "coverage": compute(con).as_dict(), "tasks": out}
+
+
+def _cite(c: dict) -> str:
+    a = f" @ {c['addr']}" if c.get("addr") else ""
+    return f"`{c['ev']}`{a}: “{c['quote']}”"
+
+
+def markdown(data: dict) -> str:
+    cov = data["coverage"]
+    lines = [
+        f"# maid report: {os.path.basename(data['binary']['path'] or '?')}",
+        "",
+        f"- sha256: `{data['binary']['sha256']}`",
+        f"- model: {data['model']}",
+        f"- status: **{'fully dissected' if cov['complete'] else 'incomplete'}**",
+        "",
+        "## Coverage",
+        "",
+        "| measure | value |",
+        "|---|---|",
+        f"| functions verified | {cov['functions_done']} / {cov['functions_total']} ({cov['function_ratio']:.0%}) |",
+        f"| executable bytes verified | {cov['bytes_done']} / {cov['exec_bytes']} ({cov['byte_ratio']:.0%}) |",
+        f"| inventory partitions exec bytes | {cov['inventory_bytes'] == cov['exec_bytes']} |",
+        f"| catalogue tasks done | {', '.join(k for k, v in cov['catalog_done'].items() if v) or 'none'} |",
+        f"| rollup done | {cov['rollup_done']} |",
+        f"| blocked tasks | {len(cov['blocked'])} |",
+        "",
+        "Every claim below passed the validator and an independent review. Each citation names the",
+        "evidence record, the address, and the exact text quoted from the tool output.",
+    ]
+    current = None
+    for t in data["tasks"]:
+        if t["kind"] != current:
+            current = t["kind"]
+            lines += ["", f"## {current}"]
+        rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
+        title = t["name"] or t["key"]
+        lines += ["", f"### {title}{rng} — {t['state']}"]
+        if t["state"] != "done" and t["last_review"] and not t["last_review"].get("approved"):
+            lines.append(f"_Last review: {'; '.join(t['last_review'].get('reasons', []))}_")
+        for c in t["claims"]:
+            lines.append(f"- **{c['claim']}** _({c['kind']}, {c.get('confidence', 'medium')})_")
+            for ci in c["cites"]:
+                lines.append(f"  - {_cite(ci)}")
+    return "\n".join(lines) + "\n"
+
+
+def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
+    os.makedirs(out_dir, exist_ok=True)
+    data = collect(con)
+    jp, mp = os.path.join(out_dir, "report.json"), os.path.join(out_dir, "report.md")
+    with open(jp, "w") as f:
+        json.dump(data, f, indent=2)
+    with open(mp, "w") as f:
+        f.write(markdown(data))
+    return mp, jp

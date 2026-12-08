@@ -1,0 +1,258 @@
+"""The kanban board: tasks move Backlog -> In progress -> Review -> Done.
+
+Guarantees, all enforced inside one SQLite write transaction per call:
+
+* One owner per task. `claim` flips a single backlog row to in_progress with a
+  compare-and-set (`... AND state='backlog'`), so two workers can never both win it.
+* One task per piece of the binary. `UNIQUE(kind, key)` means a function or region
+  (keyed by its start address) can only ever have one task, so workers never
+  analyse the same code at the same time.
+* Only legal transitions. Every move names its expected source state and actor;
+  a stale worker (lease expired, task re-assigned) gets `Conflict`, not a silent overwrite.
+* Leases. A crashed worker's task returns to Backlog when its lease expires.
+* Four-eyes review. A reviewer can never be the worker that did the task.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from typing import Any, Iterable
+
+from .db import tx
+
+BACKLOG, IN_PROGRESS, REVIEW, DONE, BLOCKED = "backlog", "in_progress", "review", "done", "blocked"
+STATES = (BACKLOG, IN_PROGRESS, REVIEW, DONE, BLOCKED)
+
+ALLOWED = {
+    (BACKLOG, IN_PROGRESS),  # claim
+    (IN_PROGRESS, REVIEW),  # submit
+    (IN_PROGRESS, BACKLOG),  # release / lease expired
+    (IN_PROGRESS, BLOCKED),  # out of attempts
+    (REVIEW, DONE),  # approve
+    (REVIEW, BACKLOG),  # reject, rework
+    (REVIEW, BLOCKED),  # out of rework rounds
+}
+
+
+class Conflict(Exception):
+    """The task was not in the state, or not held by the actor, that the caller expected."""
+
+
+def _row(row: sqlite3.Row | None) -> dict | None:
+    if row is None:
+        return None
+    d = dict(row)
+    d["payload"] = json.loads(d["payload"]) if d.get("payload") else {}
+    d["result"] = json.loads(d["result"]) if d.get("result") else None
+    return d
+
+
+class Board:
+    def __init__(self, con: sqlite3.Connection, max_attempts: int = 3, max_rework: int = 2):
+        self.con = con
+        self.max_attempts = max_attempts
+        self.max_rework = max_rework
+
+    # ---------------------------------------------------------------- creation
+    def add(
+        self,
+        kind: str,
+        key: str,
+        lo: int | None = None,
+        hi: int | None = None,
+        priority: int = 0,
+        payload: dict | None = None,
+        deps: Iterable[int] = (),
+    ) -> int:
+        """Create a task, or return the existing one with the same (kind, key)."""
+        now = time.time()
+        with tx(self.con):
+            self.con.execute(
+                "INSERT OR IGNORE INTO tasks(kind, key, lo, hi, priority, payload, created, updated)"
+                " VALUES(?,?,?,?,?,?,?,?)",
+                (kind, key, lo, hi, priority, json.dumps(payload or {}), now, now),
+            )
+            tid = self.con.execute("SELECT id FROM tasks WHERE kind=? AND key=?", (kind, key)).fetchone()["id"]
+            for d in deps:
+                self.con.execute("INSERT OR IGNORE INTO task_deps(task_id, dep_id) VALUES(?,?)", (tid, d))
+        return tid
+
+    # ---------------------------------------------------------------- workers
+    def claim(self, kinds: Iterable[str], worker: str, lease: float) -> dict | None:
+        """Atomically take the highest-priority runnable backlog task of the given kinds."""
+        kinds = list(kinds)
+        if not kinds:
+            return None
+        marks = ",".join("?" * len(kinds))
+        now = time.time()
+        with tx(self.con):
+            row = self.con.execute(
+                f"""
+                UPDATE tasks SET state='in_progress', owner=?, reviewer=NULL, lease_until=?,
+                       attempts=attempts+1, updated=?
+                WHERE id = (
+                    SELECT t.id FROM tasks t
+                    WHERE t.state='backlog' AND t.kind IN ({marks})
+                      AND NOT EXISTS (
+                        SELECT 1 FROM task_deps d JOIN tasks p ON p.id=d.dep_id
+                        WHERE d.task_id=t.id AND p.state!='done')
+                    ORDER BY t.priority DESC, t.id LIMIT 1)
+                  AND state='backlog'
+                RETURNING *
+                """,
+                (worker, now + lease, now, *kinds),
+            ).fetchone()
+            if row is not None:
+                self._log(row["id"], BACKLOG, IN_PROGRESS, worker, None)
+        return _row(row)
+
+    def heartbeat(self, task_id: int, actor: str, lease: float) -> None:
+        now = time.time()
+        cur = self.con.execute(
+            "UPDATE tasks SET lease_until=?, updated=? WHERE id=? AND"
+            " ((state='in_progress' AND owner=?) OR (state='review' AND reviewer=?))",
+            (now + lease, now, task_id, actor, actor),
+        )
+        if cur.rowcount != 1:
+            raise Conflict(f"task {task_id} is no longer held by {actor}")
+
+    def submit(self, task_id: int, worker: str, result: Any) -> None:
+        self._move(task_id, IN_PROGRESS, REVIEW, worker, "owner=?", (worker,), {"result": json.dumps(result)})
+
+    def release(self, task_id: int, worker: str, note: str) -> str:
+        """Give a task back after an error. Returns the new state (backlog, or blocked if out of attempts)."""
+        with tx(self.con):
+            row = self.con.execute(
+                "SELECT attempts FROM tasks WHERE id=? AND state='in_progress' AND owner=?", (task_id, worker)
+            ).fetchone()
+            if row is None:
+                raise Conflict(f"task {task_id} is not held by {worker}")
+            dst = BLOCKED if row["attempts"] >= self.max_attempts else BACKLOG
+            self._move_locked(task_id, IN_PROGRESS, dst, worker, "owner=?", (worker,), {"owner": None}, note)
+        return dst
+
+    # ---------------------------------------------------------------- review
+    def claim_review(self, reviewer: str, lease: float) -> dict | None:
+        now = time.time()
+        with tx(self.con):
+            row = self.con.execute(
+                """
+                UPDATE tasks SET reviewer=?, lease_until=?, updated=?
+                WHERE id = (
+                    SELECT id FROM tasks WHERE state='review' AND reviewer IS NULL AND owner != ?
+                    ORDER BY priority DESC, id LIMIT 1)
+                  AND state='review' AND reviewer IS NULL
+                RETURNING *
+                """,
+                (reviewer, now + lease, now, reviewer),
+            ).fetchone()
+        return _row(row)
+
+    def approve(self, task_id: int, reviewer: str) -> None:
+        self._move(task_id, REVIEW, DONE, reviewer, "reviewer=?", (reviewer,), {"lease_until": None})
+
+    def reject(self, task_id: int, reviewer: str, reasons: list[str]) -> str:
+        with tx(self.con):
+            row = self.con.execute(
+                "SELECT rework FROM tasks WHERE id=? AND state='review' AND reviewer=?", (task_id, reviewer)
+            ).fetchone()
+            if row is None:
+                raise Conflict(f"task {task_id} is not under review by {reviewer}")
+            dst = BLOCKED if row["rework"] + 1 > self.max_rework else BACKLOG
+            self._move_locked(
+                task_id,
+                REVIEW,
+                dst,
+                reviewer,
+                "reviewer=?",
+                (reviewer,),
+                {"owner": None, "reviewer": None, "lease_until": None, "rework": row["rework"] + 1},
+                "; ".join(reasons)[:2000],
+            )
+        return dst
+
+    # ---------------------------------------------------------------- coordinator
+    def reap(self, now: float | None = None) -> int:
+        """Return tasks with expired leases to the pool. Returns how many were reaped."""
+        now = now or time.time()
+        n = 0
+        with tx(self.con):
+            for row in self.con.execute(
+                "SELECT id, owner, attempts FROM tasks WHERE state='in_progress' AND lease_until < ?", (now,)
+            ).fetchall():
+                dst = BLOCKED if row["attempts"] >= self.max_attempts else BACKLOG
+                self._move_locked(row["id"], IN_PROGRESS, dst, "coordinator", "owner=?", (row["owner"],),
+                                  {"owner": None}, "lease expired")
+                n += 1
+            cur = self.con.execute(
+                "UPDATE tasks SET reviewer=NULL, lease_until=NULL WHERE state='review' AND reviewer IS NOT NULL"
+                " AND lease_until < ?",
+                (now,),
+            )
+            n += cur.rowcount
+        return n
+
+    def unprocessed_done(self) -> list[dict]:
+        rows = self.con.execute("SELECT * FROM tasks WHERE state='done' AND processed=0 ORDER BY id").fetchall()
+        return [_row(r) for r in rows]  # type: ignore[misc]
+
+    def mark_processed(self, task_id: int) -> None:
+        self.con.execute("UPDATE tasks SET processed=1 WHERE id=?", (task_id,))
+
+    # ---------------------------------------------------------------- threads
+    def post(self, task_id: int, author: str, kind: str, body: Any) -> None:
+        self.con.execute(
+            "INSERT INTO thread(task_id, author, kind, body, ts) VALUES(?,?,?,?,?)",
+            (task_id, author, kind, json.dumps(body), time.time()),
+        )
+
+    def thread(self, task_id: int) -> list[dict]:
+        rows = self.con.execute("SELECT * FROM thread WHERE task_id=? ORDER BY id", (task_id,)).fetchall()
+        return [dict(r) | {"body": json.loads(r["body"])} for r in rows]
+
+    # ---------------------------------------------------------------- queries
+    def get(self, task_id: int) -> dict | None:
+        return _row(self.con.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
+
+    def find(self, kind: str, key: str) -> dict | None:
+        return _row(self.con.execute("SELECT * FROM tasks WHERE kind=? AND key=?", (kind, key)).fetchone())
+
+    def tasks(self, state: str | None = None, kind: str | None = None) -> list[dict]:
+        q, p = "SELECT * FROM tasks WHERE 1=1", []
+        if state:
+            q, p = q + " AND state=?", p + [state]
+        if kind:
+            q, p = q + " AND kind=?", p + [kind]
+        return [_row(r) for r in self.con.execute(q + " ORDER BY id", p).fetchall()]  # type: ignore[misc]
+
+    def counts(self) -> dict[str, int]:
+        out = {s: 0 for s in STATES}
+        for r in self.con.execute("SELECT state, COUNT(*) n FROM tasks GROUP BY state"):
+            out[r["state"]] = r["n"]
+        return out
+
+    # ---------------------------------------------------------------- internals
+    def _move(self, task_id, frm, dst, actor, guard, guard_params, sets, note=None) -> None:
+        with tx(self.con):
+            self._move_locked(task_id, frm, dst, actor, guard, guard_params, sets, note)
+
+    def _move_locked(self, task_id, frm, dst, actor, guard, guard_params, sets, note=None) -> None:
+        if (frm, dst) not in ALLOWED:
+            raise ValueError(f"illegal transition {frm} -> {dst}")
+        cols = {"state": dst, "updated": time.time(), **sets}
+        assign = ", ".join(f"{c}=?" for c in cols)
+        cur = self.con.execute(
+            f"UPDATE tasks SET {assign} WHERE id=? AND state=? AND {guard}",
+            (*cols.values(), task_id, frm, *guard_params),
+        )
+        if cur.rowcount != 1:
+            raise Conflict(f"task {task_id}: expected {frm} held by {actor}")
+        self._log(task_id, frm, dst, actor, note)
+
+    def _log(self, task_id, frm, dst, actor, note) -> None:
+        self.con.execute(
+            "INSERT INTO transitions(task_id, frm, dst, actor, note, ts) VALUES(?,?,?,?,?,?)",
+            (task_id, frm, dst, actor, note, time.time()),
+        )

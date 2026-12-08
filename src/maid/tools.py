@@ -1,0 +1,249 @@
+"""Tool adapters. Each call writes evidence records and returns their IDs.
+
+The model never gets a shell: it can only name one of TOOL_SPECS with arguments that
+match the spec, and every argument is checked here before anything runs.
+"""
+
+from __future__ import annotations
+
+from . import __version__
+from .binary import Binary, entropy, escape
+from .evidence import EvidenceStore
+from .inventory import exec_bytes, inventory
+
+VERSION = f"maid-{__version__}"
+PAGE_INSNS = 64
+PAGE_STRINGS = 200
+MAX_DATA = 256
+
+HEX = {"type": "string", "pattern": "^0x[0-9a-f]{1,16}$"}
+TOOL_SPECS: dict[str, dict] = {
+    "bin.info": {"type": "object", "properties": {}, "additionalProperties": False},
+    "imports.list": {"type": "object", "properties": {}, "additionalProperties": False},
+    "func.list": {"type": "object", "properties": {}, "additionalProperties": False},
+    "strings.find": {
+        "type": "object",
+        "properties": {"section": {"type": "string", "maxLength": 64}, "page": {"type": "integer", "minimum": 0}},
+        "additionalProperties": False,
+    },
+    "disasm.range": {
+        "type": "object",
+        "properties": {"start": HEX, "end": HEX},
+        "required": ["start", "end"],
+        "additionalProperties": False,
+    },
+    "xrefs.to": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"], "additionalProperties": False},
+    "data.read": {
+        "type": "object",
+        "properties": {"addr": HEX, "size": {"type": "integer", "minimum": 1, "maximum": MAX_DATA}},
+        "required": ["addr", "size"],
+        "additionalProperties": False,
+    },
+}
+
+
+class ToolError(Exception):
+    pass
+
+
+def _hex_arg(args: dict, k: str) -> int:
+    v = args.get(k)
+    if not isinstance(v, str) or not v.startswith("0x"):
+        raise ToolError(f"argument {k!r} must be a hex string like 0x401000")
+    try:
+        return int(v, 16)
+    except ValueError as e:
+        raise ToolError(f"argument {k!r} is not valid hex") from e
+
+
+class Tools:
+    def __init__(self, binary: Binary, store: EvidenceStore):
+        self.b = binary
+        self.store = store
+
+    # ------------------------------------------------------------------ dispatch
+    def call(self, name: str, args: dict) -> list[str]:
+        if name not in TOOL_SPECS:
+            raise ToolError(f"unknown tool {name!r}")
+        if not isinstance(args, dict):
+            raise ToolError("args must be an object")
+        allowed = set(TOOL_SPECS[name].get("properties", {}))
+        extra = set(args) - allowed
+        if extra:
+            raise ToolError(f"unexpected arguments {sorted(extra)}")
+        if name == "bin.info":
+            return [self.bin_info()]
+        if name == "imports.list":
+            return [self.imports_list()]
+        if name == "func.list":
+            return [self.func_list()]
+        if name == "strings.find":
+            sec = args.get("section")
+            page = args.get("page", 0)
+            if not isinstance(page, int) or page < 0:
+                raise ToolError("page must be a non-negative integer")
+            return self.strings_find(sec, page)
+        if name == "disasm.range":
+            return self.disasm_range(_hex_arg(args, "start"), _hex_arg(args, "end"))
+        if name == "xrefs.to":
+            return [self.xrefs_to(_hex_arg(args, "addr"))]
+        if name == "data.read":
+            size = args.get("size")
+            if not isinstance(size, int) or not 1 <= size <= MAX_DATA:
+                raise ToolError(f"size must be 1..{MAX_DATA}")
+            return [self.data_read(_hex_arg(args, "addr"), size)]
+        raise ToolError(name)  # unreachable
+
+    # ------------------------------------------------------------------ adapters
+    def bin_info(self) -> str:
+        b = self.b
+        lines = [
+            f"format: {b.format} {b.arch} ({b.file_type})",
+            f"sha256: {b.sha256}",
+            f"entry: {b.entry:#x}",
+            f"size: {len(b.data)} bytes",
+        ]
+        secs = []
+        for s in b.sections:
+            ent = entropy(b.read(s.addr, s.size)) if not s.nobits else 0.0
+            lines.append(f"section {s.name} addr={s.addr:#x} size={s.size:#x} flags={s.flags} entropy={ent:.2f}")
+            secs.append({"name": s.name, "addr": s.addr, "size": s.size, "flags": s.flags, "entropy": round(ent, 2)})
+        result = {"format": b.format, "arch": b.arch, "type": b.file_type, "entry": b.entry,
+                  "sections": secs}
+        return self.store.put("bin.info", VERSION, {}, "\n".join(lines), result)
+
+    def imports_list(self) -> str:
+        b = self.b
+        plt_by_name = {v: k for k, v in b.plt_names().items()}
+        got_by_name: dict[str, int] = {}
+        for k, v in b.got_names.items():
+            got_by_name.setdefault(v, k)
+        rows, lines = [], []
+        for name in sorted(b.imports):
+            got, plt = got_by_name.get(name), plt_by_name.get(name)
+            line = f"import {name}"
+            if got is not None:
+                line += f" slot={got:#x}"
+            if plt is not None:
+                line += f" plt={plt:#x}"
+            lines.append(line)
+            rows.append({"name": name, "got": got, "plt": plt})
+        for name in sorted(b.exports):
+            lines.append(f"export {name}")
+        lines.append(f"total imports={len(b.imports)} exports={len(b.exports)}")
+        return self.store.put("imports.list", VERSION, {}, "\n".join(lines),
+                              {"imports": rows, "exports": sorted(b.exports)})
+
+    def func_list(self) -> str:
+        items = inventory(self.b)
+        lines = []
+        for it in items:
+            if it.kind == "func":
+                lines.append(f"func {it.name} start={it.lo:#x} end={it.hi:#x} size={it.hi - it.lo} "
+                             f"section={it.section} source={it.source}")
+            else:
+                lines.append(f"region start={it.lo:#x} end={it.hi:#x} size={it.hi - it.lo} section={it.section} "
+                             f"kind={it.source}")
+        nf = sum(1 for i in items if i.kind == "func")
+        lines.append(f"total functions={nf} regions={len(items) - nf} exec_bytes={exec_bytes(self.b)}")
+        lo = min((s.addr for s in self.b.exec_sections), default=None)
+        hi = max((s.end for s in self.b.exec_sections), default=None)
+        return self.store.put("func.list", VERSION, {}, "\n".join(lines),
+                              {"items": [i.as_dict() for i in items], "exec_bytes": exec_bytes(self.b)}, lo, hi)
+
+    def strings_find(self, section: str | None = None, page: int = 0) -> list[str]:
+        strs = [s for s in self.b.strings() if section is None or s[1] == section]
+        sections = sorted({s[1] for s in strs})
+        ids = []
+        for sec in sections:
+            rows = [s for s in strs if s[1] == sec]
+            chunk = rows[page * PAGE_STRINGS : (page + 1) * PAGE_STRINGS]
+            if not chunk:
+                continue
+            npages = (len(rows) + PAGE_STRINGS - 1) // PAGE_STRINGS
+            text = [f"; strings in {sec} page {page + 1}/{npages}"]
+            text += [f"{a:#x}: {escape(t)}" for a, _, t in chunk]
+            lo, hi = chunk[0][0], chunk[-1][0] + len(chunk[-1][2])
+            ids.append(self.store.put("strings.find", VERSION, {"section": sec, "page": page}, "\n".join(text),
+                                      [{"addr": a, "text": t} for a, _, t in chunk], lo, hi))
+        return ids
+
+    def disasm_range(self, start: int, end: int, label: str | None = None) -> list[str]:
+        if end <= start:
+            raise ToolError("end must be greater than start")
+        sec = self.b.section_for(start)
+        if sec is None or not sec.exec:
+            raise ToolError(f"{start:#x} is not in an executable section")
+        insns = self.b.decode(start, end)
+        if not insns:
+            raise ToolError("nothing to disassemble")
+        label = label or self._label(start, end)
+        pages = [insns[i : i + PAGE_INSNS] for i in range(0, len(insns), PAGE_INSNS)]
+        ids = []
+        for n, page in enumerate(pages):
+            lines = [f"; {label} [{start:#x}, {end:#x}) page {n + 1}/{len(pages)}"]
+            lines += [self.render(i) for i in page]
+            ids.append(self.store.put(
+                "disasm.range", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}", "page": n},
+                "\n".join(lines),
+                [{"addr": i.addr, "len": i.length, "text": i.text, "flow": i.flow, "target": i.target,
+                  "refs": i.refs} for i in page],
+                page[0].addr, page[-1].end,
+            ))
+        return ids
+
+    def xrefs_to(self, addr: int) -> str:
+        lines = [f"; references to {addr:#x}" + (f" <{self.name(addr)}>" if self.name(addr) else "")]
+        rows = []
+        items = [i for i in inventory(self.b) if i.kind == "func"]
+        for sec, insns in self.b.sweep().items():
+            for ins in insns:
+                if ins.target == addr or addr in ins.refs:
+                    owner = next((f.name for f in items if f.lo <= ins.addr < f.hi), sec)
+                    lines.append(f"{ins.addr:#x}: {ins.text} (in {owner})")
+                    rows.append({"from": ins.addr, "kind": ins.flow, "in": owner})
+        lines.append(f"total references={len(rows)}")
+        return self.store.put("xrefs.to", VERSION, {"addr": f"{addr:#x}"}, "\n".join(lines), rows)
+
+    def data_read(self, addr: int, size: int) -> str:
+        buf = self.b.read(addr, min(size, MAX_DATA))
+        if not buf:
+            raise ToolError(f"{addr:#x} is not in a file-backed section")
+        lines = []
+        for off in range(0, len(buf), 16):
+            chunk = buf[off : off + 16]
+            asc = "".join(chr(c) if 0x20 <= c < 0x7F else "." for c in chunk)
+            lines.append(f"{addr + off:#x}: {chunk.hex(' ')}  |{asc}|")
+        return self.store.put("data.read", VERSION, {"addr": f"{addr:#x}", "size": size}, "\n".join(lines),
+                              {"hex": buf.hex()}, addr, addr + len(buf))
+
+    # ------------------------------------------------------------------ helpers
+    def name(self, addr: int) -> str | None:
+        n = self.b.name_of(addr)
+        if n:
+            return n
+        for it in inventory(self.b):
+            if it.kind == "func" and it.lo == addr:
+                return it.name
+        return None
+
+    def render(self, ins) -> str:
+        line = f"{ins.addr:#x}: {ins.text}"
+        notes = []
+        for t in ([ins.target] if ins.target is not None else []) + ins.refs:
+            n = self.name(t)
+            if n:
+                notes.append(f"<{n}>")
+                continue
+            s = self.b.string_at(t)
+            if s:
+                notes.append(f'"{escape(s[:120])}"')
+        if notes:
+            line += "  ; " + " ".join(dict.fromkeys(notes))
+        return line
+
+    def _label(self, start: int, end: int) -> str:
+        for it in inventory(self.b):
+            if it.lo == start and it.hi == end:
+                return f"{'function' if it.kind == 'func' else 'region'} {it.name}"
+        return "range"

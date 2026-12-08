@@ -1,0 +1,434 @@
+"""Read-only view of the target binary. Parsing and decoding use memory-safe libraries only.
+
+* ELF parsing: pyelftools (pure Python).
+* x86 / x86-64 decoding: iced-x86 (Rust).
+
+The target is never executed. All reads are bounds-checked slices of an in-memory copy.
+"""
+
+from __future__ import annotations
+
+import bisect
+import hashlib
+import io
+import math
+import threading
+from dataclasses import dataclass, field
+
+import iced_x86 as ix
+import pefile
+from elftools.elf.constants import SH_FLAGS
+from elftools.elf.elffile import ELFFile
+from elftools.elf.relocation import RelocationSection
+from elftools.elf.sections import SymbolTableSection
+
+MAX_FILE = 256 * 1024 * 1024
+MAX_SWEEP_INSNS = 2_000_000
+MIN_STRING = 4
+PADDING_MNEMONICS = {"nop", "int3"}
+
+
+class UnsupportedBinary(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Section:
+    name: str
+    addr: int
+    size: int
+    offset: int
+    flags: str
+    exec: bool
+    nobits: bool
+
+    @property
+    def end(self) -> int:
+        return self.addr + self.size
+
+    def contains(self, a: int) -> bool:
+        return self.addr <= a < self.end
+
+
+@dataclass
+class Insn:
+    addr: int
+    length: int
+    text: str
+    mnemonic: str
+    flow: str  # call, jump, cjump, ijump, icall, ret, other, invalid
+    target: int | None = None  # direct branch target
+    refs: list[int] = field(default_factory=list)  # memory / immediate references
+
+    @property
+    def end(self) -> int:
+        return self.addr + self.length
+
+
+_FLOW = {
+    ix.FlowControl.CALL: "call",
+    ix.FlowControl.UNCONDITIONAL_BRANCH: "jump",
+    ix.FlowControl.CONDITIONAL_BRANCH: "cjump",
+    ix.FlowControl.INDIRECT_BRANCH: "ijump",
+    ix.FlowControl.INDIRECT_CALL: "icall",
+    ix.FlowControl.RETURN: "ret",
+}
+_IMM_KINDS = {
+    ix.OpKind.IMMEDIATE32,
+    ix.OpKind.IMMEDIATE64,
+    ix.OpKind.IMMEDIATE32TO64,
+}
+
+
+def _formatter() -> ix.Formatter:
+    f = ix.Formatter(ix.FormatterSyntax.INTEL)
+    f.hex_prefix = "0x"
+    f.hex_suffix = ""
+    f.uppercase_hex = False
+    f.space_after_operand_separator = True
+    f.first_operand_char_index = 0
+    f.branch_leading_zeros = False
+    f.leading_zeros = False
+    return f
+
+
+def escape(s: str) -> str:
+    """Render a string the same way everywhere it is shown, so quotes can match byte-for-byte."""
+    out = s.encode("unicode_escape").decode("ascii").replace('"', '\\"')
+    return out
+
+
+def entropy(buf: bytes) -> float:
+    if not buf:
+        return 0.0
+    counts = [0] * 256
+    for b in buf:
+        counts[b] += 1
+    n = len(buf)
+    return -sum(c / n * math.log2(c / n) for c in counts if c)
+
+
+class Binary:
+    def __init__(self, path: str):
+        with open(path, "rb") as fh:
+            data = fh.read(MAX_FILE + 1)
+        if len(data) > MAX_FILE:
+            raise UnsupportedBinary(f"file larger than {MAX_FILE} bytes")
+        self.path = path
+        self.data = data
+        self.sha256 = hashlib.sha256(data).hexdigest()
+        self.sections: list[Section] = []
+        self.symbols: dict[int, tuple[str, int]] = {}  # addr -> (name, size)
+        self.got_names: dict[int, str] = {}  # import slot (ELF GOT / PE IAT) -> imported symbol
+        self.slot_suffix = "@got"
+        self.imports: set[str] = set()
+        self.exports: set[str] = set()
+        self.reloc_targets: set[int] = set()  # addends of relative relocations (pointers into the image)
+        self._lock = threading.Lock()
+        self._sweep: dict[str, list[Insn]] | None = None
+        self._strings: list[tuple[int, str, str]] | None = None
+        self._string_starts: list[int] = []
+        self._plt_names: dict[int, str] | None = None
+        self._inventory = None
+        loader = next((ld for magic, ld in LOADERS if data.startswith(magic)), None)
+        if loader is None:
+            raise UnsupportedBinary("unknown format (supported: ELF, PE; Mach-O is planned)")
+        try:
+            loader(self)
+        except UnsupportedBinary:
+            raise
+        except Exception as e:  # parsers raise many types on malformed input
+            raise UnsupportedBinary(f"malformed file: {e}") from e
+        self.sections.sort(key=lambda x: x.addr)
+        if self.bitness not in DECODERS:
+            raise UnsupportedBinary(f"architecture {self.arch} has no decoder yet")
+
+    # ------------------------------------------------------------------ parsing
+    def _load_elf(self) -> None:
+        elf = ELFFile(io.BytesIO(self.data))
+        machine = elf["e_machine"]
+        if machine == "EM_X86_64":
+            self.bitness, self.arch = 64, "x86-64"
+        elif machine == "EM_386":
+            self.bitness, self.arch = 32, "x86"
+        else:
+            raise UnsupportedBinary(f"ELF architecture {machine} not supported yet (x86 and x86-64 today; "
+                                    "ARM64 is next)")
+        self.format = f"ELF{elf.elfclass}"
+        self.file_type = elf["e_type"]
+        self.entry = elf["e_entry"]
+        for s in elf.iter_sections():
+            flags = s["sh_flags"]
+            if not flags & SH_FLAGS.SHF_ALLOC or s["sh_size"] == 0 or not s.name:
+                continue
+            fl = ("A" if flags & SH_FLAGS.SHF_ALLOC else "") + ("W" if flags & SH_FLAGS.SHF_WRITE else "")
+            fl += "X" if flags & SH_FLAGS.SHF_EXECINSTR else ""
+            nobits = s["sh_type"] == "SHT_NOBITS"
+            if not nobits and s["sh_offset"] + s["sh_size"] > len(self.data):
+                raise UnsupportedBinary(f"section {s.name} extends past end of file")
+            self.sections.append(
+                Section(s.name, s["sh_addr"], s["sh_size"], s["sh_offset"], fl,
+                        bool(flags & SH_FLAGS.SHF_EXECINSTR), nobits)
+            )
+        for sec in elf.iter_sections():
+            if isinstance(sec, SymbolTableSection):
+                for sym in sec.iter_symbols():
+                    st = sym["st_info"]["type"]
+                    if not sym.name:
+                        continue
+                    if sym["st_shndx"] == "SHN_UNDEF":
+                        if st in ("STT_FUNC", "STT_NOTYPE", "STT_OBJECT"):
+                            self.imports.add(sym.name)
+                    elif st == "STT_FUNC" and sym["st_value"]:
+                        self.symbols.setdefault(sym["st_value"], (sym.name, sym["st_size"]))
+                        if sec.name == ".dynsym":
+                            self.exports.add(sym.name)
+            elif isinstance(sec, RelocationSection):
+                link = sec["sh_link"]
+                if not link:
+                    for r in sec.iter_relocations():
+                        if r.is_RELA() and r["r_addend"]:
+                            self.reloc_targets.add(r["r_addend"])
+                    continue
+                symtab = elf.get_section(link)
+                if not isinstance(symtab, SymbolTableSection):
+                    continue
+                for r in sec.iter_relocations():
+                    if not r["r_info_sym"] and r.is_RELA() and r["r_addend"]:
+                        self.reloc_targets.add(r["r_addend"])
+                    idx = r["r_info_sym"]
+                    if idx:
+                        name = symtab.get_symbol(idx).name
+                        if name:
+                            self.got_names[r["r_offset"]] = name
+
+    def _load_pe(self) -> None:
+        pe = pefile.PE(data=self.data, fast_load=True)
+        machine = pe.FILE_HEADER.Machine
+        if machine == 0x8664:
+            self.bitness, self.arch = 64, "x86-64"
+        elif machine == 0x14C:
+            self.bitness, self.arch = 32, "x86"
+        else:
+            raise UnsupportedBinary(f"PE machine {machine:#x} not supported yet (x86 and x86-64 today; "
+                                    "ARM64 is next)")
+        self.format = "PE32+" if pe.OPTIONAL_HEADER.Magic == 0x20B else "PE32"
+        self.file_type = "DLL" if pe.FILE_HEADER.Characteristics & 0x2000 else "EXE"
+        self.slot_suffix = "@iat"
+        base = pe.OPTIONAL_HEADER.ImageBase
+        self.entry = base + pe.OPTIONAL_HEADER.AddressOfEntryPoint
+        for sec in pe.sections:
+            name = sec.Name.rstrip(b"\0").decode("ascii", "replace") or f"sect_{sec.VirtualAddress:x}"
+            raw, vsize = sec.SizeOfRawData, sec.Misc_VirtualSize
+            size = min(raw, vsize) if vsize else raw
+            if size == 0:
+                continue
+            if sec.PointerToRawData + size > len(self.data):
+                raise UnsupportedBinary(f"section {name} extends past end of file")
+            ch = sec.Characteristics
+            fl = "A" + ("W" if ch & 0x80000000 else "") + ("X" if ch & 0x20000000 else "")
+            self.sections.append(Section(name, base + sec.VirtualAddress, size, sec.PointerToRawData, fl,
+                                         bool(ch & 0x20000000), False))
+        pe.parse_data_directories(directories=[
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"],
+        ])
+        for dll in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
+            for imp in dll.imports:
+                name = imp.name.decode("ascii", "replace") if imp.name else f"ord{imp.ordinal}"
+                self.imports.add(name)
+                if imp.address:
+                    self.got_names[imp.address] = name
+        exp = getattr(pe, "DIRECTORY_ENTRY_EXPORT", None)
+        for sym in (exp.symbols if exp else []):
+            if sym.name and sym.address:
+                name = sym.name.decode("ascii", "replace")
+                self.symbols.setdefault(base + sym.address, (name, 0))
+                self.exports.add(name)
+        pe.close()
+
+    # ------------------------------------------------------------------ memory
+    def section_for(self, addr: int) -> Section | None:
+        for s in self.sections:
+            if s.contains(addr):
+                return s
+        return None
+
+    def read(self, addr: int, n: int) -> bytes:
+        sec = self.section_for(addr)
+        if sec is None or sec.nobits or n <= 0:
+            return b""
+        n = min(n, sec.end - addr)
+        off = sec.offset + (addr - sec.addr)
+        return self.data[off : off + n]
+
+    def data_pointers(self) -> set[int]:
+        """Pointer-sized values stored in non-executable sections, plus relative relocation targets."""
+        out = set(self.reloc_targets)
+        size = self.bitness // 8
+        for s in self.sections:
+            if s.exec or s.nobits:
+                continue
+            buf = self.read(s.addr, s.size)
+            for off in range(0, len(buf) - size + 1, size):
+                v = int.from_bytes(buf[off : off + size], "little")
+                if v:
+                    out.add(v)
+        return out
+
+    @property
+    def exec_sections(self) -> list[Section]:
+        return [s for s in self.sections if s.exec and not s.nobits]
+
+    @property
+    def code_sections(self) -> list[Section]:
+        """Executable sections that hold functions (PLT stubs are handled as regions)."""
+        return [s for s in self.exec_sections if not s.name.startswith(".plt")]
+
+    def in_code(self, a: int) -> bool:
+        return any(s.contains(a) for s in self.code_sections)
+
+    # ------------------------------------------------------------------ decoding
+    def decode(self, start: int, end: int, limit: int = MAX_SWEEP_INSNS) -> list[Insn]:
+        sec = self.section_for(start)
+        if sec is None or sec.nobits or not sec.exec:
+            return []
+        end = min(end, sec.end)
+        buf = self.read(start, end - start)
+        dec = ix.Decoder(self.bitness, buf, ip=start)
+        fmt = _formatter()
+        out: list[Insn] = []
+        for ins in dec:
+            if len(out) >= limit:
+                break
+            if ins.code == ix.Code.INVALID:
+                ln = max(ins.len, 1)
+                raw = buf[ins.ip - start : ins.ip - start + ln]
+                out.append(Insn(ins.ip, ln, "db " + ", ".join(f"{b:#04x}" for b in raw), "db", "invalid"))
+                continue
+            flow = _FLOW.get(ins.flow_control, "other")
+            target = ins.near_branch_target if flow in ("call", "jump", "cjump") else None
+            refs: list[int] = []
+            if ins.is_ip_rel_memory_operand:
+                refs.append(ins.ip_rel_memory_address)
+            for i in range(ins.op_count):
+                k = ins.op_kind(i)
+                if k == ix.OpKind.MEMORY and ins.memory_base == ix.Register.NONE \
+                        and ins.memory_index == ix.Register.NONE and ins.memory_displacement:
+                    refs.append(ins.memory_displacement)
+                elif k in _IMM_KINDS:
+                    v = ins.immediate(i)
+                    if v and self.section_for(v) is not None:
+                        refs.append(v)
+            text = fmt.format(ins)
+            out.append(Insn(ins.ip, ins.len, text, fmt.format_mnemonic(ins), flow, target or None, refs))
+        return out
+
+    def sweep(self) -> dict[str, list[Insn]]:
+        """Linear sweep of every executable section, computed once and shared."""
+        with self._lock:
+            if self._sweep is None:
+                self._sweep = {s.name: self.decode(s.addr, s.end) for s in self.exec_sections}
+            return self._sweep
+
+    def plt_names(self) -> dict[int, str]:
+        """Map each PLT stub's start address to the imported name it jumps to via the GOT."""
+        with self._lock:
+            if self._plt_names is not None:
+                return self._plt_names
+        names: dict[int, str] = {}
+        sw = self.sweep()
+        for s in self.exec_sections:
+            if not s.name.startswith(".plt"):
+                continue
+            stub = None
+            for ins in sw.get(s.name, []):
+                if stub is None and ins.mnemonic not in PADDING_MNEMONICS:
+                    stub = ins.addr
+                if ins.flow in ("jump", "ijump", "ret"):
+                    for r in ins.refs:
+                        if r in self.got_names and stub is not None:
+                            names.setdefault(stub, self.got_names[r])
+                    stub = None
+        with self._lock:
+            self._plt_names = names
+        return names
+
+    # ------------------------------------------------------------------ strings
+    def strings(self) -> list[tuple[int, str, str]]:
+        """(address, section, text) for ASCII and UTF-16LE strings in non-executable allocated sections."""
+        with self._lock:
+            if self._strings is not None:
+                return self._strings
+        found: list[tuple[int, str, str]] = []
+        for s in self.sections:
+            if s.exec or s.nobits:
+                continue
+            buf = self.read(s.addr, s.size)
+            found += [(s.addr + o, s.name, t) for o, t in _ascii_runs(buf)]
+            found += [(s.addr + o, s.name, t) for o, t in _utf16_runs(buf)]
+        found.sort()
+        with self._lock:
+            self._strings = found
+            self._string_starts = [a for a, _, _ in found]
+        return found
+
+    def string_at(self, addr: int) -> str | None:
+        """The string containing addr (suffix if addr points into the middle), or None."""
+        strs = self.strings()
+        i = bisect.bisect_right(self._string_starts, addr) - 1
+        if i < 0:
+            return None
+        a, _, t = strs[i]
+        if a <= addr < a + len(t):
+            return t[addr - a :]
+        return None
+
+    # ------------------------------------------------------------------ names
+    def name_of(self, addr: int) -> str | None:
+        if addr in self.symbols:
+            return self.symbols[addr][0]
+        plt = self.plt_names()
+        if addr in plt:
+            return plt[addr] + "@plt"
+        if addr in self.got_names:
+            return self.got_names[addr] + self.slot_suffix
+        return None
+
+    def known_names(self) -> set[str]:
+        names = {n for n, _ in self.symbols.values()} | set(self.imports)
+        names |= {n + "@plt" for n in self.plt_names().values()}
+        names |= {n + self.slot_suffix for n in self.got_names.values()}
+        return names
+
+
+def _ascii_runs(buf: bytes):
+    start = None
+    for i, b in enumerate(buf):
+        printable = 0x20 <= b < 0x7F or b == 0x09
+        if printable and start is None:
+            start = i
+        elif not printable and start is not None:
+            if i - start >= MIN_STRING:
+                yield start, buf[start:i].decode("ascii")
+            start = None
+    if start is not None and len(buf) - start >= MIN_STRING:
+        yield start, buf[start:].decode("ascii")
+
+
+def _utf16_runs(buf: bytes):
+    i, n = 0, len(buf) - 1
+    while i < n:
+        j = i
+        while j < n and 0x20 <= buf[j] < 0x7F and buf[j + 1] == 0:
+            j += 2
+        if (j - i) // 2 >= MIN_STRING:
+            yield i, buf[i:j].decode("utf-16-le")
+            i = j
+        else:
+            i += 2 if j > i else 1
+
+
+# Format and decoder registries: add a loader (magic bytes -> method) or a decoder to extend.
+LOADERS = [(b"\x7fELF", Binary._load_elf), (b"MZ", Binary._load_pe)]
+DECODERS = {32: "iced-x86", 64: "iced-x86"}

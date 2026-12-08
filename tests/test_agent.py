@@ -1,0 +1,101 @@
+"""The model loop with a scripted model, and the HTTP backend against a fake llama-server."""
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from maid.agent import run_agent
+from maid.binary import Binary
+from maid.db import connect
+from maid.evidence import EvidenceStore
+from maid.inventory import inventory
+from maid.llm import OpenAICompatModel
+from maid.roles import make_context
+from maid.tools import Tools
+from maid.validator import Validator
+
+
+def setup(elf_path, tmp_path):
+    b = Binary(elf_path)
+    store = EvidenceStore(connect(str(tmp_path / "a.db")), b.sha256)
+    tools = Tools(b, store)
+    main = next(i for i in inventory(b) if i.name == "main")
+    task = {"id": 1, "kind": "func", "lo": main.lo, "hi": main.hi, "payload": {"name": "main"}, "attempts": 1}
+    return b, store, tools, task, main
+
+
+class Scripted:
+    name = "scripted"
+
+    def __init__(self, steps):
+        self.steps = list(steps)
+        self.seen = []
+
+    def act(self, messages, schema, ctx):
+        self.seen.append((messages, schema))
+        step = self.steps.pop(0)
+        return step(ctx) if callable(step) else step
+
+    def judge(self, claim, evidence):
+        return None
+
+
+def test_tool_call_then_claim_then_repair(elf_pair, tmp_path):
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    page = ctx.evidence[0]
+    line = next(ln for ln in store.get(page)["text"].splitlines() if "<puts@plt>" in ln)
+    addr, insn = line.split("  ;")[0].split(": ", 1)
+    good = {"claim": f"`main` calls puts@plt at {addr}.", "kind": "relation", "confidence": "high",
+            "cites": [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}, {"ev": page, "quote": "<puts@plt>"}]}
+    bad = dict(good, claim="`main` calls puts@plt at 0x1337.")
+    model = Scripted([
+        {"tool": "data.read", "args": {"addr": f"{main.lo:#x}", "size": 16}},
+        {"claims": [bad], "next": "done"},
+        {"claims": [good], "next": "done"},  # the repair answer
+    ])
+    res = run_agent(ctx, model, Validator(store, b.known_names()))
+    assert [c["claim"] for c in res.accepted] == [good["claim"]]
+    assert any(store.get(e)["tool"] == "data.read" for e in ctx.evidence)
+    # the grammar offered exactly the evidence IDs the task held at that step
+    schema = model.seen[1][1]
+    ev_enum = schema["anyOf"][0]["properties"]["claims"]["items"]["properties"]["cites"]["items"]["properties"]["ev"]
+    assert set(ev_enum["enum"]) == set(ctx.evidence)
+    assert "rejected" in model.seen[2][0][-1]["content"]
+
+
+def test_bad_tool_call_is_reported_not_run(elf_pair, tmp_path):
+    b, store, tools, task, _ = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    model = Scripted([{"tool": "shell", "args": {"cmd": "rm -rf /"}}, {"claims": [], "next": "done"}])
+    res = run_agent(ctx, model, Validator(store))
+    assert res.tool_errors and "unknown tool" in res.tool_errors[0]
+
+
+def test_openai_backend_sends_schema_and_disables_thinking():
+    seen = {}
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            seen["body"] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            out = {"choices": [{"message": {"content": json.dumps({"claims": [], "next": "done"})}}]}
+            data = json.dumps(out).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        m = OpenAICompatModel(f"http://127.0.0.1:{srv.server_port}/v1", "qwen3.5-4b")
+        assert m.act([{"role": "user", "content": "hi"}], {"type": "object"}) == {"claims": [], "next": "done"}
+    finally:
+        srv.shutdown()
+    body = seen["body"]
+    assert body["response_format"]["type"] == "json_schema"
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}

@@ -1,0 +1,125 @@
+import json
+import os
+
+import pytest
+
+from maid.binary import Binary, UnsupportedBinary
+from maid.cli import main as cli
+from maid.coordinator import Coordinator
+from maid.heuristic import HeuristicModel
+from maid.inventory import exec_bytes, inventory
+from maid.report import write
+
+
+def run(path, tmp_path, model=None, **kw):
+    b = Binary(path)
+    c = Coordinator(str(tmp_path / "run.db"), b, model or HeuristicModel(), log=lambda *_: None, **kw)
+    return b, c, c.run()
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["unstripped", "stripped"])
+def test_elf_fully_dissected(elf_pair, tmp_path, which):
+    b, c, res = run(elf_pair[which], tmp_path, timeout=120)
+    assert res.status == "complete", res
+    cov = res.coverage
+    assert cov.functions_done == cov.functions_total > 0
+    assert cov.bytes_done == cov.exec_bytes == exec_bytes(b)
+    for t in c.board.tasks():
+        assert t["state"] == "done"
+        th = c.board.thread(t["id"])
+        assert any(m["kind"] == "claim" for m in th), t
+        assert any(m["kind"] == "review" and m["body"]["approved"] for m in th)
+    md, js = write(c.con, str(tmp_path / "out"))
+    data = json.load(open(js))
+    assert data["coverage"]["complete"]
+    assert "puts@plt" in open(md).read()
+
+
+def test_stripped_recovers_every_real_function(elf_pair):
+    truth = {a for a, _ in Binary(elf_pair[0]).symbols.items() if Binary(elf_pair[0]).in_code(a)}
+    found = {i.lo for i in inventory(Binary(elf_pair[1])) if i.kind == "func"}
+    assert truth <= found
+
+
+def test_partition_has_no_overlaps_or_holes(elf_pair):
+    b = Binary(elf_pair[1])
+    items = sorted(inventory(b), key=lambda i: i.lo)
+    for s in b.exec_sections:
+        mine = [i for i in items if i.section == s.name]
+        assert mine[0].lo == s.addr and mine[-1].hi == s.end
+        for x, y in zip(mine, mine[1:]):
+            assert x.hi == y.lo
+
+
+def test_pe_fully_dissected(pe_path, tmp_path):
+    b, c, res = run(pe_path, tmp_path, timeout=60)
+    assert b.format == "PE32+" and b.arch == "x86-64"
+    assert {"ExitProcess", "WriteConsoleA"} <= b.imports
+    assert res.status == "complete"
+    assert res.coverage.functions_total == 2
+    md, _ = write(c.con, str(tmp_path / "out"))
+    text = open(md).read()
+    assert "ExitProcess@iat" in text and '"Hello from PE"' in text
+
+
+class LiarModel:
+    """Always invents evidence. Nothing it says may reach the report."""
+
+    name = "liar"
+
+    def act(self, messages, schema, ctx):
+        ev = ctx.evidence[0]
+        return {"claims": [{"claim": "This function decrypts the config with RC4 key 0xdeadbeef.",
+                            "kind": "identity", "confidence": "high",
+                            "cites": [{"ev": ev, "quote": "rc4_init(key)"}]}], "next": "done"}
+
+    def judge(self, claim, evidence):
+        return True
+
+
+def test_lying_model_never_reaches_report(elf_pair, tmp_path):
+    _, c, res = run(elf_pair[1], tmp_path, model=LiarModel(), timeout=60)
+    assert res.status == "stalled"
+    assert res.coverage.blocked  # triage could not be verified, so the loop stops honestly
+    md, _ = write(c.con, str(tmp_path / "out"))
+    assert "RC4" not in open(md).read()
+    rejected = c.con.execute("SELECT COUNT(*) n FROM thread WHERE kind='rejected'").fetchone()["n"]
+    assert rejected > 0
+
+
+class CrashOnceModel(HeuristicModel):
+    """The first function task blows up mid-run; the board must recover and still finish."""
+
+    def __init__(self):
+        self.crashed = False
+
+    def act(self, messages, schema, ctx):
+        if ctx.task["kind"] == "func" and not self.crashed:
+            self.crashed = True
+            raise RuntimeError("simulated worker crash")
+        return super().act(messages, schema, ctx)
+
+
+def test_worker_crash_is_retried(elf_pair, tmp_path):
+    _, c, res = run(elf_pair[1], tmp_path, model=CrashOnceModel(), timeout=60)
+    assert res.status == "complete"
+    errs = c.con.execute("SELECT COUNT(*) n FROM thread WHERE kind='error'").fetchone()["n"]
+    assert errs == 1
+
+
+def test_rejects_unsupported(tmp_path):
+    p = tmp_path / "x.bin"
+    p.write_bytes(b"\xca\xfe\xba\xbe" + b"\0" * 64)
+    with pytest.raises(UnsupportedBinary):
+        Binary(str(p))
+    p.write_bytes(b"\x7fELF" + b"\xff" * 60)
+    with pytest.raises(UnsupportedBinary):
+        Binary(str(p))
+
+
+def test_cli_run_and_board(elf_pair, tmp_path, capsys):
+    out = str(tmp_path / "cli")
+    assert cli(["run", elf_pair[1], "--out", out, "--quiet"]) == 0
+    assert os.path.exists(os.path.join(out, "report.md"))
+    assert cli(["board", "--db", os.path.join(out, "maid.db")]) == 0
+    assert '"complete": true' in capsys.readouterr().out

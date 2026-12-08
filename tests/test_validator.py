@@ -1,0 +1,73 @@
+import pytest
+
+from maid.binary import Binary
+from maid.db import connect
+from maid.evidence import EvidenceStore
+from maid.inventory import inventory
+from maid.tools import Tools
+from maid.validator import Validator
+
+
+@pytest.fixture()
+def env(elf_pair, tmp_path):
+    b = Binary(elf_pair[0])
+    store = EvidenceStore(connect(str(tmp_path / "v.db")), b.sha256)
+    tools = Tools(b, store)
+    main = next(i for i in inventory(b) if i.name == "main")
+    page = tools.disasm_range(main.lo, main.hi)[0]
+    rec = store.get(page)
+    call = next(ln for ln in rec["text"].splitlines() if "<puts@plt>" in ln)
+    addr, insn = call.split("  ;")[0].split(": ", 1)
+    return Validator(store, b.known_names()), store, page, rec, addr, insn, main
+
+
+def claim(text, cites, kind="relation"):
+    return {"claim": text, "kind": kind, "confidence": "high", "cites": cites}
+
+
+def test_good_claim_passes(env):
+    v, _, page, _, addr, insn, _ = env
+    r = v.check(claim(f"`main` calls puts@plt at {addr}.",
+                      [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}, {"ev": page, "quote": "<puts@plt>"}]))
+    assert r.ok, r.errors
+
+
+@pytest.mark.parametrize("mutate,expect", [
+    (lambda c, p, a, i: c | {"cites": [{"ev": "ev:000000000000", "quote": "call"}]}, "does not exist"),
+    (lambda c, p, a, i: c | {"cites": [{"ev": p, "addr": "0x1", "quote": f"{a}: {i}"}]}, "outside"),
+    (lambda c, p, a, i: c | {"cites": [{"ev": p, "addr": a, "quote": "call decrypt_config"}]}, "quote not found"),
+    (lambda c, p, a, i: c | {"claim": "`main` calls puts@plt at 0xdeadbeef."}, "0xdeadbeef"),
+    (lambda c, p, a, i: c | {"claim": '`main` prints "launch the missiles".'}, "launch the missiles"),
+    (lambda c, p, a, i: c | {"claim": "`main` calls sub_99999."}, "sub_99999"),
+    (lambda c, p, a, i: c | {"claim": "`main` calls `CreateRemoteThread`."}, "CreateRemoteThread"),
+    (lambda c, p, a, i: c | {"cites": []}, "1..8"),
+    (lambda c, p, a, i: c | {"kind": "vibes"}, "kind"),
+])
+def test_bad_claims_rejected(env, mutate, expect):
+    v, _, page, _, addr, insn, _ = env
+    base = claim(f"`main` calls puts@plt at {addr}.",
+                 [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}, {"ev": page, "quote": "<puts@plt>"}])
+    r = v.check(mutate(base, page, addr, insn))
+    assert not r.ok
+    assert any(expect in e for e in r.errors), r.errors
+
+
+def test_quote_must_be_on_cited_line(env):
+    v, _, page, rec, addr, insn, _ = env
+    other = [ln for ln in rec["text"].splitlines()[1:] if not ln.startswith(addr)][0].split("  ;")[0]
+    r = v.check(claim("`main` does something.", [{"ev": page, "addr": addr, "quote": other}], "behavior"))
+    assert not r.ok and any("not on the line" in e for e in r.errors)
+
+
+def test_identity_needs_two_code_records(env):
+    v, _, page, _, addr, insn, _ = env
+    r = v.check(claim("`main` is the program's main function.",
+                      [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}], "identity"))
+    assert r.ok and r.claim["kind"] == "hypothesis"
+
+
+def test_evidence_ids_are_deterministic(env, elf_pair, tmp_path):
+    _, _, page, _, _, _, main = env
+    b = Binary(elf_pair[0])
+    store2 = EvidenceStore(connect(str(tmp_path / "w.db")), b.sha256)
+    assert Tools(b, store2).disasm_range(main.lo, main.hi)[0] == page

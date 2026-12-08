@@ -1,0 +1,175 @@
+"""The per-task model loop: small prompt in, one tool call or one claim batch out.
+
+Each step's JSON schema is rebuilt from live state, so the `ev` field of a citation is an
+enum of the evidence IDs this task actually holds; the model cannot type any other ID.
+Rejected claims go back to the model once with the validator's errors, then are dropped.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from .evidence import EvidenceStore
+from .llm import ModelError
+from .tools import TOOL_SPECS, ToolError, Tools
+from .validator import CONFIDENCE, KINDS, Validator
+
+SYSTEM = (
+    "You are a careful reverse-engineering analyst working on one small task.\n"
+    "Reply ONLY with JSON matching the schema: either one tool call, or a batch of claims.\n"
+    "Every claim must cite evidence by its ID (like ev:1a2b3c4d5e6f) and copy an exact quote from that "
+    "record; give addr as the instruction or string address the quote is on. Write addresses as 0x hex, "
+    "function names as sub_XXXX or `name`, imports as name@plt, string literals in double quotes. "
+    "Never state anything the evidence does not show. Prefer several short claims over one long one. "
+    'Set "next" to "done" when the task question is answered.'
+)
+PROMPT_BUDGET_CHARS = 16000  # roughly 4K tokens of working set, per the design doc
+MAX_STEPS = 6
+
+
+@dataclass
+class TaskContext:
+    task: dict
+    card: str
+    store: EvidenceStore
+    tools: Tools
+    evidence: list[str]
+    allowed_tools: list[str]
+    notes: list[str] = field(default_factory=list)
+    feedback: str = ""
+    heuristic_done: bool = False  # used by HeuristicModel
+
+    def add(self, ids: list[str]) -> None:
+        for i in ids:
+            if i not in self.evidence:
+                self.evidence.append(i)
+
+
+def claim_schema(ev_ids: list[str]) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "claim": {"type": "string", "minLength": 1, "maxLength": 400},
+            "kind": {"enum": list(KINDS)},
+            "confidence": {"enum": list(CONFIDENCE)},
+            "cites": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "ev": {"enum": ev_ids},
+                        "addr": {"type": "string", "pattern": "^0x[0-9a-f]{1,16}$"},
+                        "quote": {"type": "string", "minLength": 3, "maxLength": 200},
+                    },
+                    "required": ["ev", "quote"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["claim", "kind", "confidence", "cites"],
+        "additionalProperties": False,
+    }
+
+
+def batch_schema(ev_ids: list[str]) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "claims": {"type": "array", "maxItems": 8, "items": claim_schema(ev_ids)},
+            "next": {"enum": ["continue", "done"]},
+        },
+        "required": ["claims", "next"],
+        "additionalProperties": False,
+    }
+
+
+def action_schema(allowed_tools: list[str], ev_ids: list[str]) -> dict:
+    variants = [batch_schema(ev_ids)]
+    for t in allowed_tools:
+        variants.append({
+            "type": "object",
+            "properties": {"tool": {"const": t}, "args": TOOL_SPECS[t]},
+            "required": ["tool", "args"],
+            "additionalProperties": False,
+        })
+    return {"anyOf": variants}
+
+
+def build_messages(ctx: TaskContext) -> list[dict]:
+    parts = [f"TASK: {ctx.card}"]
+    if ctx.allowed_tools:
+        parts.append("TOOLS you may call: " + ", ".join(ctx.allowed_tools))
+    if ctx.feedback:
+        parts.append(f"FEEDBACK FROM REVIEW (fix these):\n{ctx.feedback}")
+    if ctx.notes:
+        parts.append("VALIDATED NOTES (already proven; do not repeat):\n" + "\n".join(ctx.notes)[:6000])
+    budget = PROMPT_BUDGET_CHARS
+    previews = []
+    for ev in reversed(ctx.evidence):  # newest first gets the budget
+        p = ctx.store.preview(ev, limit=min(4000, budget))
+        if budget - len(p) < 0 and previews:
+            break
+        previews.append(p)
+        budget -= len(p)
+    parts.append("EVIDENCE:\n" + "\n\n".join(reversed(previews)))
+    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n\n".join(parts)}]
+
+
+@dataclass
+class AgentResult:
+    accepted: list[dict] = field(default_factory=list)
+    rejected: list[dict] = field(default_factory=list)
+    tool_errors: list[str] = field(default_factory=list)
+    steps: int = 0
+
+
+def run_agent(ctx: TaskContext, model: Any, validator: Validator,
+              heartbeat: Callable[[], None] = lambda: None, max_steps: int = MAX_STEPS) -> AgentResult:
+    res = AgentResult()
+    for _ in range(max_steps):
+        res.steps += 1
+        heartbeat()
+        schema = action_schema(ctx.allowed_tools, list(ctx.evidence))
+        try:
+            out = model.act(build_messages(ctx), schema, ctx)
+        except ModelError as e:
+            res.tool_errors.append(str(e))
+            break
+        if "tool" in out:
+            try:
+                ctx.add(ctx.tools.call(out.get("tool"), out.get("args") or {}))
+            except ToolError as e:
+                res.tool_errors.append(str(e))
+                ctx.feedback = f"Tool error: {e}"
+            continue
+        for claim in out.get("claims") or []:
+            v = validator.check(claim)
+            if not v.ok:
+                v = _repair(ctx, model, validator, claim, v.errors)
+            if v.ok:
+                res.accepted.append(v.claim | ({"validator_notes": v.notes} if v.notes else {}))
+                ctx.notes.append(v.claim["claim"])
+            else:
+                res.rejected.append({"claim": claim, "errors": v.errors})
+        if out.get("next") == "done":
+            break
+    return res
+
+
+def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, errors: list[str]):
+    """One retry with the validator's messages, then give up (the caller drops the claim)."""
+    if getattr(model, "name", "") == "heuristic":
+        return validator.check(claim)
+    msgs = build_messages(ctx)
+    msgs.append({"role": "assistant", "content": str(claim)})
+    msgs.append({"role": "user", "content": "That claim was rejected: " + "; ".join(errors)
+                 + ". Reply with a corrected claim batch (or an empty one if the evidence cannot support it)."})
+    try:
+        out = model.act(msgs, batch_schema(list(ctx.evidence)), ctx)
+    except ModelError:
+        return validator.check(claim)
+    fixed = (out.get("claims") or [None])[0]
+    return validator.check(fixed) if fixed else validator.check(claim)

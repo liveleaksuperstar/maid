@@ -1,0 +1,139 @@
+"""The coordinator: the only agent that creates tasks. It seeds the board, spawns worker
+instances per role, reacts to finished tasks by opening follow-up tasks, reaps expired
+leases, and stops the loop when the coverage rule says the binary is fully dissected
+(or when nothing runnable is left).
+
+Task graph:
+    triage ──► sweep ──► one func task per function, one region task per non-function region
+           ├─► strings
+           └─► imports
+    (all of the above Done) ──► rollup
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from .binary import Binary
+from .board import Board
+from .coverage import Coverage, compute
+from .db import connect, set_meta, tx
+from .inventory import exec_bytes
+from .roles import DEFAULT_WORKERS
+from .worker import Worker
+
+
+@dataclass
+class RunResult:
+    status: str  # complete, stalled, timeout
+    coverage: Coverage
+    elapsed: float
+    workers: dict = field(default_factory=dict)
+
+
+class Coordinator:
+    def __init__(self, db_path: str, binary: Binary, model: Any, workers: dict[str, int] | None = None,
+                 lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool = False,
+                 log=print):
+        self.db_path = db_path
+        self.binary = binary
+        self.model = model
+        self.counts = dict(DEFAULT_WORKERS, **(workers or {}))
+        self.lease = lease
+        self.poll = poll
+        self.timeout = timeout
+        self.strict = strict
+        self.log = log
+        self.con = connect(db_path)
+        self.board = Board(self.con)
+        self.stop = threading.Event()
+        self.workers: list[Worker] = []
+
+    def seed(self) -> None:
+        with tx(self.con):
+            set_meta(self.con, "sha256", self.binary.sha256)
+            set_meta(self.con, "path", self.binary.path)
+            set_meta(self.con, "exec_bytes", str(exec_bytes(self.binary)))
+            set_meta(self.con, "model", getattr(self.model, "name", "?"))
+        self.board.add("triage", "binary", priority=100)
+
+    def spawn(self) -> None:
+        for role, n in self.counts.items():
+            for i in range(n):
+                w = Worker(f"{role}-{i + 1}", role, self.db_path, self.binary, self.model, self.stop,
+                           self.lease, self.poll, self.strict)
+                w.start()
+                self.workers.append(w)
+
+    def on_done(self, task: dict) -> None:
+        kind = task["kind"]
+        if kind == "triage":
+            self.board.add("sweep", "exec", priority=90, deps=[task["id"]])
+            self.board.add("strings", "all", priority=80, deps=[task["id"]])
+            self.board.add("imports", "all", priority=80, deps=[task["id"]])
+        elif kind == "sweep":
+            inv = (task["result"] or {}).get("inventory") or {}
+            items = inv.get("items", [])
+            sweep_ins = self.binary.sweep()
+            calls_to: dict[int, int] = {}
+            for insns in sweep_ins.values():
+                for ins in insns:
+                    if ins.flow == "call" and ins.target is not None:
+                        calls_to[ins.target] = calls_to.get(ins.target, 0) + 1
+            with tx(self.con):
+                for it in items:
+                    self.con.execute("INSERT OR IGNORE INTO inventory(kind, key, lo, hi, name, section)"
+                                     " VALUES(?,?,?,?,?,?)",
+                                     (it["kind"], it["key"], it["lo"], it["hi"], it["name"], it["section"]))
+            for it in items:
+                # Cheap ranking signal from the design doc: entry first, then most-called, then size.
+                pri = 50 if it["source"] == "entry" else min(40, calls_to.get(it["lo"], 0) * 5)
+                if it["kind"] == "region":
+                    pri = 0
+                self.board.add(it["kind"], it["key"], it["lo"], it["hi"], pri,
+                               {"name": it["name"], "section": it["section"], "source": it["source"]})
+            self.log(f"[coordinator] inventory: {sum(1 for i in items if i['kind'] == 'func')} functions, "
+                     f"{sum(1 for i in items if i['kind'] == 'region')} regions")
+        self.board.mark_processed(task["id"])
+
+    def run(self) -> RunResult:
+        start = time.time()
+        self.seed()
+        self.spawn()
+        status = "stalled"
+        last = None
+        try:
+            while True:
+                self.board.reap()
+                for t in self.board.unprocessed_done():
+                    self.on_done(t)
+                cov = compute(self.con)
+                if cov.ready_for_rollup and self.board.find("rollup", "all") is None:
+                    self.board.add("rollup", "all", priority=100)
+                    cov = compute(self.con)
+                snap = (self.board.counts(), cov.functions_done, cov.bytes_done)
+                if snap != last:
+                    c = snap[0]
+                    self.log(f"[coordinator] backlog={c['backlog']} in_progress={c['in_progress']} "
+                             f"review={c['review']} done={c['done']} blocked={c['blocked']} | functions "
+                             f"{cov.functions_done}/{cov.functions_total} bytes {cov.bytes_done}/{cov.exec_bytes}")
+                    last = snap
+                if cov.complete:
+                    status = "complete"
+                    break
+                if cov.open_tasks == 0 and not self.board.unprocessed_done():
+                    status = "stalled"  # only Blocked work remains, or nothing left to open
+                    break
+                if self.timeout and time.time() - start > self.timeout:
+                    status = "timeout"
+                    break
+                time.sleep(self.poll)
+        finally:
+            self.stop.set()
+            for w in self.workers:
+                w.join(timeout=10)
+        return RunResult(status, compute(self.con), time.time() - start,
+                         {w.name: {"done": w.done, "errors": w.errors} for w in self.workers})

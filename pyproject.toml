@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maid"
+version = "0.1.0"
+description = "Multi-agent, citation-enforced reverse engineering on a small local model"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+# Memory safety: every dependency is pure Python or memory-safe Rust.
+#   pyelftools -> pure Python ELF parser
+#   pefile     -> pure Python PE parser
+#   iced-x86   -> x86/x86-64 decoder written in Rust (PyO3 bindings)
+#   requests   -> pure Python HTTP client for the OpenAI-compatible model endpoint
+# No C disassembler (capstone), no ctypes/cffi. See tests/test_memory_safety.py.
+dependencies = [
+  "pyelftools>=0.31",
+  "pefile>=2023.2.7",
+  "iced-x86>=1.21",
+  "requests>=2.31",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+maid = "maid.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

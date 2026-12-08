@@ -1,0 +1,209 @@
+"""A model-free stand-in that writes claims by reading evidence text, exactly as a model would.
+
+It knows nothing the evidence does not show, so its claims go through the same validator
+and verifier as a real model's. It makes the whole pipeline runnable and testable offline,
+and gives a floor to compare the small model against.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
+NAME_RE = re.compile(r"<([^>]+)>")
+LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+HEADER_RE = re.compile(r"^; (function|region) (.+?) \[(0x[0-9a-f]+), (0x[0-9a-f]+)\)")
+MAX_CLAIMS = 16
+
+
+def _cite(ev: str, quote: str, addr: str | None = None) -> dict:
+    c = {"ev": ev, "quote": quote}
+    if addr:
+        c["addr"] = addr
+    return c
+
+
+def _claim(text: str, kind: str, cites: list[dict], confidence: str = "high") -> dict:
+    return {"claim": text, "kind": kind, "confidence": confidence, "cites": cites}
+
+
+def _fmt_name(n: str) -> str:
+    return n if ("@" in n or n.startswith("sub_")) else f"`{n}`"
+
+
+class HeuristicModel:
+    name = "heuristic"
+
+    def act(self, messages: list[dict], schema: dict, ctx: Any) -> dict:
+        if getattr(ctx, "heuristic_done", False):
+            return {"claims": [], "next": "done"}
+        ctx.heuristic_done = True
+        recs = [ctx.store.get(e) for e in ctx.evidence]
+        recs = [r for r in recs if r]
+        fn = getattr(self, "_" + ctx.task["kind"], None)
+        claims = fn(ctx.task, recs) if fn else []
+        return {"claims": claims[:MAX_CLAIMS], "next": "done"}
+
+    def judge(self, claim: dict, evidence: list[str]) -> bool | None:
+        return None  # no opinion; the validator already ran
+
+    # ------------------------------------------------------------------ per task kind
+    def _triage(self, task, recs):
+        out = []
+        for r in recs:
+            if r["tool"] != "bin.info":
+                continue
+            for line in r["text"].splitlines():
+                if line.startswith("format: "):
+                    out.append(_claim(f"The target is an {line[8:]} binary.", "data", [_cite(r["ev_id"], line)]))
+                elif line.startswith("entry: "):
+                    out.append(_claim(f"Execution starts at the entry point {line[7:]}.", "data",
+                                      [_cite(r["ev_id"], line)]))
+                elif line.startswith("section ") and "X" in line.split("flags=")[1].split()[0]:
+                    ent = float(line.rsplit("entropy=", 1)[1])
+                    name = line.split()[1]
+                    if ent > 7.2:
+                        out.append(_claim(f"Executable section {name} has entropy {ent:.2f}, which suggests "
+                                          "packed or encrypted code.", "hypothesis", [_cite(r["ev_id"], line)],
+                                          "medium"))
+                    else:
+                        out.append(_claim(f"Executable section {name} has entropy {ent:.2f}, consistent with "
+                                          "ordinary unpacked code.", "data", [_cite(r["ev_id"], line)], "medium"))
+        return out
+
+    def _sweep(self, task, recs):
+        out = []
+        for r in recs:
+            if r["tool"] == "func.list":
+                last = r["text"].splitlines()[-1]
+                m = re.match(r"total functions=(\d+) regions=(\d+) exec_bytes=(\d+)", last)
+                if m:
+                    out.append(_claim(f"A linear sweep partitions the {m[3]} executable bytes into {m[1]} "
+                                      f"functions and {m[2]} non-function regions.", "data",
+                                      [_cite(r["ev_id"], last)]))
+        return out
+
+    def _strings(self, task, recs):
+        out = []
+        rank = {".rodata": 0, ".rdata": 0, ".data": 1}
+        recs = sorted((r for r in recs if r["tool"] == "strings.find"),
+                      key=lambda r: rank.get(r["args"].get("section"), 2))
+        for r in recs:
+            for line in r["text"].splitlines()[1:]:
+                m = re.match(r"^(0x[0-9a-f]+): (.*)$", line)
+                if m and len(m[2]) >= 6:
+                    out.append(_claim(f'The string "{m[2]}" is stored at {m[1]}.', "data",
+                                      [_cite(r["ev_id"], line, m[1])]))
+        return out
+
+    def _imports(self, task, recs):
+        out = []
+        for r in recs:
+            if r["tool"] != "imports.list":
+                continue
+            for line in r["text"].splitlines():
+                if line.startswith("import "):
+                    name = line.split()[1]
+                    out.append(_claim(f"The binary imports `{name}` from a shared library.", "data",
+                                      [_cite(r["ev_id"], line)]))
+                elif line.startswith("total "):
+                    out.append(_claim(f"Import table summary: {line}.", "data", [_cite(r["ev_id"], line)]))
+        return out[-MAX_CLAIMS:] if len(out) > MAX_CLAIMS else out
+
+    def _code_claims(self, task, recs):
+        """Shared by func and region tasks: read disassembly pages and xrefs."""
+        out, calls, lits, mnemonics = [], {}, {}, []
+        header = None
+        for r in recs:
+            if r["tool"] != "disasm.range":
+                continue
+            for line in r["text"].splitlines():
+                h = HEADER_RE.match(line)
+                if h and header is None:
+                    header = (r["ev_id"], line, h[1], h[2], h[3], h[4])
+                m = LINE_RE.match(line)
+                if not m:
+                    continue
+                addr, insn, note = m[1], m[2], m[3] or ""
+                mnemonics.append(insn.split()[0] if insn else "")
+                quote = f"{addr}: {insn}"
+                for n in NAME_RE.findall(note):
+                    if insn.startswith("call"):
+                        calls.setdefault(n, (r["ev_id"], quote, addr))
+                for lit in LIT_RE.findall(note):
+                    lits.setdefault(lit, (r["ev_id"], quote, addr))
+        if header is None:
+            return out, header, mnemonics
+        ev, hline, what, name, lo, hi = header
+        disp = _fmt_name(name) if what == "function" else name
+        if what == "function":
+            out.append(_claim(f"Function {disp} occupies [{lo}, {hi}).", "data", [_cite(ev, hline)]))
+            for callee, (cev, q, a) in calls.items():
+                out.append(_claim(f"{disp} calls {_fmt_name(callee)} at {a}.", "relation",
+                                  [_cite(cev, q, a), _cite(cev, f"<{callee}>")]))
+            if not calls:
+                out.append(_claim(f"{disp} makes no direct calls in [{lo}, {hi}).", "behavior",
+                                  [_cite(ev, hline)], "medium"))
+            for lit, (lev, q, a) in list(lits.items())[:6]:
+                out.append(_claim(f'{disp} references the string "{lit}" at {a}.', "data",
+                                  [_cite(lev, q, a), _cite(lev, f'"{lit}"')]))
+            for r in recs:
+                if r["tool"] == "xrefs.to":
+                    for line in r["text"].splitlines()[1:]:
+                        m = re.match(r"^(0x[0-9a-f]+): (.*) \(in (.+)\)$", line)
+                        if m:
+                            out.append(_claim(f"{disp} is referenced from {m[1]} in {_fmt_name(m[3])}.",
+                                              "relation", [_cite(r["ev_id"], line)]))
+        return out, header, mnemonics
+
+    def _func(self, task, recs):
+        out, _, _ = self._code_claims(task, recs)
+        return out
+
+    def _region(self, task, recs):
+        out, header, mnemonics = self._code_claims(task, recs)
+        if header is None:
+            return out
+        ev, hline, _, name, lo, hi = header
+        pad = {"nop", "int3"}
+        zero = all(m == "add" for m in mnemonics) and mnemonics  # 00 00 decodes as add [rax], al
+        if mnemonics and all(m in pad for m in mnemonics):
+            out.append(_claim(f"Region [{lo}, {hi}) is alignment padding (nop/int3 only).", "data",
+                              [_cite(ev, hline)]))
+        elif zero:
+            out.append(_claim(f"Region [{lo}, {hi}) is zero-filled.", "data", [_cite(ev, hline)], "medium"))
+        else:
+            stubs = []
+            for r in recs:
+                if r["tool"] != "disasm.range":
+                    continue
+                for line in r["text"].splitlines():
+                    m = LINE_RE.match(line)
+                    if m and m[2].split()[0] in ("jmp", "bnd") and m[3] and ("@got>" in m[3] or "@iat>" in m[3]):
+                        got = NAME_RE.findall(m[3])[0]
+                        stubs.append(_claim(f"The jump at {m[1]} is an import stub through {got}.", "relation",
+                                            [_cite(r["ev_id"], f"{m[1]}: {m[2]}", m[1]),
+                                             _cite(r["ev_id"], f"<{got}>")]))
+            if stubs:
+                out += stubs
+            else:
+                out.append(_claim(f"Region [{lo}, {hi}) holds {len(mnemonics)} instructions that no discovered "
+                                  "call or pointer reaches.", "hypothesis", [_cite(ev, hline)], "low"))
+        return out
+
+    def _rollup(self, task, recs):
+        by_fn: dict[str, list[dict]] = {}
+        for r in recs:
+            if r["tool"] != "note.write":
+                continue
+            m = re.match(r"^(\S+) calls (\S+) at", r["text"])
+            if m:
+                by_fn.setdefault(m[1], []).append(r)
+        out = []
+        for fn, notes in list(by_fn.items())[:MAX_CLAIMS]:
+            notes = notes[:4]
+            callees = [re.match(r"^\S+ calls (\S+) at", n["text"])[1] for n in notes]
+            out.append(_claim(f"Call graph: {fn} calls {', '.join(callees)}.", "relation",
+                              [_cite(n["ev_id"], n["text"].split(" [kind=")[0]) for n in notes]))
+        return out

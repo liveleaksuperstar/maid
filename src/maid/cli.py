@@ -1,0 +1,161 @@
+"""Command line: run a full dissection, inspect the board and threads, run extra workers."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import threading
+
+from .binary import Binary, UnsupportedBinary
+from .board import STATES, Board
+from .coordinator import Coordinator
+from .coverage import compute
+from .db import connect
+from .heuristic import HeuristicModel
+from .llm import OpenAICompatModel
+from .report import write
+from .roles import ROLES
+from .worker import Worker
+
+
+def _model(args):
+    if args.model == "heuristic":
+        return HeuristicModel()
+    return OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"))
+
+
+def _workers(spec: str | None) -> dict[str, int]:
+    out = {}
+    for part in filter(None, (spec or "").split(",")):
+        role, _, n = part.partition("=")
+        if role not in ROLES:
+            raise SystemExit(f"unknown role {role!r}; roles: {', '.join(ROLES)}")
+        out[role] = int(n)
+    return out
+
+
+def cmd_run(args) -> int:
+    try:
+        binary = Binary(args.binary)
+    except UnsupportedBinary as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+    db = args.db or os.path.join(args.out, "maid.db")
+    os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
+    if not args.resume:
+        for suffix in ("", "-wal", "-shm"):
+            if os.path.exists(db + suffix):
+                os.remove(db + suffix)
+    coord = Coordinator(db, binary, _model(args), _workers(args.workers), lease=args.lease,
+                        timeout=args.timeout, strict=args.strict, log=(lambda *_: None) if args.quiet else print)
+    res = coord.run()
+    md, js = write(coord.con, args.out)
+    cov = res.coverage
+    print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
+          f"| bytes {cov.bytes_done}/{cov.exec_bytes} | blocked {len(cov.blocked)}")
+    print(f"report: {md}\njson:   {js}")
+    return 0 if res.status == "complete" else 1
+
+
+def cmd_board(args) -> int:
+    con = connect(args.db)
+    board = Board(con)
+    cols = {s: board.tasks(state=s) for s in STATES}
+    for s in STATES:
+        print(f"== {s.upper()} ({len(cols[s])})")
+        for t in cols[s][: args.limit]:
+            who = t["reviewer"] or t["owner"] or ""
+            name = t["payload"].get("name") or t["key"]
+            print(f"  #{t['id']:<4} {t['kind']:<8} {name:<32} {who}")
+        if len(cols[s]) > args.limit:
+            print(f"  ... {len(cols[s]) - args.limit} more")
+    print(json.dumps(compute(con).as_dict(), indent=2))
+    return 0
+
+
+def cmd_thread(args) -> int:
+    con = connect(args.db)
+    board = Board(con)
+    t = board.get(args.task)
+    if t is None:
+        print("no such task", file=sys.stderr)
+        return 1
+    print(f"#{t['id']} {t['kind']} {t['key']} state={t['state']} attempts={t['attempts']} rework={t['rework']}")
+    for m in board.thread(args.task):
+        print(f"--- {m['author']} [{m['kind']}]")
+        print(json.dumps(m["body"], indent=2)[:4000])
+    return 0
+
+
+def cmd_worker(args) -> int:
+    binary = Binary(args.binary)
+    stop = threading.Event()
+    w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
+               lease=args.lease, poll=0.5, strict=args.strict)
+    try:
+        w.run()  # foreground; Ctrl-C to stop
+    except KeyboardInterrupt:
+        stop.set()
+    return 0
+
+
+def cmd_report(args) -> int:
+    md, js = write(connect(args.db), args.out)
+    print(md, js)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="maid", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def model_opts(sp):
+        sp.add_argument("--model", choices=["heuristic", "openai"], default="heuristic",
+                        help="heuristic: offline, no LLM. openai: any OpenAI-compatible server (llama-server)")
+        sp.add_argument("--endpoint", default=os.environ.get("MAID_ENDPOINT", "http://127.0.0.1:8080/v1"))
+        sp.add_argument("--model-name", default=os.environ.get("MAID_MODEL", "qwen3.5-4b"))
+        sp.add_argument("--strict", action="store_true", help="also run the entailment judge during review")
+        sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
+
+    r = sub.add_parser("run", help="dissect a binary until the coverage rule is met")
+    r.add_argument("binary")
+    r.add_argument("--out", default="maid-out")
+    r.add_argument("--db")
+    r.add_argument("--workers", help="per-role counts, e.g. function=4,verify=2")
+    r.add_argument("--timeout", type=float)
+    r.add_argument("--quiet", action="store_true")
+    r.add_argument("--resume", action="store_true", help="continue an existing board instead of starting fresh")
+    model_opts(r)
+    r.set_defaults(fn=cmd_run)
+
+    b = sub.add_parser("board", help="show the kanban board and coverage")
+    b.add_argument("--db", required=True)
+    b.add_argument("--limit", type=int, default=15)
+    b.set_defaults(fn=cmd_board)
+
+    t = sub.add_parser("thread", help="show one task's thread")
+    t.add_argument("--db", required=True)
+    t.add_argument("task", type=int)
+    t.set_defaults(fn=cmd_thread)
+
+    w = sub.add_parser("worker", help="run one extra worker process against an existing board")
+    w.add_argument("--db", required=True)
+    w.add_argument("--binary", required=True)
+    w.add_argument("--role", required=True, choices=list(ROLES))
+    w.add_argument("--name")
+    model_opts(w)
+    w.set_defaults(fn=cmd_worker)
+
+    rp = sub.add_parser("report", help="regenerate report.md and report.json")
+    rp.add_argument("--db", required=True)
+    rp.add_argument("--out", default="maid-out")
+    rp.set_defaults(fn=cmd_report)
+
+    args = p.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

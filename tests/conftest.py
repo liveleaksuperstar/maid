@@ -1,0 +1,31 @@
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, HERE)
+
+
+@pytest.fixture(scope="session")
+def elf_pair(tmp_path_factory):
+    """(unstripped, stripped) builds of tests/fixtures/sample.c."""
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    d = tmp_path_factory.mktemp("elf")
+    full, stripped = str(d / "sample"), str(d / "sample.stripped")
+    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", full, os.path.join(HERE, "fixtures", "sample.c")], check=True)
+    shutil.copy(full, stripped)
+    subprocess.run(["strip", stripped], check=True)
+    return full, stripped
+
+
+@pytest.fixture(scope="session")
+def pe_path(tmp_path_factory):
+    from pe_builder import build
+
+    p = tmp_path_factory.mktemp("pe") / "tiny.exe"
+    p.write_bytes(build())
+    return str(p)

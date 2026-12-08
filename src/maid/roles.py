@@ -1,0 +1,92 @@
+"""Worker roles. Each role owns some task kinds, gathers evidence deterministically ("tools
+think"), then lets the model add tool calls and write claims ("the model routes and summarises").
+
+    triage    : triage, rollup
+    disasm    : sweep, region
+    strings   : strings, imports
+    function  : func
+    verify    : every task in Review (see verify.py)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
+
+from .agent import TaskContext
+from .tools import Tools
+
+
+@dataclass(frozen=True)
+class KindSpec:
+    card: Callable[[dict], str]
+    gather: Callable[[Tools, dict], list[str]]
+    allowed_tools: tuple[str, ...]
+
+
+def _hx(v: int | None) -> str:
+    return f"{v:#x}" if v is not None else "?"
+
+
+KINDS: dict[str, KindSpec] = {
+    "triage": KindSpec(
+        lambda t: "Identify the file format, architecture and entry point, and say whether the code looks packed.",
+        lambda tools, t: [tools.bin_info()],
+        (),
+    ),
+    "sweep": KindSpec(
+        lambda t: "Report how the executable sections were partitioned into functions and regions.",
+        lambda tools, t: [tools.func_list()],
+        (),
+    ),
+    "strings": KindSpec(
+        lambda t: "Catalogue the notable strings (messages, paths, formats, keys) with their addresses.",
+        lambda tools, t: tools.strings_find(),
+        ("strings.find",),
+    ),
+    "imports": KindSpec(
+        lambda t: "List what the binary imports and exports.",
+        lambda tools, t: [tools.imports_list()],
+        (),
+    ),
+    "func": KindSpec(
+        lambda t: (f"Explain function {t['payload'].get('name')} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
+                   "calls, which strings and data it uses, who calls it, and what it most likely does."),
+        lambda tools, t: tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])],
+        ("disasm.range", "xrefs.to", "data.read", "strings.find"),
+    ),
+    "region": KindSpec(
+        lambda t: (f"Classify the non-function region {t['payload'].get('name')} at [{_hx(t['lo'])}, "
+                   f"{_hx(t['hi'])}): padding, import stubs, data, or unreached code."),
+        lambda tools, t: tools.disasm_range(t["lo"], t["hi"]),
+        ("disasm.range", "data.read"),
+    ),
+    "rollup": KindSpec(
+        lambda t: "Summarise the whole binary from the validated notes: main behaviours and the call graph.",
+        lambda tools, t: [r["ev_id"] for r in tools.store.by_tool("note.write")],
+        (),
+    ),
+}
+
+ROLES: dict[str, tuple[str, ...]] = {
+    "triage": ("triage", "rollup"),
+    "disasm": ("sweep", "region"),
+    "strings": ("strings", "imports"),
+    "function": ("func",),
+    "verify": (),
+}
+
+DEFAULT_WORKERS = {"triage": 1, "disasm": 1, "strings": 1, "function": 3, "verify": 2}
+
+
+def make_context(tools: Tools, task: dict, feedback: str = "") -> TaskContext:
+    spec = KINDS[task["kind"]]
+    return TaskContext(
+        task=task,
+        card=spec.card(task),
+        store=tools.store,
+        tools=tools,
+        evidence=list(spec.gather(tools, task)),
+        allowed_tools=list(spec.allowed_tools),
+        feedback=feedback,
+    )
