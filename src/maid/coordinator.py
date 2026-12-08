@@ -25,6 +25,8 @@ from .inventory import exec_bytes
 from .inventory import data_objects
 from .roles import DEFAULT_WORKERS
 from .worker import Outage, Worker
+from .junk import clusters as _clusters
+from .inventory import inventory as _inventory
 
 
 @dataclass
@@ -93,7 +95,15 @@ class Coordinator:
                     self.con.execute("INSERT OR IGNORE INTO inventory(kind, key, lo, hi, name, section)"
                                      " VALUES(?,?,?,?,?,?)",
                                      (it["kind"], it["key"], to_db(it["lo"]), to_db(it["hi"]), it["name"], it["section"]))
+            members: set[int] = set()
+            for group in clusters_of(self.binary, items):  # generated junk: one task, not thousands
+                lo, hi = group[0].lo, group[-1].hi
+                members |= {f.lo for f in group}
+                self.board.add("junk", f"{lo:#x}", lo, hi, 0, {"count": len(group), "name": f"junk_{lo:x}"})
+                self.log(f"[coordinator] {len(group)} generated-looking functions at {lo:#x}-{hi:#x}: one junk task")
             for it in items:
+                if it["kind"] == "func" and it["lo"] in members:
+                    continue
                 # Cheap ranking signal from the design doc: entry first, then most-called, then size.
                 pri = 50 if it["source"] == "entry" else min(40, calls_to.get(it["lo"], 0) * 5)
                 if it["kind"] == "region":
@@ -156,3 +166,9 @@ class Coordinator:
                 w.join(timeout=10)
         return RunResult(status, compute(self.con), time.time() - start,
                          {w.name: {"done": w.done, "errors": w.errors} for w in self.workers})
+
+
+def clusters_of(binary: Binary, items: list[dict]):
+    """Junk clusters among the sweep's functions (the inventory the sweep reported)."""
+    los = {it["lo"] for it in items if it["kind"] == "func"}
+    return _clusters(binary, [i for i in _inventory(binary) if i.kind == "func" and i.lo in los])

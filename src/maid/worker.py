@@ -110,7 +110,7 @@ class Outage:
 RULES = HeuristicModel()
 # Enumerations: the rules list everything and a model only restates it (seen in real runs as facts
 # relabelled "hypothesis"). Interpretation happens in triage, function, region and rollup tasks.
-RULES_ONLY = frozenset({"sweep", "strings", "imports", "data"})
+RULES_ONLY = frozenset({"sweep", "strings", "imports", "data", "junk"})
 
 
 class Worker(threading.Thread):

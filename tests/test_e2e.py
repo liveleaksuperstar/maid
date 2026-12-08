@@ -364,3 +364,44 @@ def test_structure_shared_by_caller_and_callee(tmp_path):
     g = next(g for g in groups if ("`outer`", "rdi") in g["members"])
     assert ("`inner`", "rsi") in g["members"]
     assert "0x8" in g["reads"] and "0x14" in g["reads"] and "0x10" in g["writes"] and "0x0" in g["writes"], g
+
+
+def _junk_source(n: int) -> str:
+    import random
+    rnd = random.Random(7)
+    out = ["#include <stdio.h>", "volatile unsigned sink;"]
+    out += [f"unsigned j{k}(unsigned x);" for k in range(n)]
+    for k in range(n):
+        a, b, c = (rnd.randrange(0x1000, 0xFFFFFFF) for _ in range(3))
+        ret = f"j{k + 1}(x ^ {c}u)" if k + 1 < n and k % 3 == 0 else f"x + {c}u"
+        out.append(f"__attribute__((noinline)) unsigned j{k}(unsigned x) "
+                   f"{{ x = x * {a}u + {b}u; x ^= x >> 7; return {ret}; }}")
+    calls = " + ".join(f"j{k}(argc)" for k in range(0, n, 10))
+    out.append(f"int main(int argc, char **argv) {{ sink = {calls}; printf(\"%u\\n\", sink); return 0; }}")
+    return "\n".join(out)
+
+
+def test_generated_junk_functions_become_one_task(tmp_path):
+    """120 generated stalling functions: one junk task covers them; main is still its own task."""
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    src, exe = tmp_path / "junk.c", str(tmp_path / "junk")
+    src.write_text(_junk_source(120))
+    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, str(src)], check=True)
+    subprocess.run(["strip", exe], check=True)
+    b, c, res = run(exe, tmp_path, timeout=120)
+    assert res.status == "complete", res
+    junk = c.board.tasks(state="done")
+    junk = [t for t in junk if t["kind"] == "junk"]
+    assert len(junk) == 1 and junk[0]["payload"]["count"] >= 100, [t["payload"] for t in junk]
+    funcs = c.con.execute("SELECT COUNT(*) FROM tasks WHERE kind='func'").fetchone()[0]
+    assert funcs < 30  # main, the runtime and the few non-junk functions
+    assert res.coverage.functions_done == res.coverage.functions_total
+    claims = [r[0] for r in c.con.execute(
+        "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+    assert any("look generated" in x for x in claims)
+
+
+def test_real_arithmetic_code_is_not_collapsed(elf_pair, tmp_path):
+    b, c, res = run(elf_pair[1], tmp_path, timeout=120)
+    assert not c.con.execute("SELECT COUNT(*) FROM tasks WHERE kind='junk'").fetchone()[0]

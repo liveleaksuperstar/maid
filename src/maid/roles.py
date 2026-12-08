@@ -105,6 +105,12 @@ KINDS: dict[str, KindSpec] = {
         lambda tools, t: tools.disasm_range(t["lo"], t["hi"]),
         ("disasm.range", "data.read"),
     ),
+    "junk": KindSpec(
+        lambda t: (f"Describe the cluster of {t['payload'].get('count')} generated-looking functions at "
+                   f"[{_hx(t['lo'])}, {_hx(t['hi'])})."),
+        lambda tools, t: [tools.junk_view(t["lo"], t["hi"])],
+        ("junk.view", "disasm.range", "xrefs.to"),
+    ),
     "data": KindSpec(
         lambda t: (f"Describe the data object {t['payload'].get('name')} at [{_hx(t['lo'])}, {_hx(t['hi'])}) in "
                    f"{t['payload'].get('section')}: which functions read, write or take its address, and what "
@@ -121,7 +127,7 @@ KINDS: dict[str, KindSpec] = {
 
 ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
-    "disasm": ("sweep", "region"),
+    "disasm": ("sweep", "region", "junk"),
     "strings": ("strings", "imports", "data"),
     "function": ("func",),
     "verify": (),

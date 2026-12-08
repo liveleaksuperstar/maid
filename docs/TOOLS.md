@@ -11,6 +11,7 @@ schema, and MCP clients call them with `maid_tool`. Addresses are `0x` hex strin
 | `file.layout` | none | size on disk and bytes loaded, runs of padding, islands of content after the padding (entropy, magic), sections cut at the padding, the PE overlay, and every PE resource (type/name/language, offset, size, entropy, magic) |
 | `imports.list` | none | imported functions with their PLT stub or import slot, and exports, with totals |
 | `func.list` | none | the inventory: every function (start, end, size, section, how it was found) and every non-function region, with totals |
+| `junk.view` | `start`, `end` | the functions in a range, one line each with instruction count, share of arithmetic, share of large immediates and whether it touches imports or strings, then a summary line and the callers outside the range |
 | `strings.find` | `section`, `page` | printable strings with addresses, paged |
 | `disasm.range` | `start`, `end` | disassembly, paged. Calls, references and jumps are annotated with names (`<sub_401000>`, `<strcmp@plt>`, `<sig:AES_SBOX>`), strings, function-pointer tables and virtual-call candidates |
 | `cfg.view` | `addr` | the function containing addr as basic blocks, each ending in its branch condition ("if (eax != 0) goto B3 at 0x... else B2 at 0x..."), switch tables included |

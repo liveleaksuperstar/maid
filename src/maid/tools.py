@@ -24,6 +24,12 @@ TOOL_SPECS: dict[str, dict] = {
     "file.layout": {"type": "object", "properties": {}, "additionalProperties": False},
     "imports.list": {"type": "object", "properties": {}, "additionalProperties": False},
     "func.list": {"type": "object", "properties": {}, "additionalProperties": False},
+    "junk.view": {
+        "type": "object",
+        "properties": {"start": HEX, "end": HEX},
+        "required": ["start", "end"],
+        "additionalProperties": False,
+    },
     "strings.find": {
         "type": "object",
         "properties": {"section": {"type": "string", "maxLength": 64}, "page": {"type": "integer", "minimum": 0}},
@@ -91,6 +97,8 @@ class Tools:
             return [self.imports_list()]
         if name == "func.list":
             return [self.func_list()]
+        if name == "junk.view":
+            return [self.junk_view(_hex_arg(args, "start"), _hex_arg(args, "end"))]
         if name == "strings.find":
             sec = args.get("section")
             page = args.get("page", 0)
@@ -164,6 +172,42 @@ class Tools:
                              f"size={res['size']} entropy={entropy(blob):.2f} magic={res['magic']}{cut}")
                 result["resources"].append(res)
         return self.store.put("file.layout", VERSION, {}, "\n".join(lines), result)
+
+    def junk_view(self, start: int, end: int) -> str:
+        """The functions in [start, end): one line each with its shape, then a summary line."""
+        from .junk import shape
+
+        plt = self.b.plt_names()
+        funcs = [f for f in inventory(self.b) if f.kind == "func" and start <= f.lo and f.hi <= end]
+        if not funcs:
+            raise ToolError(f"no functions in [{start:#x}, {end:#x})")
+        shapes = [shape(self.b, f, plt) for f in funcs]
+        lines = [f"; {len(funcs)} functions in [{start:#x}, {end:#x})"]
+        for f, sh in list(zip(funcs, shapes))[:400]:
+            lines.append(f"func {f.name} start={f.lo:#x} size={f.hi - f.lo} insns={sh.insns} arith={sh.arith:.2f} "
+                         f"big_imm={sh.big_imm:.2f} clean={'yes' if sh.clean else 'no'}")
+        if len(funcs) > 400:
+            lines.append(f"... {len(funcs) - 400} more")
+        inside = {f.lo for f in funcs}
+        callers = sorted({owner for f in funcs for owner in self._callers_outside(f.lo, start, end)})
+        n = len(funcs)
+        lines.append(f"cluster functions={n} start={start:#x} end={end:#x} "
+                     f"clean={sum(sh.clean for sh in shapes)} arith={sum(sh.arith for sh in shapes) / n:.2f} "
+                     f"big_imm={sum(sh.big_imm for sh in shapes) / n:.2f} "
+                     f"distinct_shapes={len({sh.shape for sh in shapes})} callers_outside={len(callers)}")
+        for c in callers[:12]:
+            lines.append(f"called from outside by {c}")
+        result = {"functions": sorted(inside), "callers_outside": callers}
+        return self.store.put("junk.view", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}"}, "\n".join(lines),
+                              result, start, end)
+
+    def _callers_outside(self, addr: int, start: int, end: int) -> list[str]:
+        out = []
+        for ins in self.b.xref_index().get(addr, []):
+            if not start <= ins.addr < end:
+                f = function_at(self.b, ins.addr)
+                out.append(f.name if f else f"{ins.addr:#x}")
+        return out
 
     def imports_list(self) -> str:
         b = self.b

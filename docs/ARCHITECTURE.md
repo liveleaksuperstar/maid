@@ -98,10 +98,15 @@ triage ──► sweep ──► func (one per function)  ─┐
 | Role | Task kinds | Default instances |
 |---|---|---|
 | triage | triage, rollup | 1 |
-| disasm | sweep, region | 1 |
+| disasm | sweep, region, junk | 1 |
 | strings | strings, imports, data | 1 |
 | function | func | 3 |
 | verify | any task in Review | 2 |
+
+A run of 64 or more adjacent functions that look generated (no symbol names, no import calls,
+no string references, almost all arithmetic, and either many large random immediates or many
+functions of the same shape) becomes a single `junk` task instead of one task per function, so
+thousands of stalling functions do not swamp the model or the board.
 
 The coordinator is the only component that creates tasks. It seeds the triage task, reacts
 when tasks reach Done (the sweep's inventory becomes func, region and data tasks), reaps
@@ -167,7 +172,7 @@ rollup cites everything, so understanding builds from the leaves up.
 |---|---|
 | C1 | triage, sweep, strings and imports are Done |
 | C2 | the inventory partitions every executable byte |
-| C3 | every function in the inventory is Done |
+| C3 | every function in the inventory is Done, or lies in a Done junk cluster |
 | C4 | every executable byte lies in a Done func or region task |
 | C5 | the rollup is Done |
 | C6 | no task is Blocked |
@@ -216,6 +221,7 @@ tests/test_memory_safety.py enforces all of this.
 |---|---|
 | binary.py | loaders, sections, symbols, decoding, function starts |
 | inflate.py | padding runs, cutting inflated files |
+| junk.py | clusters of generated junk functions, collapsed into one task |
 | macho.py, coff.py | Mach-O and COFF object loaders |
 | gopclntab.py | Go function names from pclntab |
 | cfg.py, jumptables.py | basic blocks, branch conditions, switch tables |

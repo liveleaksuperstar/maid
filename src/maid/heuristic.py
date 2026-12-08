@@ -23,18 +23,32 @@ HEADER_RE = re.compile(r"^; (function|region) (.+?) \[(0x[0-9a-f]+), (0x[0-9a-f]
 MAX_CLAIMS = 24
 
 
+MAX_QUOTE = 290  # the validator's limit is 300
+MAX_NAME = 80  # Go generics and C++ templates give names of 400+ characters
+
+
 def _cite(ev: str, quote: str, addr: str | None = None) -> dict:
-    c = {"ev": ev, "quote": quote}
+    c = {"ev": ev, "quote": quote[:MAX_QUOTE]}  # a prefix of the line is still on the line
     if addr:
         c["addr"] = addr
     return c
 
 
 def _claim(text: str, kind: str, cites: list[dict], confidence: str = "high") -> dict:
+    for keep in (48, 32, 20):  # long lists of long names: shorten every name to its start, still citable
+        if len(text) <= 400:
+            break
+        text = re.sub(r"`([^`]*)`(\.\.\.)?",
+                      lambda m: f"`{m[1][:keep].rstrip()}`..." if len(m[1]) > keep else m[0], text)
+    if len(text) > 400:  # a long name written bare (in a branch target): keep the start of the sentence
+        text = text[:396].rstrip() + " ..."
     return {"claim": text, "kind": kind, "confidence": confidence, "cites": cites}
 
 
 def _fmt_name(n: str) -> str:
+    if len(n) > MAX_NAME:  # the start of the name, still a substring of the evidence it comes from
+        n = n[:MAX_NAME].rstrip()
+        return f"`{n}`..."
     return n if ("@" in n or n.startswith("sub_")) else f"`{n}`"
 
 
@@ -144,6 +158,31 @@ class HeuristicModel:
                 out.append(_claim(f"Most of the file is padding ({pad} of {size} bytes): it was probably inflated "
                                   "to slip past scanners and sandbox upload limits.", "hypothesis",
                                   [_cite(r["ev_id"], lines[0])], "medium"))
+        return out
+
+    def _junk(self, task, recs):
+        out = []
+        for r in recs:
+            if r["tool"] != "junk.view":
+                continue
+            lines = r["text"].splitlines()
+            summary = next((ln for ln in lines if ln.startswith("cluster ")), None)
+            m = summary and re.match(r"cluster functions=(\d+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) clean=(\d+) "
+                                     r"arith=([\d.]+) big_imm=([\d.]+) distinct_shapes=(\d+) callers_outside=(\d+)",
+                                     summary)
+            if not m:
+                continue
+            cite = [_cite(r["ev_id"], summary)]
+            out.append(_claim(f"The {m[1]} functions from {m[2]} to {m[3]} make no import calls and reference no "
+                              f"strings; on average {float(m[5]):.0%} of their instructions are arithmetic, moves or "
+                              f"plain jumps, and {float(m[6]):.0%} carry a large immediate.", "data", cite))
+            out.append(_claim(f"The {m[1]} functions from {m[2]} to {m[3]} look generated: junk code that stalls "
+                              "analysis without doing useful work.", "hypothesis", cite, "medium"))
+            callers = [ln for ln in lines if ln.startswith("called from outside by ")]
+            if callers:
+                names = ", ".join(_fmt_name(ln.rsplit(" ", 1)[1]) for ln in callers[:6])
+                out.append(_claim(f"Code outside the cluster calls into it from {names}.", "relation",
+                                  [_cite(r["ev_id"], ln) for ln in callers[:6]]))
         return out
 
     def _sweep(self, task, recs):

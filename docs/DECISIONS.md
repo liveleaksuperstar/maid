@@ -244,6 +244,30 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     magic: MZ+PE, ELF, ZIP, GZIP, 7Z, RAR, CAB, PNG). Rules state the padding as fact and flag an
     embedded executable (in a resource or after the padding), RCDATA of 1 MiB or a quarter of the
     file, high-entropy RCDATA, a large overlay, and a file that is mostly padding.
+44. **Two models under the memory caps.** stb_image (gcc -O2, stripped) with the 9B writing on
+    the GPU and the 4B judging on the CPU, both started by `maid serve`: complete in 37.2 min,
+    call graph 215/215, 1,910 claims accepted, 27 rejected, 63 dropped, citation validity 0.986.
+    The 4B judge disputed 76 interpretive claims against 12 when the 9B judged itself. A sample
+    of its disputes is mostly right (an invented name "stbi__shiftsigned", "referenced by exactly
+    one external caller at 0xed60" for the function's own address, a "push/pop to align the
+    stack" story) with some over-strict ones (a plain wrapper description). Free memory never
+    went below 6.7 GB. A separate judge is the better default when two models fit.
+45. **Junk-code clusters.** Loaders bury their logic among thousands of generated functions
+    (3,369 random ones in one Lumma sample). junk.py collapses a run of at least 64 adjacent
+    functions into one `junk` task when every member has no symbol name, makes no import or
+    indirect call, references no string or import slot, is 90% or more arithmetic, moves and
+    plain jumps, and the run looks generated (large random immediates in 20% of instructions on
+    average, or 30% of members sharing a mnemonic sequence). The `junk.view` tool lists the
+    members' shapes and the callers outside; the rules describe the cluster as a whole, and
+    coverage counts its functions once its task is verified. A test builds 120 generated
+    functions and gets one task; sqlite3, stb_image (two builds), Wine's cmd.exe and a Go
+    program get none.
+46. **Long names.** Go generics and C++ templates produce names of 400+ characters, which made
+    rule claims exceed the 400-character limit (65 rejections and a stall on a Go program). Names
+    over 80 characters are written as their first 80 in backticks followed by "...", still a
+    substring of the evidence; a claim still too long shortens every name further, and quotes
+    are cut to 290 characters (a prefix of a line is still on the line). The Go program now
+    completes with no rejection.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 

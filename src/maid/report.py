@@ -13,7 +13,7 @@ from .demangle import demangle
 from .db import get_meta
 from .evidence import EvidenceStore
 
-ORDER = ["triage", "sweep", "imports", "strings", "func", "region", "data", "rollup"]
+ORDER = ["triage", "sweep", "imports", "strings", "func", "junk", "region", "data", "rollup"]
 
 
 def collect(con: sqlite3.Connection) -> dict:

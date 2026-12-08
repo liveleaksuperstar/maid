@@ -2,7 +2,8 @@
 
   C1  triage, sweep, strings and imports tasks are Done;
   C2  the inventory partitions every executable byte (sum of item sizes == exec bytes);
-  C3  every function in the inventory has a Done (verified) func task;
+  C3  every function in the inventory has a Done (verified) func task, or lies in a Done junk
+      task (a cluster of generated functions verified as a whole);
   C4  every executable byte lies in a Done func or region task (byte coverage == 100%);
   C5  the rollup task is Done;
   C6  no task is Blocked;
@@ -72,13 +73,15 @@ def compute(con: sqlite3.Connection) -> Coverage:
             c.rollup_done = bool(row and row["state"] == "done")
         else:
             c.catalog_done[k] = bool(row and row["state"] == "done")
+    # a function inside a verified junk cluster counts as done: the cluster's task covers it
     r = con.execute(
         """SELECT
              SUM(CASE WHEN i.kind='func' THEN 1 ELSE 0 END) ft,
-             SUM(CASE WHEN i.kind='func' AND t.state='done' THEN 1 ELSE 0 END) fd,
+             SUM(CASE WHEN i.kind='func' AND (t.state='done' OR j.id IS NOT NULL) THEN 1 ELSE 0 END) fd,
              SUM(i.hi - i.lo) ib,
-             SUM(CASE WHEN t.state='done' THEN i.hi - i.lo ELSE 0 END) bd
+             SUM(CASE WHEN t.state='done' OR j.id IS NOT NULL THEN i.hi - i.lo ELSE 0 END) bd
            FROM inventory i LEFT JOIN tasks t ON t.kind=i.kind AND t.key=i.key
+           LEFT JOIN tasks j ON i.kind='func' AND j.kind='junk' AND j.state='done' AND i.lo >= j.lo AND i.hi <= j.hi
            WHERE i.kind IN ('func', 'region')"""
     ).fetchone()
     d = con.execute("""SELECT COUNT(*) n, SUM(CASE WHEN t.state='done' THEN 1 ELSE 0 END) done
