@@ -316,6 +316,8 @@ memory budget, under a hard cap. See [MODELS.md](MODELS.md).
 | Model server down or restarting | Retried for about 15 s, then the task is given back without using an attempt, and workers wait. A fallback server answers if configured. After `--model-wait` seconds the run goes on with the rules alone, marks those tasks as degraded, and probes the model every 30 s. |
 | Judge unreachable | The review goes back to the queue. It is never approved unjudged while the outage is young. Once degraded, it is reviewed without the judge and marked. |
 | Bad model reply (invalid JSON, cut off) | A cut-off reply is asked again with twice the token budget. Otherwise the step counts as a tool error and the task goes on. |
+| The machine sleeps (laptop lid) | The coordinator sees more time pass between two turns than its polling explains and extends every lease by the gap, so nothing is reaped on wake. A lease that expires while its worker is still alive gives the task its attempt back. |
+| A bug in an optional post-sweep step (junk clusters, modules, flow sites, interpreters, data objects) | That step is skipped with a comment on the sweep task; the run goes on without it, and `--resume` no longer hits it again. |
 | Worker exception | The task is given back (attempts apply) and the error goes into its thread. A verifier gives its review back at once. |
 | Worker dies silently | Its lease expires and the coordinator returns the task. |
 | Whole run killed (crash, reboot, OOM) | `maid run --resume` checks the board belongs to the same binary, returns every claim and review the dead process held, and continues. Done work stays done. `--retry-blocked` gives blocked tasks another try. |
@@ -418,6 +420,8 @@ tests/test_memory_safety.py enforces all of this.
 | samplezip.py | samples read out of password-protected ZIPs (WinZip AES, ZipCrypto) into memory |
 | bench.py | the static malware benchmark: family traits from write-ups, scoring |
 | judgebench.py | the judge benchmark: validator-passing false claims planted next to true ones |
+| apihash.py | precomputed API-name hashes (ror13, djb2, sdbm, FNV-1a, CRC-32, Murmur2): a matching constant is annotated with the API |
+| stackstr.py | stack strings: text built by immediate stores into the stack frame, shown in the disassembly |
 | pin.py | model pinning: server build, sampling, GGUF sha256 and quantisation per model |
 | kb.py | the local knowledge base: two-view MinHash fingerprints, banded lookup, abstention |
 | critic.py | the adversarial critic: alternative readings, a check, a verdict |

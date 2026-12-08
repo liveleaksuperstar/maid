@@ -273,6 +273,26 @@ def test_mcp_open_honours_roots_and_close_frees(elf_pair, tmp_path, monkeypatch)
     assert len(s.sessions) == 1
 
 
+def test_pe_ordinal_and_delay_imports_keep_their_meaning(tmp_path):
+    """Q1: WS2_32 ordinal 115 is WSAStartup; a delay-load import is an import; each keeps its DLL."""
+    import pe_builder
+    from maid.capabilities import capability_of
+    from maid.db import connect
+    from maid.evidence import EvidenceStore
+    from maid.tools import Tools
+
+    p = tmp_path / "ord.exe"
+    p.write_bytes(pe_builder.build(ordinal=True, delay=True))
+    b = Binary(str(p))
+    assert {"WSAStartup", "RegOpenKeyExA", "ExitProcess"} <= b.imports
+    assert b.import_dlls["WSAStartup"] == "ws2_32.dll" and b.import_dlls["ExitProcess"] == "kernel32.dll"
+    assert b.delay_imports == {"RegOpenKeyExA"}
+    assert capability_of("WSAStartup") == "network communication"
+    assert b.imphash and len(b.imphash) == 32
+    store = EvidenceStore(connect(str(tmp_path / "o.db")), b.sha256)
+    text = store.get(Tools(b, store).imports_list())["text"]
+    assert "import WSAStartup" in text and "dll=ws2_32.dll" in text and "delay-load" in text
+    assert f"imphash={b.imphash}" in text
 def test_mcp_open_reads_a_sample_zip_in_memory(pe_path, tmp_path, monkeypatch):
     """P3: maid_open, like maid run, reads a password-protected sample ZIP without writing it out."""
     import hashlib

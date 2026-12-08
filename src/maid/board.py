@@ -248,17 +248,27 @@ class Board:
         return dst
 
     # ---------------------------------------------------------------- coordinator
-    def reap(self, now: float | None = None) -> int:
-        """Return tasks with expired leases to the pool. Returns how many were reaped."""
+    def extend_leases(self, by: float) -> int:
+        """Push every held lease back by `by` seconds: the machine slept, nobody was slow (R2)."""
+        return self.con.execute("UPDATE tasks SET lease_until = lease_until + ? WHERE lease_until IS NOT NULL",
+                                (by,)).rowcount
+
+    def reap(self, now: float | None = None, alive: set[str] | None = None) -> int:
+        """Return tasks with expired leases to the pool. Returns how many were reaped. A task whose
+        worker is still alive (`alive`) gets its attempt back: the worker was slow, the task did not
+        fail, and a slow model must not Block a task (R2)."""
         now = now or time.time()
         n = 0
         with tx(self.con):
             for row in self.con.execute(
                 "SELECT id, owner, attempts FROM tasks WHERE state='in_progress' AND lease_until < ?", (now,)
             ).fetchall():
-                dst = BLOCKED if row["attempts"] >= self.max_attempts else BACKLOG
+                live = alive is not None and row["owner"] in alive
+                attempts = max(0, row["attempts"] - 1) if live else row["attempts"]
+                dst = BLOCKED if attempts >= self.max_attempts else BACKLOG
                 self._move_locked(row["id"], IN_PROGRESS, dst, "coordinator", "owner=?", (row["owner"],),
-                                  {"owner": None}, "lease expired")
+                                  {"owner": None, "attempts": attempts},
+                                  "lease expired (worker alive; attempt not counted)" if live else "lease expired")
                 n += 1
             cur = self.con.execute(
                 "UPDATE tasks SET reviewer=NULL, lease_until=NULL WHERE state='review' AND reviewer IS NOT NULL"
