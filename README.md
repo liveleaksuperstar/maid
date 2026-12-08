@@ -94,6 +94,7 @@ Score maid yourself against a build with symbols: `maid eval prog.stripped prog`
 | [docs/FORMATS.md](docs/FORMATS.md) | supported formats, inflated files, calling conventions, limits |
 | [docs/MODELS.md](docs/MODELS.md) | model servers, `maid serve` and memory, author and judge, outages |
 | [docs/MCP.md](docs/MCP.md) | the MCP server and Claude Code plugin |
+| [docs/SANDBOX.md](docs/SANDBOX.md) | design only: a future layered sandbox for running samples, and how traces become evidence |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | every design decision, its reason and the measurements behind it |
 | [integrations/ghidra](integrations/ghidra) | import a report into Ghidra; export Ghidra's C as evidence |
 
