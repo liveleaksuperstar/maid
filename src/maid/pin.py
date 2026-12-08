@@ -70,6 +70,7 @@ def describe(model) -> dict:
     from .authority import is_local
     out["endpoint"] = model.base_url
     out["request"] = {"model": model.model, "temperature": model.temperature, "max_tokens": model.max_tokens,
+                      "seed": getattr(model, "seed", None),
                       "thinking": False, "output": "json_schema"}
     props = model.props() if hasattr(model, "props") else None
     if props:
