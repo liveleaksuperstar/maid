@@ -44,10 +44,12 @@ class RunResult:
 class Coordinator:
     def __init__(self, db_path: str, binary: Binary, model: Any, workers: dict[str, int] | None = None,
                  lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool | str = False,
-                 log=print, judge_model: Any = None, model_wait: float = 600.0):
+                 log=print, judge_model: Any = None, model_wait: float = 600.0,
+                 critic: str = "headline"):
         self.db_path = db_path
         self.outage = Outage(wait=model_wait)
         self.judge_model = judge_model
+        self.critic = critic
         self.binary = binary
         self.model = model
         self.counts = dict(DEFAULT_WORKERS, **(workers or {}))
@@ -75,7 +77,8 @@ class Coordinator:
         for role, n in self.counts.items():
             for i in range(n):
                 w = Worker(f"{role}-{i + 1}", role, self.db_path, self.binary, self.model, self.stop,
-                           self.lease, self.poll, self.strict, judge_model=self.judge_model, outage=self.outage)
+                           self.lease, self.poll, self.strict, judge_model=self.judge_model, outage=self.outage,
+                           critic=self.critic)
                 w.start()
                 self.workers.append(w)
 

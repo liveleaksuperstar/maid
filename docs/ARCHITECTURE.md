@@ -170,6 +170,15 @@ a note.
 Approved claims become `note.write` evidence. Callers cite their callees' notes, and the
 rollup cites everything, so understanding builds from the leaves up.
 
+**The adversarial critic** (`critic.py`) runs after the judge, on at most two headline model
+claims per task (identities first; rule claims and low-confidence claims are skipped). The
+author model names the most likely other reading of the same evidence and one read-only tool
+call that would tell the two apart; code runs the call; the judge model (or the author, when
+there is no second model) picks the claim, the alternative, or neither. Alternative: the
+claim is posted as disputed "by critic" and goes to the ledger with the alternative as the
+reason. Neither: the claim is kept as a low-confidence hypothesis (and so becomes an open
+hypothesis other tasks can settle). Every challenge is logged on the task's thread.
+
 ## Bottom-up summaries
 
 A caller is easier to explain once its callees are explained, and a whole program cannot be
@@ -384,6 +393,7 @@ tests/test_memory_safety.py enforces all of this.
 | vm.py | bytecode interpreters and their handler tables |
 | samplezip.py | samples read out of password-protected ZIPs (WinZip AES, ZipCrypto) into memory |
 | bench.py | the static malware benchmark: family traits from write-ups, scoring |
+| critic.py | the adversarial critic: alternative readings, a check, a verdict |
 | specialists.py | domain reviews (crypto, network, vulnerabilities, anti-analysis) |
 | bottomup.py | call-graph heights, modules, note ranking for bottom-up summaries |
 | roles.py | roles, task kinds, evidence per kind |

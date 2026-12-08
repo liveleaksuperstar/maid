@@ -124,6 +124,10 @@ class OpenAICompatModel:
     def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
         return self._chat(messages, schema)
 
+    def critique(self, messages: list[dict], schema: dict) -> dict:
+        """One critic step (critic.py): a challenge or a verdict, as JSON."""
+        return self._chat(messages, schema, max_tokens=512)
+
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         """One call for a task's claims: one model call instead of one per claim on a busy slot."""
         if len(claims) == 1:
@@ -204,6 +208,9 @@ class FallbackModel:
 
     def judge(self, claim: dict, evidence: list[str]) -> bool | None:
         return self._call("judge", claim, evidence)
+
+    def critique(self, messages: list[dict], schema: dict) -> dict:
+        return self._call("critique", messages, schema)
 
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         return self._call("judge_all", claims, evidence)

@@ -12,7 +12,7 @@ import time
 import traceback
 from typing import Any
 
-from . import bottomup, ledger
+from . import bottomup, critic, ledger
 from .agent import AgentResult, run_agent
 from .binary import Binary
 from .board import Board, Conflict
@@ -23,7 +23,7 @@ from .llm import ModelUnavailable
 from .roles import ROLES, make_context
 from .tools import VERSION as TOOLS_VERSION, Tools
 from .validator import INTERPRETIVE, Validator
-from .verify import review, write_notes
+from .verify import latest, review, write_notes
 
 
 class Heartbeat(threading.Thread):
@@ -118,7 +118,7 @@ RULES_ONLY = frozenset({"sweep", "strings", "imports", "data", "junk"})
 class Worker(threading.Thread):
     def __init__(self, name: str, role: str, db_path: str, binary: Binary, model: Any,
                  stop: threading.Event, lease: float = 120.0, poll: float = 0.05, strict: bool | str = False,
-                 judge_model: Any = None, outage: Outage | None = None):
+                 judge_model: Any = None, outage: Outage | None = None, critic: str = "headline"):
         super().__init__(name=name, daemon=True)
         if role not in ROLES:
             raise ValueError(f"unknown role {role!r}")
@@ -131,6 +131,7 @@ class Worker(threading.Thread):
         self.poll = poll
         self.judge_mode = {True: "all", False: "off", None: "off"}.get(strict, strict)  # type: ignore[arg-type]
         self.judge_model = judge_model  # a second model, so the author does not grade its own claims
+        self.critic = critic
         self.done = 0
         self.errors: list[str] = []
         self.outage = outage or Outage()
@@ -287,6 +288,8 @@ class Worker(threading.Thread):
         for c in disputed:
             board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c})
             ledger.refute(board.con, task, c, "disputed by the entailment check", self.name)
+        if ok and judge is not None and self.critic != "off":
+            ok, reasons, claims = self._critique(board, store, task, claims, judge)
         if ok:
             for c in claims:
                 if c.get("kind") == "hypothesis":
@@ -302,6 +305,24 @@ class Worker(threading.Thread):
             board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": False,
                                                          "reasons": reasons})
             board.reject(task["id"], self.name, reasons)
+
+
+    def _critique(self, board: Board, store: EvidenceStore, task: dict, claims: list[dict], judge: Any):
+        """The adversarial critic on the task's headline model claims (critic.py)."""
+        by_rules = {b["claim"]["claim"] for b in latest(board.thread(task["id"]), "claim", task["attempts"])
+                    if b.get("by") == "rules"}
+        tools = Tools(self.binary, store)
+        kept, refuted, downgraded, log = critic.run(task, claims, by_rules, store, tools, self.model,
+                                                    self.judge_model or judge, self.critic)
+        for entry in log:
+            board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "critic": entry})
+        for c, why in refuted:
+            board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c,
+                                                           "by": "critic", "alternative": why})
+            ledger.refute(board.con, task, c, f"refuted by the critic: {why}", self.name)
+        if not kept:
+            return False, ["the critic refuted every claim"], kept
+        return True, [], kept
 
 
 def _names(task: dict, tools: Tools, ctx) -> set[str]:

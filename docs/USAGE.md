@@ -53,6 +53,7 @@ These apply to `run`, `eval` and `worker`.
 | `--judge off\|interpretive\|all` | the entailment check in review. Default: `interpretive` (the model's own interpretive claims) with a real model, `off` without |
 | `--strict` | same as `--judge all` |
 | `--judge-endpoint URL`, `--judge-model-name NAME` | a second model that judges, so the author never grades itself |
+| `--critic off\|headline\|all` | the adversarial critic (default `headline`: identity claims, and behaviours in specialist, module and rollup tasks; `all`: every model behaviour and identity claim). Runs only when the judge does |
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
 

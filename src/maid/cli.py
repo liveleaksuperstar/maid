@@ -117,7 +117,8 @@ def cmd_run(args) -> int:
             + (f", {back['blocked']} blocked tasks retried" if back["blocked"] else ""))
     coord = Coordinator(db, binary, model, workers, lease=args.lease,
                         timeout=args.timeout, strict=_judge(args), log=log,
-                        judge_model=_judge_model(args), model_wait=args.model_wait)
+                        judge_model=_judge_model(args), model_wait=args.model_wait,
+                        critic=getattr(args, "critic", "headline"))
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -217,7 +218,8 @@ def cmd_worker(args) -> int:
     binary = Binary(args.binary)
     stop = threading.Event()
     w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
-               lease=args.lease, poll=0.5, strict=_judge(args), judge_model=_judge_model(args))
+               lease=args.lease, poll=0.5, strict=_judge(args), judge_model=_judge_model(args),
+               critic=args.critic)
     try:
         w.run()  # foreground; Ctrl-C to stop
     except KeyboardInterrupt:
@@ -269,6 +271,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
         sp.add_argument("--judge", choices=["off", "interpretive", "all"],
                         help="entailment check in review; default: interpretive with a real model, off otherwise")
+        sp.add_argument("--critic", choices=["off", "headline", "all"], default="headline",
+                        help="challenge the model's headline claims with an alternative reading and a check "
+                             "(needs the judge; default headline)")
         sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
                         help="OpenAI-compatible endpoint of a second model that judges claims")
         sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))

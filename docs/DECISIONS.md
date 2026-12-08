@@ -429,6 +429,19 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     before the last function is done, so on a timeout it may never run; the func notes it
     would restate are in the report anyway.
 
+59. **Adversarial critic (deep upgrade #4).** The judge asks whether evidence supports a claim,
+    and small models agree with plausible claims. The critic asks for the best other reading
+    and, crucially, a tool call that would separate the two, so the verdict rests on new
+    evidence rather than on the model changing its mind. Bounded: two challenges per task,
+    headline claims only (identity anywhere; behaviour only in specialist, module and rollup
+    tasks by default, where a wrong summary does the most harm). Refuting needs the referee to
+    favour the alternative outright; an undecided verdict only downgrades. Self-critique by one
+    small model is known to be weak, so the referee is the judge model when one is configured.
+    Real run (9B, sample, `--critic all`): 4 challenges, all claims correct and all held; the
+    9B's alternatives were far-fetched ("a return-to-self loop"), which is the failure mode to
+    watch: a critic that only invents exotic alternatives adds cost, not checks. Off when the
+    judge is off; `--critic off` turns it off alone.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |
