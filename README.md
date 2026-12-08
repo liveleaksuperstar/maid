@@ -231,6 +231,7 @@ src/maid/
   cfg.py         basic blocks and branch conditions (cfg.view)
   jumptables.py  switch jump tables (absolute, PIC-relative, i386 GOT-relative)
   demangle.py    Itanium C++ demangler (pure Python)
+  msvc_demangle.py  MSVC C++ demangler (pure Python)
   decompiled.py  import of a decompiler's export (Ghidra script in integrations/)
   capabilities.py  import names -> capabilities
   runtime.py     C-runtime start-up stubs
@@ -268,6 +269,6 @@ src/maid/
   branches, switch tables, globals, structure fields and likely indirect callees.
 - Indirect calls (function-pointer tables, C++ virtual calls) get likely callees as
   hypotheses, not call-graph edges; virtual-call candidates are not narrowed by type.
-- MSVC C++ names are not demangled (Itanium names are).
+- C++ names (Itanium and MSVC) are demangled in the report; claims keep the exact mangled names.
 - Tested with Qwen3.5-9B and 4B (Q4_K_M); docs/DECISIONS.md has the runs. Rules write the
   mechanical facts; the model adds interpretation, so coverage never depends on the model.

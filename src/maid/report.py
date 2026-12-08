@@ -97,10 +97,13 @@ def markdown(data: dict) -> str:
 
 def _cpp_names(text: str) -> list[tuple[str, str]]:
     out = {}
-    for m in re.findall(r"(?<![\w$])(_{1,2}Z[\w.$]+(?:@[\w.]+)?)", text):
+    for m in re.findall(r"(?<![\w$?])(_{1,2}Z[\w.$]+(?:@[\w.]+)?|\?[\w?@$]+)", text):
         m = m.rstrip(".")
         if m not in out:
             d = demangle(m)
+            if d is None and m.startswith("?") and m.rsplit("@", 1)[-1] in ("iat", "stub", "got", "plt", "reloc"):
+                base, suffix = m.rsplit("@", 1)
+                d = demangle(base) and f"{demangle(base)}@{suffix}"
             if d and d != m:
                 out[m] = d.replace("|", "\\|")
     return sorted(out.items())

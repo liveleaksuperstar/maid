@@ -117,7 +117,10 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     200,000 mutated names never raise; input is capped at 4 KiB and output at 16 KiB, since
     substitutions can double the text at every step. Claims keep the exact mangled names (they
     are what the evidence contains); the report adds a "C++ names" table and the function card
-    gives the model the readable form. MSVC names (`?f@@YAXXZ`) are not covered.
+    gives the model the readable form. MSVC names (`?f@@YAXXZ`, PE imports from msvcp and
+    friends) have their own demangler (msvc_demangle.py), checked against llvm-undname on the
+    9,743 decorated exports of wine's msvcp/msvcr DLLs: 98.6% identical, the rest left mangled
+    (local static scopes `?1??`); one known difference in a `const` on a static member.
 30. **Structure fields** (critique item 4, in part): along the straight-line start of a
     function (to the first unconditional jump or return), the rules follow the x86-64 argument
     registers through plain copies, forget them when written or across calls, and collect the
@@ -187,6 +190,6 @@ Where it is still weak, most important first:
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
 - Narrowing virtual-call candidates by the object's type; structure layouts across functions (types shared by
-  callers and callees); MSVC name demangling.
+  callers and callees).
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

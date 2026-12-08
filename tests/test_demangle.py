@@ -67,3 +67,45 @@ def test_agrees_with_cxxfilt_on_the_fixture(tmp_path):
     assert syms
     for s, r in zip(syms, ref):
         assert demangle(s) == r, s
+
+
+MSVC = {
+    "?pbump@streambuf@@IAEXH@Z": "protected: void __thiscall streambuf::pbump(int)",
+    "??1messages_base@std@@UAE@XZ": "public: virtual __thiscall std::messages_base::~messages_base(void)",
+    "?_Xlength_error@std@@YAXPEBD@Z": "void __cdecl std::_Xlength_error(char const *)",
+    "??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV?$allocator@D@1@@Z":
+        "public: __thiscall std::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>"
+        "::basic_string<char, struct std::char_traits<char>, class std::allocator<char>>"
+        "(class std::allocator<char> const &)",
+    "??$log10@N@std@@YA?AV?$complex@N@0@AEBV10@@Z":
+        "class std::complex<double> __cdecl std::log10<double>(class std::complex<double> const &)",
+    "?set_new_handler@std@@YAP6AXXZH@Z": "void (__cdecl * __cdecl std::set_new_handler(int))(void)",
+    "?_Raise_handler@std@@3P6AXAEBVexception@stdext@@@ZEA":
+        "void (__cdecl *std::_Raise_handler)(class stdext::exception const &)",
+    "??_8iostream@@7Bostream@@@": "const iostream::`vbtable'{for `ostream'}",
+    "??Bios_base@std@@QEBA_NXZ": "public: bool __cdecl std::ios_base::operator bool(void) const",
+}
+
+
+@pytest.mark.parametrize("mangled", list(MSVC))
+def test_msvc_names(mangled):
+    assert demangle(mangled) == MSVC[mangled]
+
+
+def test_msvc_mutations_never_raise():
+    rng = random.Random(5)
+    base = list(MSVC)
+    for _ in range(20000):
+        s = list(rng.choice(base))
+        for _ in range(rng.randint(1, 4)):
+            k = rng.randrange(len(s))
+            s[k] = rng.choice("?@$0123456789ABCDEPQUVXYZ_")
+        out = demangle("".join(s))
+        assert out is None or len(out) < 20000
+
+
+@pytest.mark.skipif(shutil.which("llvm-undname") is None, reason="llvm-undname not available")
+def test_msvc_agrees_with_llvm_undname():
+    for name, want in MSVC.items():
+        got = subprocess.run(["llvm-undname", name], capture_output=True, text=True).stdout.splitlines()
+        assert got[1] == want, name

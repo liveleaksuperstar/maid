@@ -465,7 +465,11 @@ def _params(params: list[_T]) -> str:
 
 
 def demangle(sym: str) -> str | None:
-    """The readable form of an Itanium-mangled name, or None if it is not one or not covered."""
+    """The readable form of a mangled C++ name (Itanium or MSVC), or None if not one or not covered."""
+    if sym.startswith("?"):
+        from .msvc_demangle import demangle as msvc
+
+        return msvc(sym)
     base, _, suffix = sym.partition("@")
     mangled = base[1:] if base.startswith("__Z") else base  # Mach-O adds an underscore
     if not mangled.startswith("_Z") or len(mangled) > MAX_LEN:
