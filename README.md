@@ -229,6 +229,9 @@ src/maid/
   macho.py       Mach-O loader (thin, fat, executables, objects)
   coff.py        COFF .obj loader
   cfg.py         basic blocks and branch conditions (cfg.view)
+  jumptables.py  switch jump tables (absolute, PIC-relative, i386 GOT-relative)
+  demangle.py    Itanium C++ demangler (pure Python)
+  decompiled.py  import of a decompiler's export (Ghidra script in integrations/)
   capabilities.py  import names -> capabilities
   runtime.py     C-runtime start-up stubs
   mcp_server.py  MCP server (stdio JSON-RPC)
@@ -236,7 +239,7 @@ src/maid/
   tools.py       tool adapters; each call writes evidence records
   sigs.py        known-algorithm constant signatures
   evidence.py    append-only, content-addressed evidence store
-  validator.py   citation rules 0-5
+  validator.py   citation rules 0-6
   agent.py       per-task model loop, live JSON schema, repair
   llm.py         OpenAI-compatible backend (llama-server, vLLM, SGLang)
   heuristic.py   model-free baseline that reads evidence like a model would
@@ -260,8 +263,11 @@ src/maid/
 - Object files: ELF relocations (section-relative included) are resolved, so strings and
   static calls are annotated; Mach-O objects resolve external calls only. COFF `.obj` files
   (MSVC, clang-cl, mingw) are supported the same way as ELF objects.
-- No decompiler yet, so claims are about calls, strings, references, constants and structure.
-- Tested with Qwen3.5-9B (Q4_K_M) on the sample: complete in about 2 minutes, call-graph
-  recall 1.0, every model claim pass citation checks (docs/DECISIONS.md has the runs).
-  Not yet run with the 4B model. Rules write the mechanical facts; the model adds
-  interpretation, so coverage never depends on the model.
+- A decompiler is optional: `--decompiled` imports a Ghidra export as extra evidence; maid
+  never runs one itself. Without it, claims are about calls, strings, references, constants,
+  branches, switch tables, globals, structure fields and likely indirect callees.
+- Indirect calls (function-pointer tables, C++ virtual calls) get likely callees as
+  hypotheses, not call-graph edges; virtual-call candidates are not narrowed by type.
+- MSVC C++ names are not demangled (Itanium names are).
+- Tested with Qwen3.5-9B and 4B (Q4_K_M); docs/DECISIONS.md has the runs. Rules write the
+  mechanical facts; the model adds interpretation, so coverage never depends on the model.
