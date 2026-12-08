@@ -194,6 +194,7 @@ class Worker(threading.Thread):
             ctx.evidence = self._callee_notes(board, tools, task) + ctx.evidence
         ctx.refuted, ctx.hypotheses = ledger.for_task(board.con, task, _names(task, tools, ctx),
                                                       everything=task["kind"] == "rollup")
+        ctx.refuted_cites = ledger.refuted_cites(board.con, ctx.refuted)
         model = RULES if task["kind"] in RULES_ONLY or trivial_region(self.binary, task) else self.model
         if task["kind"] == "rollup" and self.synth_model is not None:  # the big-model pass, if the user allowed it
             model = self.synth_model
@@ -300,6 +301,9 @@ class Worker(threading.Thread):
             for c in claims:
                 if c.get("kind") == "hypothesis":
                     ledger.hypothesis(board.con, task, c, self.name)
+                if ledger.reopen(board.con, task, c):
+                    board.post(task["id"], self.name, "comment", {"attempt": task["attempts"],
+                                                                  "ledger": "reopened a refuted claim on new evidence"})
                 done = ledger.resolve(board.con, task, c)
                 if done:
                     board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "ledger": done})

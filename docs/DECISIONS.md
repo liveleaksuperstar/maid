@@ -628,6 +628,13 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   dissection runs in a background thread and `maid_board` reports it; large JSON results are
   cut inside their lists; `maid_close`, at most four open binaries, and an optional
   `MAID_ROOTS` allowlist for `maid_open`.
+- **S6.** A `remote-endpoint` grant names its URL (`maid grant remote-endpoint --for URL`) and
+  serves only that URL; an unscoped grant never serves a scoped action. Grants are spent and the
+  audit log appended under an flock on `state.lock`, so two processes cannot both spend one grant
+  (tested with 8 racing processes) or fork the chain (4 x 200 concurrent appends verify clean).
+  `audit.head` holds the newest hash and the count, so removing entries from the end is reported.
+  "Local" means every resolved address is loopback (`x.localhost` is resolved, not trusted), a
+  local model session ignores proxy variables, and model calls refuse redirects.
 
 - **V1.** Validator weak points. (1) Bare names: an identifier-shaped word that is a known
   symbol or a capability API, or any known name after "calls"/"imports"/"via", must be in the
@@ -643,6 +650,12 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   exactly. A collision is no longer ignored: `put` raises `EvidenceCollision` when an ID
   already names different content.
 
+- **V2.** The restatement gate compares facts, not only words: a claim is a paraphrase of a
+  refuted or proven one only if most of its words match and it adds no number, address, name,
+  algorithm or negation the other lacks. The same text with new evidence (an ID the refuted
+  claim did not cite) passes the gate, and once reviewed the ledger row becomes `reopened`, by
+  the rule that lets a task confirm a hypothesis. `ALGORITHMS` moved to names.py so the gate and
+  the judge benchmark use one list.
 - **M1.** The function's own pages and the rules' proven facts are pinned at the front of the
   prompt (up to 60% of the budget; the first page always), the newest other records fill the
   rest, and the schema offers only the IDs shown. A "NOT SHOWN" line lists what was left out.
