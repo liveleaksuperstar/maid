@@ -261,7 +261,11 @@ ledger.py keeps two binary-wide tables next to the board.
 - **Refuted claims.** A claim the judge disputed, or one the validator rejected because its
   sentence pairs entities the cited lines contradict, is recorded with the reason. Every later
   task whose range or names it touches sees it under "ALREADY REFUTED" (the rollup sees all of
-  them), and a model claim that restates it is dropped. A wrong reading stays dead.
+  them), and a model claim that restates it is dropped: one whose words mostly match and that
+  adds no fact (number, address, name, algorithm, negation) the refuted one lacks. A correction
+  ("with XTEA" after a refuted "with RC4") is a new claim. A wrong reading stays dead unless a
+  later claim cites evidence the refuted one did not; when that claim passes review, the row is
+  marked reopened and stops blocking.
 - **Hypotheses.** Every hypothesis that passes review gets an ID and the status open. Later
   tasks see the open hypotheses about the code they read, and a claim may carry `"confirms": ID`
   or `"refutes": ID` (the schema offers only the IDs shown). The status changes only when the
