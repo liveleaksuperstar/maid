@@ -135,8 +135,8 @@ def claim_sample(con: sqlite3.Connection, n: int = 100, seed: int = 1) -> str:
     from .evidence import EvidenceStore
     from .verify import cited_lines
 
-    sha = con.execute("SELECT value FROM meta WHERE key = 'sha256'").fetchone()
-    store = EvidenceStore(con, sha[0] if sha else "")
+    from .db import get_meta
+    store = EvidenceStore(con, get_meta(con, "sha256") or "")
     rows = [json.loads(r["body"]) for r in con.execute(
         "SELECT th.body FROM thread th JOIN tasks t ON t.id = th.task_id WHERE th.kind = 'claim' "
         "AND t.state = 'done' AND json_extract(th.body, '$.attempt') = t.attempts ORDER BY th.rowid")]
