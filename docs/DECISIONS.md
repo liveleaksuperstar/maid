@@ -118,6 +118,13 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     substitutions can double the text at every step. Claims keep the exact mangled names (they
     are what the evidence contains); the report adds a "C++ names" table and the function card
     gives the model the readable form. MSVC names (`?f@@YAXXZ`) are not covered.
+30. **Structure fields** (critique item 4, in part): along the straight-line start of a
+    function (to the first unconditional jump or return), the rules follow the x86-64 argument
+    registers through plain copies, forget them when written or across calls, and collect the
+    offsets read and written through them. Two or more offsets give a hypothesis such as "bump
+    treats the pointer passed in rdi as a structure: it reads offsets 0x10 and writes offsets 0,
+    0x10, 0x14". Offsets are written the way the disassembler writes them, so each one is cited.
+    sqlite3: 1478 such claims, none rejected. 32-bit stack arguments are not followed yet.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -170,6 +177,7 @@ Where it is still weak, most important first:
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
-- Narrowing virtual-call candidates by the object's type; structure layouts; MSVC name demangling.
+- Narrowing virtual-call candidates by the object's type; structure layouts across functions (types shared by
+  callers and callees) and through 32-bit stack arguments; MSVC name demangling.
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

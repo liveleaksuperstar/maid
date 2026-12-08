@@ -280,7 +280,57 @@ class HeuristicModel:
             out.insert(1, _claim(f"{disp} uses the {m[3]} ({m[1]}) at {m[4]}.", "identity", cites, "medium"))
         out[1:1] = self._runtime(header, disp, recs)
         out += self._branches(disp, recs)  # after calls and strings, so a cap never drops the call graph
+        out += self._fields(disp, recs)
         return out
+
+    @staticmethod
+    def _fields(disp, recs, limit: int = 2):
+        """Structure fields: offsets read and written through a pointer argument register (x86-64).
+
+        Registers are followed through plain copies along the straight-line start of the function,
+        up to the first unconditional jump or return, and forgotten when written or after a call.
+        """
+        arg_regs = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
+        clobbered = ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11")
+        alias = {r: r for r in arg_regs}
+        seen: dict[str, dict[int, tuple[set, str, str, str]]] = {}
+        for r in recs:
+            if r["tool"] != "disasm.range":
+                continue
+            for line in r["text"].splitlines():
+                m = LINE_RE.match(line)
+                if not m:
+                    continue
+                addr, insn = m[1], m[2]
+                op, _, rest = insn.partition(" ")
+                if op in ("ret", "jmp", "ud2", "hlt") or op.startswith("int"):
+                    return _fields_out(disp, seen, limit)
+                ops = [x.strip() for x in rest.split(",")] if rest else []
+                for k, o in enumerate(ops):
+                    fm = re.search(r"\[(r[a-z0-9]+)(?:\+(0x[0-9a-f]+|\d+))?\]", o)
+                    if fm and fm[1] in alias and "*" not in o and op not in ("lea", "nop"):
+                        off = int(fm[2], 0) if fm[2] else 0
+                        write = k == 0 and op not in ("cmp", "test", "push", "ucomisd", "comisd", "bt")
+                        rw = seen.setdefault(alias[fm[1]], {}).setdefault(off, (set(), r["ev_id"], f"{addr}: {insn}", addr))
+                        rw[0].add("writes" if write else "reads")
+                        if write and op not in ("mov", "movss", "movsd", "movaps", "movups", "movdqa", "movdqu",
+                                                "stosb", "stosd", "stosq") and not op.startswith("set"):
+                            rw[0].add("reads")  # add [m], 1 reads the field first
+                if op == "call":
+                    for c in clobbered:
+                        alias.pop(c, None)
+                    continue
+                dst = ops[0] if ops else ""
+                if dst in _REG64 or dst in _REG32:
+                    full = _REG32.get(dst, dst)
+                    if op in ("cmp", "test", "push"):
+                        continue
+                    src = ops[1] if len(ops) > 1 else ""
+                    if op == "mov" and src in alias and dst in _REG64:
+                        alias[full] = alias[src]
+                    else:
+                        alias.pop(full, None)
+        return _fields_out(disp, seen, limit)
 
     @staticmethod
     def _branches(disp, recs, limit: int = 4):
@@ -403,3 +453,33 @@ class HeuristicModel:
             text = notes[0]["text"].split(" [kind=")[0]
             out.append(_claim(f"Finding: {text}", "data", [_cite(notes[0]["ev_id"], text)], "low"))
         return out
+
+
+_REG64 = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
+          "r15"}
+_REG32 = {"eax": "rax", "ebx": "rbx", "ecx": "rcx", "edx": "rdx", "esi": "rsi", "edi": "rdi", "ebp": "rbp",
+          **{f"r{i}d": f"r{i}" for i in range(8, 16)}}
+
+
+def _off(o: int) -> str:
+    """The offset as the disassembler writes it ([rdi], [rdi+8], [rdi+0x10]), so it can be cited."""
+    return f"{o:#x}" if o >= 10 else str(o)
+
+
+def _fields_out(disp, seen, limit):
+    out = []
+    for reg, offs in list(seen.items())[:limit]:
+        if len(offs) < 2:
+            continue  # one access says little about a layout
+        offs = dict(sorted(offs.items())[:8])  # every offset named is cited
+        reads = sorted(o for o, v in offs.items() if "reads" in v[0])
+        writes = sorted(o for o, v in offs.items() if "writes" in v[0])
+        parts = []
+        if reads:
+            parts.append("reads offsets " + ", ".join(_off(o) for o in reads))
+        if writes:
+            parts.append("writes offsets " + ", ".join(_off(o) for o in writes))
+        cites = [_cite(v[1], v[2], v[3]) for v in offs.values()]
+        out.append(_claim(f"{disp} treats the pointer passed in {reg} as a structure: it "
+                          f"{' and '.join(parts)}.", "hypothesis", cites, "medium"))
+    return out

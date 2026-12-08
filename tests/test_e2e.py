@@ -290,3 +290,21 @@ def test_virtual_calls_name_vtable_slots(tmp_path):
         assert "`_ZNK2Sq4nameEv`, `_ZNK2Ci4nameEv`" in text, (bits, text)
         seen += 1
     assert seen
+
+
+def test_structure_fields_through_pointer_argument(tmp_path):
+    """bump(n, k): n->count++, n->key = k, n->tag = 'x' -> offsets read and written through rdi."""
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    exe = str(tmp_path / "fields")
+    subprocess.run(["gcc", "-O1", "-o", exe, os.path.join(HERE, "fixtures", "fields.c")], check=True)
+    b, c, res = run(exe, tmp_path, timeout=120)
+    assert res.status == "complete", res
+    claims = [r[0] for r in c.con.execute(
+        "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+    hit = [x for x in claims if x.startswith("`bump` treats the pointer passed in rdi as a structure")]
+    assert hit, [x for x in claims if "structure" in x]
+    assert "writes offsets 0, 0x10, 0x14" in hit[0] and "reads offsets 0x10" in hit[0], hit[0]
+    rejected = [r[0] for r in c.con.execute(
+        "SELECT body FROM thread WHERE kind = 'rejected' AND body LIKE '%as a structure%'")]
+    assert not rejected, rejected
