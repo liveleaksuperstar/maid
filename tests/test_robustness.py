@@ -80,20 +80,22 @@ def test_heartbeat_keeps_slow_model_tasks(elf_pair, tmp_path):
     assert expired == 0
 
 
-class LayoutOnlyModel(HeuristicModel):
-    """Tries to pass function tasks with nothing but 'function X occupies [a, b)'."""
-
-    def _func(self, task, recs):
-        return [c for c in super()._func(task, recs) if c["kind"] == "data"][:1]
-
-
 def test_layout_only_claims_do_not_count_as_coverage(elf_pair, tmp_path):
-    c = Coordinator(str(tmp_path / "l.db"), Binary(elf_pair[1]), LayoutOnlyModel(), log=lambda *_: None,
-                    timeout=60)
-    res = c.run()
-    assert res.status == "stalled" and res.coverage.functions_done == 0
-    reasons = [r["note"] for r in c.con.execute("SELECT note FROM transitions WHERE note LIKE '%layout%'")]
-    assert reasons
+    from maid.validator import Validator
+    from maid.verify import review
+
+    b = Binary(elf_pair[1])
+    store = EvidenceStore(connect(str(tmp_path / "l.db")), b.sha256)
+    f = next(i for i in inventory(b) if i.kind == "func")
+    ev = Tools(b, store).disasm_range(f.lo, f.hi)
+    header = store.get(ev[0])["text"].splitlines()[0]
+    claim = {"claim": f"Function {f.name} occupies [{f.lo:#x}, {f.hi:#x}).", "kind": "data",
+             "confidence": "high", "cites": [{"ev": ev[0], "quote": header}]}
+    task = {"id": 1, "kind": "func", "lo": f.lo, "hi": f.hi, "attempts": 1}
+    thread = [{"kind": "claim", "body": {"attempt": 1, "claim": claim}},
+              {"kind": "evidence", "body": {"attempt": 1, "ev": ev}}]
+    ok, reasons, _, _ = review(task, thread, store, Validator(store))
+    assert not ok and any("layout" in r for r in reasons)
 
 
 class ExplodingModel(HeuristicModel):

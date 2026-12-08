@@ -22,6 +22,9 @@ SYSTEM = (
     "record; give addr as the instruction or string address the quote is on. Write addresses as 0x hex, "
     "function names as sub_XXXX or `name`, imports as name@plt, string literals in double quotes. "
     "Never state anything the evidence does not show. Prefer several short claims over one long one. "
+    "Do not narrate single instructions (\"pushes rbx\", \"compares edi to 1\"): say what the code does "
+    "as a whole, what it calls with which strings or arguments, what it returns, and its likely purpose. "
+    "At most 8 claims per task. "
     'Set "next" to "done" when the task question is answered.\n'
     "Example. Evidence:\n"
     "[ev:0a1b2c3d4e5f] disasm.range ...\n"
@@ -117,7 +120,8 @@ def build_messages(ctx: TaskContext) -> list[dict]:
     if ctx.feedback:
         parts.append(f"FEEDBACK FROM REVIEW (fix these):\n{ctx.feedback}")
     if ctx.notes:
-        parts.append("VALIDATED NOTES (already proven; do not repeat):\n" + "\n".join(ctx.notes)[:6000])
+        parts.append("ALREADY PROVEN (calls, references and layout are covered; do not repeat them, build on "
+                     "them):\n" + "\n".join(ctx.notes)[:6000])
     budget = PROMPT_BUDGET_CHARS
     previews = []
     for ev in reversed(ctx.evidence):  # newest first gets the budget

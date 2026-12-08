@@ -21,6 +21,8 @@ from dataclasses import asdict, dataclass
 from .binary import Binary
 from .db import from_db
 
+CALL_QUOTE_RE = re.compile(r"^(0x[0-9a-f]+): call (0x[0-9a-f]+)\b")
+CALLED_BY_RE = re.compile(r"^`?(\S+?)`? is called (?:\w+ )?by `?(\S+?)`? at")
 CALL_RE = re.compile(r"^`?(\S+?)`? calls `?(\S+?)`? at (0x[0-9a-f]+)")
 
 
@@ -73,11 +75,23 @@ def score(con: sqlite3.Connection, truth_path: str, elapsed: float | None = None
     # maid's verified call claims, mapped back to addresses through the inventory.
     names = {r["name"]: from_db(r["lo"]) for r in con.execute("SELECT name, lo FROM inventory WHERE kind='func'")}
     found_edges = set()
-    for r in con.execute("SELECT text FROM evidence WHERE tool='note.write'"):
+    task_rng = {r["id"]: (from_db(r["lo"]), from_db(r["hi"]))
+                for r in con.execute("SELECT id, lo, hi FROM tasks WHERE kind='func'")}
+    for r in con.execute("SELECT text, args, result FROM evidence WHERE tool='note.write'"):
+        rng = task_rng.get(json.loads(r["args"]).get("task"))
         m = CALL_RE.match(r["text"])
         if m and m[1] in names and m[2] in names:
             found_edges.add((names[m[1]], names[m[2]]))
-
+        m = CALLED_BY_RE.match(r["text"])
+        if m and m[1] in names and m[2] in names:
+            found_edges.add((names[m[2]], names[m[1]]))
+        if rng is None:
+            continue
+        # however the claim is worded, a verified citation of a direct call is a call edge
+        for ci in json.loads(r["result"]).get("cites", []):
+            q = CALL_QUOTE_RE.match(ci.get("quote", "").strip())
+            if q and rng[0] <= int(q[1], 16) < rng[1]:
+                found_edges.add((rng[0], int(q[2], 16)))
     acc = rej = steps = 0
     for r in con.execute("SELECT kind, body FROM thread WHERE kind IN ('claim', 'rejected')"):
         if r["kind"] == "claim":

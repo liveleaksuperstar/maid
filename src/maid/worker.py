@@ -129,8 +129,19 @@ class Worker(threading.Thread):
         model = RULES if trivial_region(self.binary, task) else self.model
         board.post(task["id"], self.name, "comment", {"attempt": attempt, "text": f"claimed by {self.name}",
                                                       "model": getattr(model, "name", "?")})
-        res = run_agent(ctx, model, validator,
-                        heartbeat=lambda: board.heartbeat(task["id"], self.name, self.lease))
+        beat = lambda: board.heartbeat(task["id"], self.name, self.lease)  # noqa: E731
+        # Tools think: the rules write every mechanical claim (calls, references, strings, layout) first.
+        # The model then sees those as proven notes and adds what needs judgement: behaviour, purpose,
+        # names. The call graph never depends on the model remembering to mention a call.
+        res = run_agent(ctx, RULES, validator, heartbeat=beat)
+        if type(model) is not HeuristicModel:  # a real model (or a test double) adds its own claims
+            ctx.heuristic_done = False
+            more = run_agent(ctx, model, validator, heartbeat=beat)
+            seen = {c["claim"] for c in res.accepted}
+            res.accepted += [c for c in more.accepted if c["claim"] not in seen]
+            res.rejected += more.rejected
+            res.tool_errors += more.tool_errors
+            res.steps += more.steps
         board.post(task["id"], self.name, "evidence", {"attempt": attempt, "ev": ctx.evidence})
         for c in res.accepted:
             board.post(task["id"], self.name, "claim", {"attempt": attempt, "claim": c})

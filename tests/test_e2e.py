@@ -81,12 +81,14 @@ class LiarModel:
 
 def test_lying_model_never_reaches_report(elf_pair, tmp_path):
     _, c, res = run(elf_pair[1], tmp_path, model=LiarModel(), timeout=60)
-    assert res.status == "stalled"
-    assert res.coverage.blocked  # triage could not be verified, so the loop stops honestly
+    # the rules still carry coverage; every one of the model's inventions is rejected
+    assert res.status == "complete"
     md, _ = write(c.con, str(tmp_path / "out"))
     assert "RC4" not in open(md).read()
     rejected = c.con.execute("SELECT COUNT(*) n FROM thread WHERE kind='rejected'").fetchone()["n"]
     assert rejected > 0
+    notes = c.con.execute("SELECT COUNT(*) n FROM evidence WHERE tool='note.write' AND text LIKE '%RC4%'")
+    assert notes.fetchone()["n"] == 0
 
 
 class CrashOnceModel(HeuristicModel):

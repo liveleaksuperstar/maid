@@ -35,7 +35,7 @@ class OpenAICompatModel:
         base_url: str = "http://127.0.0.1:8080/v1",
         model: str = "qwen3.5-4b",
         api_key: str | None = None,
-        timeout: float = 180,
+        timeout: float = 600,  # a single-slot local server queues requests from all workers
         temperature: float = 0.2,
         max_tokens: int = 1024,
     ):
