@@ -58,6 +58,9 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     map to capabilities (network, process injection, anti-debug, registry...) as hypotheses.
 14. **Object files**: ELF relocations against the object's own symbols, section symbols
     included, are resolved, so strings and static calls show up in `.o` disassembly.
+15. **Runtime stubs ate model time.** gcc/glibc start-up stubs are named by rule from the import
+    each references, _start yields main, and the model skips them. i386 PIC code now resolves
+    GOT-relative references (get-PC thunk tracking), so 32-bit PIE strings and imports show.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -67,10 +70,12 @@ Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server s
 | 2 (rules first) | 431 s | 12/12 | 1.0 | 0.969 |
 | 3 (interpret only) | 240 s | 12/12 | 1.0 | 0.976 |
 | 4 (idioms, rule-only enumerations) | 200 s | 12/12 | 1.0 | 0.992 |
+| 5 (runtime stubs by rule) | 132 s | 12/12 | 1.0 | 1.000 |
 
 Run 4 named djb2 correctly and the model built on it ("implements a DJB2 string hash ...,
-returns 0x1505 if the string is empty"). Remaining weakness: the model still spends steps on
-compiler runtime stubs (register_tm_clones and friends) and describes them clumsily.
+returns 0x1505 if the string is empty"). Run 5 skips runtime stubs: 28 model steps, no rejected
+citations. Remaining weakness: branch logic in main is sometimes misread (which path prints
+usage), which the judge only partly catches; a decompiler view would help.
 
 ## Open items
 
