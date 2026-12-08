@@ -34,6 +34,7 @@ ALLOWED = {
     (REVIEW, BACKLOG),  # reject, rework
     (REVIEW, BLOCKED),  # out of rework rounds
     (BLOCKED, BACKLOG),  # --retry-blocked on resume
+    (BACKLOG, BLOCKED),  # every dependency is blocked: nothing to work from
 }
 
 
@@ -170,6 +171,41 @@ class Board:
                                        "rework": 0}, "retried after restart")
                     out["blocked"] += 1
         return out
+
+    def release_blocked_deps(self) -> list[tuple[int, list[int]]]:
+        """A Backlog task waiting on a Blocked dependency would wait forever (docs/REVIEW.md R1).
+        Drop those dependencies and record them in the payload as `missing`, so a module or a
+        specialist runs on the members that are Done and says which are not. A task whose every
+        dependency is Blocked has nothing to work from and becomes Blocked itself; the loop repeats
+        so the release carries up through modules of modules. Returns (task, missing deps)."""
+        out = []
+        with tx(self.con):
+            while True:
+                rows = self.con.execute(
+                    "SELECT t.id, t.payload, group_concat(d.dep_id) AS gone FROM tasks t"
+                    " JOIN task_deps d ON d.task_id=t.id JOIN tasks p ON p.id=d.dep_id"
+                    " WHERE t.state='backlog' AND p.state='blocked' GROUP BY t.id").fetchall()
+                if not rows:
+                    return out
+                for row in rows:
+                    gone = sorted(int(x) for x in row["gone"].split(","))
+                    payload = json.loads(row["payload"] or "{}")
+                    payload["missing"] = sorted(set(payload.get("missing") or []) | set(gone))
+                    marks = ",".join("?" * len(gone))
+                    self.con.execute(f"DELETE FROM task_deps WHERE task_id=? AND dep_id IN ({marks})",
+                                     (row["id"], *gone))
+                    left = self.con.execute("SELECT COUNT(*) FROM task_deps WHERE task_id=?", (row["id"],)).fetchone()[0]
+                    members = payload.get("members")
+                    if not left and (members is None or set(members) <= set(payload["missing"])):
+                        self._move_locked(row["id"], BACKLOG, BLOCKED, "coordinator", "1=1", (),
+                                          {"payload": json.dumps(payload)},
+                                          f"every dependency is blocked: {', '.join(map(str, gone))}")
+                    else:
+                        self.con.execute("UPDATE tasks SET payload=?, updated=? WHERE id=?",
+                                         (json.dumps(payload), time.time(), row["id"]))
+                        self._log(row["id"], BACKLOG, BACKLOG, "coordinator",
+                                  f"runs without blocked dependencies {', '.join(map(str, gone))}")
+                    out.append((row["id"], gone))
 
     # ---------------------------------------------------------------- review
     def claim_review(self, reviewer: str, lease: float) -> dict | None:

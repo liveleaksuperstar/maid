@@ -280,7 +280,10 @@ ledger.py keeps two binary-wide tables next to the board.
 | C7 | every data object that code refers to is Done |
 
 A run ends `complete` when all hold, `stalled` when only Blocked work remains (the report
-lists it), or `timeout`.
+lists it), `timeout`, or `interrupted` (Ctrl-C; the report is still written). A task waiting on
+a Blocked dependency does not wait forever: a module or specialist drops that dependency, runs
+on the members that are Done, and its card and the report name the missing members; a task
+whose every dependency is Blocked becomes Blocked itself.
 
 ## Models and memory
 

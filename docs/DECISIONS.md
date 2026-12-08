@@ -576,6 +576,13 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   claims. A strings task with no strings now claims that (it used to go Blocked). Not done yet:
   moving every rule off rendered text onto `result` (about 60 parse sites in heuristic.py); the
   guard and the full-pipeline fuzz test bound the damage until then.
+- **R1.** A Backlog task whose dependency is Blocked used to wait forever, and with modules the
+  run never ended. `Board.release_blocked_deps` (called each coordinator turn) drops such
+  dependencies and records them as `missing` in the payload; the module runs on the members that
+  are Done and its card says which are missing. A task whose every dependency is Blocked becomes
+  Blocked, and the release carries up through modules of modules. The report lists blocked tasks
+  and the summaries written without them. Ctrl-C ends the run as `interrupted` and the report is
+  still written.
 
 ## Open items
 
