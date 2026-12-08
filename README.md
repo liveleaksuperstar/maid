@@ -149,6 +149,7 @@ The loop ends with status `complete` only when all of these hold:
 | C4 | every executable byte lies in a Done func or region task (byte coverage 100%) |
 | C5 | the rollup is Done |
 | C6 | no task is Blocked |
+| C7 | every data object code refers to (globals, tables; not strings or import slots) is Done |
 
 If only Blocked tasks remain, the loop stops with `stalled` and the report lists what could
 not be verified, rather than pretending. `--timeout` gives `timeout`.
