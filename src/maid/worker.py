@@ -215,6 +215,7 @@ class Worker(threading.Thread):
             res.dropped += more.dropped
             res.tool_errors += more.tool_errors
             res.steps += more.steps
+            res.repeats += more.repeats
         board.post(task["id"], self.name, "evidence", {"attempt": attempt, "ev": ctx.evidence})
         for c in res.accepted:
             board.post(task["id"], self.name, "claim", {"attempt": attempt, "claim": c,
@@ -227,6 +228,7 @@ class Worker(threading.Thread):
             board.post(task["id"], self.name, "error", {"attempt": attempt, "error": e})
         board.submit(task["id"], self.name, {
             "attempt": attempt, "accepted": len(res.accepted), "rejected": len(res.rejected), "steps": res.steps,
+            "repeats": res.repeats,
             "inventory": _inventory(tools, ctx) if task["kind"] == "sweep" else None,
         })
 

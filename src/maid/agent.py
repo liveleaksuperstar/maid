@@ -7,6 +7,8 @@ Rejected claims go back to the model once with the validator's errors, then are 
 
 from __future__ import annotations
 
+import json
+
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -42,6 +44,7 @@ SYSTEM = (
 )
 PROMPT_BUDGET_CHARS = 16000  # roughly 4K tokens of working set, per the design doc
 MAX_STEPS = 6
+MAX_REPEATS = 2  # tool calls that bring nothing new before tools are closed for the task
 
 
 @dataclass
@@ -58,6 +61,7 @@ class TaskContext:
     heuristic_done: bool = False  # used by HeuristicModel
     kinds: tuple[str, ...] = KINDS  # claim kinds this step may emit
     max_claims: int = 8
+    tools_closed: bool = False  # set by the stall breaker: the model must submit claims now
 
     def add(self, ids: list[str]) -> None:
         for i in ids:
@@ -120,7 +124,10 @@ def action_schema(allowed_tools: list[str], ev_ids: list[str], kinds: tuple[str,
 
 def build_messages(ctx: TaskContext) -> list[dict]:
     parts = [f"TASK: {ctx.card}"]
-    if ctx.allowed_tools:
+    if ctx.tools_closed:
+        parts.append("Tool calls are closed for this task: everything you asked for is in EVIDENCE. "
+                     "Submit claims now.")
+    elif ctx.allowed_tools:
         parts.append("TOOLS you may call: " + ", ".join(ctx.allowed_tools))
     if ctx.feedback:
         parts.append(f"FEEDBACK FROM REVIEW (fix these):\n{ctx.feedback}")
@@ -153,15 +160,18 @@ class AgentResult:
     dropped: list[dict] = field(default_factory=list)  # out of scope for the step, not a citation failure
     tool_errors: list[str] = field(default_factory=list)
     steps: int = 0
+    repeats: int = 0  # tool calls that brought no new evidence
 
 
 def run_agent(ctx: TaskContext, model: Any, validator: Validator,
               heartbeat: Callable[[], None] = lambda: None, max_steps: int = MAX_STEPS) -> AgentResult:
     res = AgentResult()
+    seen: dict[str, list[str]] = {}  # tool call -> the evidence it returned
     for _ in range(max_steps):
         res.steps += 1
         heartbeat()
-        schema = action_schema(ctx.allowed_tools, list(ctx.evidence), ctx.kinds, ctx.max_claims)
+        tools = [] if ctx.tools_closed else ctx.allowed_tools
+        schema = action_schema(tools, list(ctx.evidence), ctx.kinds, ctx.max_claims)
         try:
             out = model.act(build_messages(ctx), schema, ctx)
         except ModelUnavailable:
@@ -170,11 +180,7 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
             res.tool_errors.append(str(e))
             break
         if "tool" in out:
-            try:
-                ctx.add(ctx.tools.call(out.get("tool"), out.get("args") or {}))
-            except ToolError as e:
-                res.tool_errors.append(str(e))
-                ctx.feedback = f"Tool error: {e}"
+            _tool_step(ctx, out, seen, res)
             continue
         claims = out.get("claims") or []
         if getattr(model, "name", "") != "heuristic":  # the cap is for models; rules may write more
@@ -198,6 +204,42 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         if out.get("next") == "done":
             break
     return res
+
+
+def _tool_step(ctx: TaskContext, out: dict, seen: dict[str, list[str]], res: AgentResult) -> None:
+    """Run one tool call, unless it repeats one already made; close tools after MAX_REPEATS repeats.
+
+    Evidence IDs are content-addressed, so a call whose records the task already holds adds nothing.
+    Long runs of such calls are the strongest failure signal in agentic RE studies: the model is
+    circling instead of concluding. maid tells it what it already has, and then makes it conclude.
+    """
+    if ctx.tools_closed:  # a backend that ignores the schema: count it, the step budget ends the loop
+        res.repeats += 1
+        ctx.feedback = "Tool calls are closed for this task. Submit claims from the evidence you have."
+        return
+    key = json.dumps([out.get("tool"), out.get("args") or {}], sort_keys=True, default=str)
+    ids = seen.get(key)
+    if ids is None:
+        try:
+            ids = ctx.tools.call(out.get("tool"), out.get("args") or {})
+        except ToolError as e:
+            res.tool_errors.append(str(e))
+            ctx.feedback = f"Tool error: {e}"
+            res.repeats += 1  # a failing call is no progress either
+            ctx.tools_closed = res.repeats >= MAX_REPEATS
+            return
+        seen[key] = ids
+    new = [i for i in ids if i not in ctx.evidence]
+    if new:
+        ctx.add(new)
+        ctx.feedback = ""
+        return
+    res.repeats += 1
+    held = ", ".join(ids) or "nothing new"
+    ctx.feedback = f"You already have {held}: it is in EVIDENCE. Do not call it again; use it."
+    if res.repeats >= MAX_REPEATS:
+        ctx.tools_closed = True
+        ctx.feedback += " Tool calls are now closed for this task: submit claims."
 
 
 def _repoint(ctx: TaskContext, claim: Any) -> tuple[Any, list[str]]:

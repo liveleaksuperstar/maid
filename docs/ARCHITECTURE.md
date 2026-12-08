@@ -132,7 +132,9 @@ For each task the worker:
 
 The model's reply must match a JSON schema built from live state: either a tool call from a
 fixed list, or a batch of claims whose `ev` fields are restricted to the evidence IDs the task
-holds. Before validation, code drops claims that repeat or paraphrase a proven claim, or that
+holds. A tool call the task already made is answered from a cache with "you already have
+ev:X", since evidence IDs are content-addressed; after two calls that bring nothing new, tool
+calls leave the schema and the model must submit claims (the stall breaker). Before validation, code drops claims that repeat or paraphrase a proven claim, or that
 only narrate a single instruction, and moves a cite whose quote sits in a different record of
 the task's working set to that record.
 

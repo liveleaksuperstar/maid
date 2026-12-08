@@ -287,6 +287,13 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     claims, and functions that run or call a check and exit on a branch (exit-family calls only,
     so stack-canary failures do not count).
 
+49. **Stall breaker (related work P1).** Studies of LLM reverse-engineering agents found long runs
+    of repeated low-level tool calls to be the strongest failure signal. The agent loop caches
+    each tool call; a repeat, or any call whose records the task already holds, gets "you already
+    have ev:X" instead of new output. After two such calls (failing calls count too) the tools
+    leave the schema and the prompt says to submit claims. A backend that ignores the schema is
+    refused the same way until the step budget ends. Each submission records its repeat count.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

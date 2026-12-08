@@ -288,3 +288,37 @@ def test_windows_x64_arguments_are_rcx_rdx_r8_r9():
     sysv = [c["claim"] for c in HeuristicModel._fields("sub_1000", recs, arg_regs=SYSV_ARGS)]
     assert any("treats rcx" in c for c in win) and not any("rdi" in c for c in win), win
     assert any("treats rdi" in c for c in sysv) and any("with its rdi in rcx" in c for c in sysv), sysv
+
+
+def test_stall_breaker_closes_tools_after_repeats(elf_pair, tmp_path):
+    """A model that keeps asking for the same tool output is told it has it, then must conclude."""
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    call = {"tool": "data.read", "args": {"addr": f"{main.lo:#x}", "size": 16}}
+    runs = []
+    real = tools.call
+    tools.call = lambda *a, **k: runs.append(a) or real(*a, **k)
+
+    class Looper(Scripted):
+        def act(self, messages, schema, ctx):
+            self.seen.append((messages, schema))
+            if len(schema["anyOf"]) > 1:  # tools still offered: loop on the same call
+                return call
+            return {"claims": [], "next": "done"}
+
+    model = Looper([])
+    res = run_agent(ctx, model, Validator(store, b.known_names()))
+    assert res.steps == 4 and res.repeats == 2, (res.steps, res.repeats)
+    assert len(runs) == 1  # the repeats were answered from the cache, not run again
+    assert "You already have ev:" in model.seen[2][0][-1]["content"]
+    assert "Tool calls are closed" in model.seen[3][0][-1]["content"]
+    assert len(model.seen[3][1]["anyOf"]) == 1  # the schema offers only a claim batch
+
+
+def test_stall_breaker_holds_when_the_backend_ignores_the_schema(elf_pair, tmp_path):
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    model = Scripted([{"tool": "data.read", "args": {"addr": f"{main.lo:#x}", "size": 16}}] * 6)
+    res = run_agent(ctx, model, Validator(store))
+    # one real call, two repeats close the tools, three more calls are refused without running
+    assert ctx.tools_closed and res.repeats == 5 and res.steps == 6 and not res.tool_errors
