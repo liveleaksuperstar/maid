@@ -169,7 +169,7 @@ def test_mcp_proposal_is_checked(run):
         m._workspace = m_ws
 
 
-def test_ghidra_verdict_file(run, user, tmp_path):
+def test_ghidra_verdict_file(run, user, tmp_path, capsys):
     db, binary, _ = run
     con = connect(db)
     c = _func_claim(db, binary)
@@ -188,6 +188,14 @@ def test_ghidra_verdict_file(run, user, tmp_path):
     bad = tmp_path / "bad.jsonl"
     bad.write_text(json.dumps(dict(line, claim="c:ffffffffffff")) + "\n")
     assert cli(["feedback", "import", str(bad), "--db", db]) == 2
+    # one typo does not hold back the good lines around it
+    mixed = tmp_path / "mixed.jsonl"
+    mixed.write_text(json.dumps(dict(line, claim="c:ffffffffffff")) + "\nnot json\n"
+                     + json.dumps(dict(line, verdict="wrong", why="second look")) + "\n")
+    assert cli(["feedback", "import", str(mixed), "--db", db]) == 0
+    assert feedback.applied(con)[c["id"]]["why"] == "second look"
+    err = capsys.readouterr().err
+    assert "skipped line 1" in err and "skipped line 2" in err
 
 
 def test_verdicts_are_accuracy_grades(run, user, tmp_path):

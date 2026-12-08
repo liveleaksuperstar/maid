@@ -56,8 +56,14 @@ analyzeHeadless /tmp/ghproj p -import ./prog -scriptPath integrations/ghidra \
 Ghidra rebases position-independent images (a PIE to 0x100000); the report carries maid's
 image base, and the import moves every address by the difference.
 
-Status: `maid_mark.py` is new and has not yet been run in Ghidra. The export and import scripts
-run in Ghidra 11.0.3 headless (with JDK 17: set `JAVA_HOME`). On the test
+Inside a region that holds several functions (a `.plt` of stubs), the list narrows to the
+claims that name the stub under the cursor, by address or name. Headless, the script refuses a
+claim ID that is not in the report; `maid feedback import` skips a bad line (and says which)
+and applies the rest.
+
+Status: `maid_mark.py` ran headless in Ghidra 11.0.3 (JDK 17) on the stripped test program:
+77 claims over 16 functions, the PIE rebase handled, the verdict line correct, and the import
+refused without the terminal code. The export and import scripts run in Ghidra 11.0.3 headless (with JDK 17: set `JAVA_HOME`). On the test
 program the export gives 8 functions and maid imports the 7 it also finds (the eighth is the
 PLT, a region in maid); the import comments 11 locations at the rebased addresses and applies a
 proposed name. On curl: 163 functions exported in 33 s, all 163 imported, run complete, no

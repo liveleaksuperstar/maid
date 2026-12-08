@@ -43,19 +43,34 @@ def verdict_path(path):
     return base + ".verdicts.jsonl"
 
 
+def all_claims(report):
+    """(task, claim) for every claim with an ID, kept and struck (not the analyst's own corrections)."""
+    for t in report["tasks"]:
+        for c in (t.get("claims") or []) + (t.get("disputed") or []):
+            if c.get("id") and "/" not in c["id"]:
+                yield t, c
+
+
 def claims_at(report, delta):
-    """Every claim of the tasks covering the cursor's function (or address), kept and struck."""
+    """The claims about the cursor's function: the task that starts there; else, inside a task that
+    covers more (a .plt region holding many stubs), only its claims that name this stub's address
+    or name, or all of them when none does."""
     f = getFunctionContaining(currentAddress)
     where = (f.getEntryPoint() if f is not None else currentAddress).getOffset() - delta
-    out = []
-    for t in report["tasks"]:
+    exact, inside = [], []
+    for t, c in all_claims(report):
         lo, hi = t.get("lo"), t.get("hi")
-        if lo is None or not (lo == where or (hi is not None and lo <= where < hi)):
-            continue
-        for c in (t.get("claims") or []) + (t.get("disputed") or []):
-            if c.get("id") and "/" not in c["id"]:  # not the analyst's own corrections
-                out.append((t, c))
-    return f, out
+        if lo == where:
+            exact.append((t, c))
+        elif lo is not None and hi is not None and lo <= where < hi:
+            inside.append((t, c))
+    if exact:
+        return f, exact
+    marks = ["%#x" % where]
+    if f is not None:
+        marks.append(f.getName())
+    named = [(t, c) for t, c in inside if any(m in c["claim"] for m in marks)]
+    return f, named or inside
 
 
 def optional(question, default=" "):
@@ -85,6 +100,9 @@ def main():
         name = args[5] if len(args) > 5 else ""
         if verdict not in ("right", "wrong"):
             print("maid: the verdict must be right or wrong")
+            return
+        if cid not in [c["id"] for _, c in all_claims(report)]:
+            print("maid: %s is not a claim in this report; nothing recorded" % cid)
             return
     else:
         func, found = claims_at(report, delta)

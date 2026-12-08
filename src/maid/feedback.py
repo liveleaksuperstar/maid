@@ -353,9 +353,12 @@ def export(con: sqlite3.Connection) -> list[dict]:
     return out
 
 
-def read_file(path: str, sha: str) -> list[dict]:
-    """Verdict items from a Ghidra verdict file (JSON lines). Lines for another binary are refused."""
-    items = []
+def read_file(con: sqlite3.Connection, path: str, sha: str) -> tuple[list[dict], list[str]]:
+    """(good verdict items, one message per bad line) from a Ghidra verdict file (JSON lines). A bad
+    line (not JSON, another binary, a claim this run never made, a malformed field) is skipped and
+    reported, so one typo does not hold back every other verdict in the file."""
+    items, bad = [], []
+    cache = claims(con)
     with open(path, encoding="utf-8") as f:
         for n, line in enumerate(f, 1):
             if not line.strip():
@@ -363,14 +366,22 @@ def read_file(path: str, sha: str) -> list[dict]:
             try:
                 it = json.loads(line)
             except ValueError as e:
-                raise BadVerdict(f"line {n}: not JSON ({e})") from None
+                bad.append(f"line {n}: not JSON ({e})")
+                continue
             if not isinstance(it, dict):
-                raise BadVerdict(f"line {n}: not a verdict object")
+                bad.append(f"line {n}: not a verdict object")
+                continue
             if str(it.get("sha256", "")).lower() != sha.lower():
-                raise BadVerdict(f"line {n}: the verdict is for another binary (sha256 differs from the run's)")
+                bad.append(f"line {n}: the verdict is for another binary (sha256 differs from the run's)")
+                continue
+            try:
+                check(con, it, cache)
+            except BadVerdict as e:
+                bad.append(f"line {n}: {e}")
+                continue
             import hashlib
             items.append(dict(it, _line="file:" + hashlib.sha256(line.strip().encode()).hexdigest()[:24]))
-    return items
+    return items, bad
 
 
 __all__ = ["BadVerdict", "Refused", "VERDICTS", "annotate", "applied", "apply", "check", "claim_id", "claims",

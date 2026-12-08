@@ -339,7 +339,12 @@ def cmd_feedback(args) -> int:
             if not args.target:
                 print("maid: feedback import needs the verdict file Ghidra wrote", file=sys.stderr)
                 return 2
-            ids = feedback.propose(con, feedback.read_file(args.target, get_meta(con, "sha256") or ""), "ghidra")
+            items, bad = feedback.read_file(con, args.target, get_meta(con, "sha256") or "")
+            for msg in bad:
+                print(f"maid: skipped {feedback.plain(msg)}", file=sys.stderr)
+            if bad and not items:
+                return 2
+            ids = feedback.propose(con, items, "ghidra")
         elif ids is None:  # accept: every pending verdict
             ids = [r["id"] for r in feedback.rows(con, "pending")]
     except (feedback.BadVerdict, OSError) as e:
