@@ -89,3 +89,21 @@ def test_entities_must_be_paired_as_the_evidence_pairs_them(env):
     s_line = next(ln for ln in lines if '"Access denied"' in ln)
     fake = v.check(claim('`main` calls `strcmp`.', [{"ev": page, "quote": s_line.split("  ;")[0]}], "behavior"))
     assert not fake.ok
+
+
+def test_aes_named_on_the_sbox_alone_is_downgraded(tmp_path):
+    from maid.db import connect
+    from maid.evidence import EvidenceStore
+    from maid.validator import Validator
+    store = EvidenceStore(connect(str(tmp_path / "v.db")), "0" * 64)
+    ev = store.put("sig.match", "1", {}, "; signature scan (1 matches)\nmatch AES_SBOX (crypto: AES forward S-box) "
+                   "at 0x4000 in .rodata", [])
+    v = Validator(store)
+    named = {"claim": "This function implements AES encryption.", "kind": "identity", "confidence": "high",
+             "cites": [{"ev": ev, "quote": "match AES_SBOX"}]}
+    r = v.check(named)
+    assert r.ok and r.claim["kind"] == "hypothesis" and r.claim["confidence"] == "low", r
+    table = {"claim": "The function uses the AES forward S-box.", "kind": "identity", "confidence": "high",
+             "cites": [{"ev": ev, "quote": "match AES_SBOX"}]}
+    r = v.check(table)
+    assert r.ok and r.claim["kind"] == "identity", r

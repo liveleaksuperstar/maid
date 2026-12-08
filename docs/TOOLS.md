@@ -16,7 +16,7 @@ schema, and MCP clients call them with `maid_tool`. Addresses are `0x` hex strin
 | `disasm.range` | `start`, `end` | disassembly, paged. Calls, references and jumps are annotated with names (`<sub_401000>`, `<strcmp@plt>`, `<sig:AES_SBOX>`), strings, function-pointer tables and virtual-call candidates |
 | `cfg.view` | `addr` | the function containing addr as basic blocks, each ending in its branch condition ("if (eax != 0) goto B3 at 0x... else B2 at 0x..."), switch tables included |
 | `xrefs.to` | `addr` | every instruction that calls, jumps to or references addr, with the function it is in |
-| `sig.match` | `start`, `end` (optional) | known-algorithm constants found in the file or the range: AES S-boxes and T-tables, SHA-1/256/512, MD5, CRC-32, Blowfish, ChaCha/Salsa, TEA, Base64, FNV, UPX |
+| `sig.match` | `start`, `end` (optional) | known-algorithm constants found in the file or the range: AES (S-boxes, T-table, round constants, S-box built at run time), DES, SM4, Twofish, Camellia, Blowfish, ChaCha/Salsa, TEA/XTEA, RC5/RC6, SHA-1/256/512, SHA-3, BLAKE2, MD5, CRC-32/64, Adler-32, SipHash, xxHash, Murmur, CityHash, FNV, djb2, sdbm, Base64, UPX. High-entropy tables are also found XOR-masked with a 1-, 2- or 4-byte key (`AES_SBOX_XOR`, key in the description) |
 | `data.read` | `addr`, `size` (1 to 256) | a hex and ASCII dump, headed with the object's name, and the names of any pointers in it |
 
 Records written by maid itself, not callable by a model:

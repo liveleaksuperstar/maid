@@ -603,7 +603,7 @@ class Binary:
         with self._lock:
             if getattr(self, "_sig_hits", None) is None:
                 secs = [(x.name, x.addr, self.read(x.addr, x.size), x.exec) for x in self.sections if not x.nobits]
-                self._sig_hits = sigs.scan(secs)
+                self._sig_hits = sigs.scan(secs) + sigs.scan_masked(secs)
                 for name, insns in sw.items():
                     self._sig_hits += sigs.scan_code(insns, name)
                 self._sig_hits.sort(key=lambda h: (h[1], h[0].name))

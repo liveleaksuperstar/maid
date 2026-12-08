@@ -294,6 +294,19 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     leave the schema and the prompt says to submit claims. A backend that ignores the schema is
     refused the same way until the step budget ends. Each submission records its repeat count.
 
+50. **Crypto beyond exact tables (related work P2, first part).** 30 more constants (DES, SM4,
+    Twofish, Camellia, Keccak, BLAKE2, RC5/RC6, SipHash, xxHash, Murmur64A, CityHash, CRC-64,
+    AES round constants) and three code idioms (AES S-box computed with xtime 0x1b and affine
+    0x63, TEA rounds with shifts 4 and 5, Adler-32). Tables masked with a repeating 1-, 2- or
+    4-byte XOR key are found by the XOR of bytes s apart, which cancels any key of period s,
+    and the key is read back. Only high-entropy tables are searched masked: allowing every table
+    gave 270 masked hits on 751 system binaries, all false (CRC tables are linear, so a CRC table
+    XORed with a key is more of the same table); the restricted set gives none. Validator rule
+    5b fixes prototype bias: an identity or behavior claim that names AES on the S-box alone
+    (ARIA and Square share it), TEA or RC5 on the golden-ratio constant, or SHA-256 or BLAKE2s
+    on their shared initial state, is downgraded to a low hypothesis unless it cites a cue only
+    that algorithm has. Naming the table itself ("uses the AES forward S-box") is not affected.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

@@ -9,7 +9,9 @@ Rules, in order (from the design doc):
  4. Entities grounded: every address, sub_XXXX, quoted string literal and known symbol name
     written as `name` or name@plt in the claim text appears in at least one cited record.
  5. Kind fits evidence: an identity claim needs a sig.match record or two independent code
-    records; otherwise it is downgraded to hypothesis (not dropped).
+    records; otherwise it is downgraded to hypothesis (not dropped). 5b: an identity or behavior
+    claim that names an algorithm on a table other algorithms share (the AES S-box is also ARIA's
+    and Square's) without a cue only that algorithm has is downgraded to a low hypothesis.
  6. Bindings hold: "X at 0xADDR" needs X on the cited line for 0xADDR (a real call to strcmp
     cited for a claim about puts fails), and "calls X" needs a cited call or jump line naming X.
     Every entity can be in the evidence while the sentence still pairs them wrongly.
@@ -20,6 +22,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from . import sigs
 from .evidence import EvidenceStore
 
 KINDS = ("identity", "behavior", "data", "relation", "hypothesis")
@@ -27,6 +30,7 @@ CONFIDENCE = ("low", "medium", "high")
 INTERPRETIVE = ("behavior", "identity", "hypothesis")  # kinds that need judgement, not a direct read
 CODE_TOOLS = {"disasm.range", "cfg.view", "func.decompile"}
 MAX_CITES = 8
+SIG_NAME_RE = re.compile(r"(?:\bmatch |<sig:)([A-Z0-9_]+)\b")
 
 HEX_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")
 SUB_RE = re.compile(r"\bsub_([0-9a-fA-F]+)\b")
@@ -109,6 +113,17 @@ class Validator:
             return Verdict(False, claim, errors)
 
         notes = []
+        if claim["kind"] in ("identity", "behavior"):  # rule 5b: a table shared by several algorithms
+            rules = {m.removesuffix("_XOR") for r in recs if r["tool"] == "sig.match" or r["tool"] in CODE_TOOLS
+                     for m in SIG_NAME_RE.findall(r["text"])}
+            bare = text
+            for d in sigs.DESCRIPTIONS:  # the table's own name ("AES forward S-box") is not a claim of AES
+                bare = bare.replace(d, "")
+            alg = sigs.ambiguous(bare, rules) if rules else None
+            if alg:
+                claim["kind"], claim["confidence"] = "hypothesis", "low"
+                notes.append(f"names {alg} on a table other algorithms share; downgraded to hypothesis: cite a "
+                             f"cue only {alg} has, or name the family")
         if claim["kind"] == "identity":  # rule 5
             sig = any(r["tool"] == "sig.match" for r in recs)
             code = {r["ev_id"] for r in recs if r["tool"] in CODE_TOOLS}
