@@ -254,10 +254,21 @@ leads only to a fake internet.
    more) and a DNS server that answers every name with the INetSim address. The sample sees
    a working internet and every connection is recorded. Unknown ports are caught by a
    default-route catch-all on the sinkhole.
-3. **Host firewall** (nftables): default drop on `forward`; on `input` from the bridge, allow
-   only CAPE's result server port and the sinkhole; on `output`, the host itself may only send
-   to the result diode's transmit interface. Every dropped packet is logged and counted, and a
-   non-zero counter is an alarm (Layer 6).
+3. **Host firewall** (nftables), default drop in every chain, with only these exceptions:
+   - `forward`: nothing. The bridge is never routed.
+   - Host to guest, on the bridge only: new connections from the host to the current run's
+     guest IP on CAPE's agent port (8000/tcp by default), which CAPE uses to deliver the
+     sample, start the analysis and collect files.
+   - Guest to host, on the bridge only: new connections from the current guest IP to CAPE's
+     result server port (2042/tcp by default).
+   - Return traffic: `ct state established,related` for exactly those two flows, so replies
+     work in both directions.
+   - Host output on the physical side: only diode-OUT frames on its transmit interface.
+
+   The guest IP and ports are written into the ruleset per run, so a guest cannot talk to the
+   agent port of another VM. Every dropped packet is logged and counted, and a non-zero
+   counter is an alarm (Layer 6). The allowed agent and result-server flows are the only host
+   traffic the egress tripwire does not alarm on.
 4. **Separate firewall box** (an old PC or small appliance running OpenBSD with pf), between
    the detonation host's one copper port and nothing. Its rules are default drop in both
    directions. Different OS, different firewall code: a Linux netfilter bug does not open it.
@@ -315,7 +326,7 @@ blind them) and on a separate monitor box (slower, but outside the attacker's re
 | Unexpected process | Tetragon or Falco (eBPF) | any process starts under a QEMU or Firecracker user; any new process on the host that is not on the allowlist; any shell |
 | Unexpected exec or privilege change | auditd | `execve`, `setuid`, `ptrace`, `init_module`, `kexec_load` by anything outside the allowlist |
 | Unexpected file write | eBPF / fanotify | a VMM writes outside its own overlay and log paths; anything writes `/etc`, `/usr`, `/boot`, `~/.ssh` |
-| Host egress | nftables counters | the host itself sends any packet other than diode-OUT traffic, or any packet is dropped on the bridge-to-host path |
+| Host egress | nftables counters | the host itself sends any packet other than diode-OUT traffic and the per-run CAPE agent and result-server flows on the bridge, or any packet is dropped on the bridge-to-host path |
 | VMM health | libvirt events, dmesg | QEMU crashes, aborts, hits a seccomp kill, or the kernel logs a KVM warning, an oops or an MCE during a run. A crashed VMM is treated as a possible escape attempt, not a bug |
 | Canaries | inotify | fake credential files (`~/.aws/credentials`, an SSH key, a browser profile) that nothing legitimate ever reads are read |
 | Integrity | IMA / AIDE | any measured file changes |
@@ -514,9 +525,21 @@ image) and string decryption (break after the decrypt function returns, dump its
 Zero-days become n-days quickly once disclosed, and a sandbox host is a juicy target.
 
 - Host kernel, QEMU, libvirt, Firecracker and the firewall box are updated **before every
-  batch of runs**, by booting the host with the uplink connected only during that update
-  window (never with a VM running and never with samples on the disk), or by carrying
-  packages in through diode IN.
+  batch of runs**.
+- **A host that has ever run a sample never gets an uplink again.** An escape that persisted
+  without tripping anything survives stopping the VMs and deleting the samples, and an
+  uplink would hand it exactly the outside connection the cage exists to deny. Such a host is
+  updated in one of two ways only:
+  1. **Through diode IN.** Signed packages are downloaded and checked on the maid PC (or
+     another clean machine) and carried in one way. The detonation host installs them. This
+     keeps it offline, but it trusts a possibly compromised host to install honestly, so it
+     is for routine updates between scheduled reimages.
+  2. **Trusted recovery first.** Wipe and reinstall from known-good media
+     ([Layer 7](#layer-7-kill-switches-and-assume-breach-response), steps 2 and 3), so the
+     machine is clean again, then connect an uplink for updates, then disconnect it before any
+     sample comes near. This is the path for security-critical fixes such as a VM-escape
+     advisory, since a host that might already be compromised by that very bug cannot be
+     trusted to patch itself.
 - Subscribe to the security lists for QEMU, KVM (distro advisories), Firecracker, Xen if
   DRAKVUF is used, and CAPE. A critical VM-escape advisory **pauses all detonation** until
   patched.
@@ -585,7 +608,7 @@ the physical layers.
 6. **Human error is the most likely failure.** Plugging the detonation host into the home
    router "just for an update", copying a dump to the daily PC and double-clicking it, or
    moving a USB stick between machines bypasses every layer here. The procedure, the labels
-   and the rule "updates only with no samples on the disk" exist for this.
+   and the rule "no uplink for a host that has run samples, unless reimaged first" exist for this.
 7. **Lying traces.** A sample can feed CAPE's in-guest monitor false data. Provenance marks
    and the out-of-guest sources reduce this, but a claim resting on guest data alone can be
    wrong, and the report says so.
