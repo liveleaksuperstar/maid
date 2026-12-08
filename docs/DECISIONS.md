@@ -597,6 +597,11 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
 - **C4.** Strings in executable sections are kept where code references their start (six or
   more characters, not a function start) or where the run is at least 24 characters. On python3,
   gcc and git this adds no false strings.
+- **T1, clang.** The clang CI job found four rules tied to gcc's output, now fixed: flow tasks
+  follow tail calls (`jmp system@plt`, `jmp run_it`); an indirect tail call through a table of
+  function pointers (`jmp [rcx+rax*8]`) pairs with the table like an indirect call; and
+  `data.read` reads clang's relative string tables (`reltable.*`, int32 offsets from the table)
+  when two or more entries land exactly on string starts. The clang job is now blocking.
 
 ## Open items
 

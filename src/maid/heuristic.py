@@ -363,7 +363,9 @@ class HeuristicModel:
                 if vm:
                     virtual.append((r["ev_id"], quote, addr, vm[1], vm[2].split(", ")))
                     continue
-                if through_table or (insn.startswith("call") and not NAME_RE.search(note)
+                # an indirect tail call (`jmp [rcx+rax*8]`, clang -O1) dispatches like a call
+                ijmp = bool(re.match(r"(?:notrack )?jmp (?:(?:qword|dword) ptr )?(?:\[|[a-z]\w*$)", insn))
+                if through_table or ((insn.startswith("call") or ijmp) and not NAME_RE.search(note)
                                      and not CALL_TARGET_RE.match(insn)):
                     indirect.append((r["ev_id"], quote, addr))
         if header is None:

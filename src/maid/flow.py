@@ -184,7 +184,11 @@ class Tracer:
         for ins in insns[k:]:
             t = ins.text
             op = t.split(" ", 1)[0]
-            if ins.flow in ("call", "icall"):
+            # a tail call (jmp to another function or an import stub, clang -O1) hands its arguments on
+            # exactly as a call does, and ends this function's part of the path
+            tail = ins.flow in ("jump", "ijump") and not (ins.target is not None and f.lo <= ins.target < f.hi) \
+                and (ins.target is not None or callee_name(self.b, ins) is not None)
+            if ins.flow in ("call", "icall") or tail:
                 n = callee_name(self.b, ins)
                 hit = [r for r in self.args if r in regs]
                 if hit and (sk := lookup(n, SINKS)):
@@ -197,6 +201,8 @@ class Tracer:
                                              f"{ins.addr:#x} as {hit[0]}", hit[0], g.name, [ins.addr]))
                         gi = self._insns(g)
                         self._forward(g, gi, 0, {hit[0]}, set(), set(), depth + 1, src)
+                if tail:
+                    break
                 regs -= CALLER_SAVED
                 continue
             if op in ("ret", "retn"):
