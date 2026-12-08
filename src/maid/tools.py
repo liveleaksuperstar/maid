@@ -440,8 +440,24 @@ class Tools:
             if notes:
                 line += "  ; " + " ".join(notes)
             lines.append(line)
+        if not any("] -> " in ln for ln in lines[1:]):
+            lines += self._relative_table(addr, buf)
         return self.store.put("data.read", VERSION, {"addr": f"{addr:#x}", "size": size}, "\n".join(lines),
                               {"hex": buf.hex()}, addr, addr + len(buf))
+
+    def _relative_table(self, addr: int, buf: bytes) -> list[str]:
+        """A table of int32 offsets from its own start (clang -O1 turns `const char *names[]` into one,
+        `reltable.*`): entries that land exactly on the start of a string. Two or more must, or none
+        is reported, so ordinary integers are not read as offsets."""
+        starts = set(self.b._string_starts) if self.b.strings() is not None else set()
+        out = []
+        for off in range(0, len(buf) - 3, 4):
+            v = int.from_bytes(buf[off:off + 4], "little", signed=True)
+            t = addr + v
+            if v and t in starts:
+                s = self.b.string_at(t)
+                out.append(f'[{addr + off:#x}] -> "{escape(s[:60])}"  ; offset {v:#x} from the table at {addr:#x}')
+        return out if len(out) >= 2 else []
 
     def vm_handlers(self, dispatch: int) -> str:
         """An interpreter's dispatch, and each opcode's handler up to its first jump or return."""
