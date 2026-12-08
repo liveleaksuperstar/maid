@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .agent import TaskContext
-from .tools import Tools
+from .tools import ToolError, Tools
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,16 @@ def _sigs(tools: Tools, t: dict) -> list[str]:
     ev = tools.sig_match(t["lo"], t["hi"])
     rec = tools.store.get(ev)
     return [ev] if rec and rec["result"] else []
+
+
+def _cfg(tools: Tools, t: dict) -> list[str]:
+    """The control-flow view, when the function branches: conditions read by code, not the model."""
+    if not any(i.flow == "cjump" for i in tools.b.decode(t["lo"], t["hi"])):
+        return []
+    try:
+        return [tools.cfg_view(t["lo"])]
+    except ToolError:
+        return []
 
 
 KINDS: dict[str, KindSpec] = {
@@ -60,9 +70,11 @@ KINDS: dict[str, KindSpec] = {
     "func": KindSpec(
         lambda t: (f"Explain function {t['payload'].get('name')} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
                    "calls, which strings and data it uses, who calls it, and what it most likely does. If the "
-                   "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim."),
-        lambda tools, t: tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t),
-        ("disasm.range", "xrefs.to", "data.read", "strings.find", "sig.match"),
+                   "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
+                   "line: it already states each condition."),
+        lambda tools, t: (tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
+                          + _cfg(tools, t)),
+        ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match"),
     ),
     "region": KindSpec(
         lambda t: (f"Classify the non-function region {t['payload'].get('name')} at [{_hx(t['lo'])}, "

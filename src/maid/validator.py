@@ -22,7 +22,7 @@ from .evidence import EvidenceStore
 KINDS = ("identity", "behavior", "data", "relation", "hypothesis")
 CONFIDENCE = ("low", "medium", "high")
 INTERPRETIVE = ("behavior", "identity", "hypothesis")  # kinds that need judgement, not a direct read
-CODE_TOOLS = {"disasm.range", "func.decompile"}
+CODE_TOOLS = {"disasm.range", "cfg.view", "func.decompile"}
 MAX_CITES = 8
 
 HEX_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")

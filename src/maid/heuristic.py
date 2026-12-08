@@ -204,6 +204,41 @@ class HeuristicModel:
                 cites.append(_cite(header[0], header[1]))
             out.insert(1, _claim(f"{disp} uses the {m[3]} ({m[1]}) at {m[4]}.", "identity", cites, "medium"))
         out[1:1] = self._runtime(header, disp, recs)
+        out += self._branches(disp, recs)  # after calls and strings, so a cap never drops the call graph
+        return out
+
+    @staticmethod
+    def _branches(disp, recs, limit: int = 4):
+        """Branch logic read from cfg.view: which condition leads to which call or return."""
+        out = []
+        for r in recs:
+            if r["tool"] != "cfg.view":
+                continue
+            first: dict[str, str] = {}  # block -> first call / return line in it
+            block = None
+            for line in r["text"].splitlines():
+                h = re.match(r"^; (B\d+) at ", line)
+                if h:
+                    block = h[1]
+                elif block and block not in first and re.match(r"^0x[0-9a-f]+: (call |return)", line):
+                    first[block] = line
+            for line in r["text"].splitlines():
+                m = re.match(r"^(0x[0-9a-f]+): if \((.+)\) goto (B\d+) at (0x[0-9a-f]+) else (B\d+) at (0x[0-9a-f]+)$",
+                             line)
+                if not m or len(out) >= limit:
+                    continue
+                parts, cites = [], [_cite(r["ev_id"], line, m[1])]
+                for b, a, lead in ((m[3], m[4], f"when {m[2]} it goes to {m[4]}"),
+                                   (m[5], m[6], f"otherwise to {m[6]}" if first.get(m[3])
+                                    else f"when not ({m[2]}) it goes to {m[6]}")):
+                    ev = first.get(b)
+                    if ev:
+                        what = ev.split(": ", 1)[1]
+                        what = "returns" if what == "return" else what.replace("call ", "calls ", 1)
+                        parts.append(f"{lead}, which {what}")
+                        cites.append(_cite(r["ev_id"], ev, ev.split(":")[0]))
+                if parts:
+                    out.append(_claim(f"In {disp}, " + "; ".join(parts) + ".", "behavior", cites))
         return out
 
     @staticmethod

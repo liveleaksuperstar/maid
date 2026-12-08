@@ -6,7 +6,7 @@ match the spec, and every argument is checked here before anything runs.
 
 from __future__ import annotations
 
-from . import __version__
+from . import __version__, cfg
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
 from .inventory import exec_bytes, function_at, function_starting, inventory
@@ -37,6 +37,7 @@ TOOL_SPECS: dict[str, dict] = {
         "properties": {"start": HEX, "end": HEX},
         "additionalProperties": False,
     },
+    "cfg.view": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"], "additionalProperties": False},
     "xrefs.to": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"], "additionalProperties": False},
     "data.read": {
         "type": "object",
@@ -90,6 +91,8 @@ class Tools:
             return self.strings_find(sec, page)
         if name == "disasm.range":
             return self.disasm_range(_hex_arg(args, "start"), _hex_arg(args, "end"))
+        if name == "cfg.view":
+            return [self.cfg_view(_hex_arg(args, "addr"))]
         if name == "sig.match":
             if "start" in args or "end" in args:
                 return [self.sig_match(_hex_arg(args, "start"), _hex_arg(args, "end"))]
@@ -200,6 +203,26 @@ class Tools:
                 page[0].addr, page[-1].end,
             ))
         return ids
+
+    def cfg_view(self, addr: int) -> str:
+        """Basic blocks of the function containing addr, branches written as conditions."""
+        f = function_at(self.b, addr)
+        if f is None or f.kind != "func":
+            raise ToolError(f"{addr:#x} is not inside a known function")
+
+        def strings(ins):
+            out = []
+            for t in ins.refs:
+                s = self.b.string_at(t)
+                if s:
+                    out.append(escape(s[:80]))
+            return out
+
+        lines = cfg.render(self.b, f.lo, f.hi, f"function {f.name}", self.name, strings, self.render)
+        if not lines:
+            raise ToolError("nothing to analyse")
+        return self.store.put("cfg.view", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines),
+                              {"blocks": sum(1 for ln in lines if ln.startswith("; B"))}, f.lo, f.hi)
 
     def xrefs_to(self, addr: int) -> str:
         lines = [f"; references to {addr:#x}" + (f" <{self.name(addr)}>" if self.name(addr) else "")]

@@ -170,7 +170,10 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
                 res.tool_errors.append(str(e))
                 ctx.feedback = f"Tool error: {e}"
             continue
-        for claim in (out.get("claims") or [])[:ctx.max_claims]:
+        claims = out.get("claims") or []
+        if getattr(model, "name", "") != "heuristic":  # the cap is for models; rules may write more
+            claims = claims[:ctx.max_claims]
+        for claim in claims:
             gate = _gate(ctx, claim)
             if gate:  # outside what this step may say: dropped without a repair round
                 res.dropped.append({"claim": claim, "errors": [gate]})
