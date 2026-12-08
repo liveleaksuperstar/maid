@@ -454,7 +454,7 @@ the cap. On Linux, read free VRAM from sysfs
 KV cache do not fit.
 
 **Verify.** Unit tests with fake `vm_stat` and sysfs inputs; a manual check on the M2 that
-`maid serve --dry-run` for the 9B reports about 7 GiB needed, not 1.5.
+`maid serve --dry-run` for the 9B reports about 8 GiB needed (weights, KV cache, prompt cache, overhead), not 1.5.
 
 ### P2. maid's own process has no memory or time limit (Reproduced in part)
 
