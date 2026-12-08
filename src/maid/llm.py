@@ -66,6 +66,9 @@ class OpenAICompatModel:
         self.max_tokens = max_tokens
         self.retry_delays = RETRY_DELAYS
         self.session = requests.Session()
+        from .authority import is_local
+        if is_local(self.base_url):  # a local server: no proxy from the environment may sit in between
+            self.session.trust_env = False
         if api_key:
             self.session.headers["Authorization"] = f"Bearer {api_key}"
 
@@ -73,7 +76,7 @@ class OpenAICompatModel:
         """The server's /props (llama-server): model file, build, defaults; None when it has none."""
         root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
         try:
-            r = self.session.get(root + "/props", timeout=5)
+            r = self.session.get(root + "/props", timeout=5, allow_redirects=False)
             out = r.json() if r.ok else None
         except (requests.RequestException, ValueError):
             return None
@@ -83,7 +86,7 @@ class OpenAICompatModel:
         """Parallel request slots the server offers (llama-server /props), or None if unknown."""
         root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
         try:
-            r = self.session.get(root + "/props", timeout=5)
+            r = self.session.get(root + "/props", timeout=5, allow_redirects=False)
             n = r.json().get("total_slots") if r.ok else None
         except (requests.RequestException, ValueError, AttributeError):
             return None
@@ -119,7 +122,10 @@ class OpenAICompatModel:
         last: Exception | None = None
         for delay in (*self.retry_delays, None):
             try:
-                r = self.session.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout)
+                r = self.session.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout,
+                                      allow_redirects=False)
+                if r.is_redirect or 300 <= r.status_code < 400:  # the grant names this URL, not another
+                    raise ModelError(f"model server {self.base_url} redirected ({r.status_code}); refused")
                 if r.status_code < 500:
                     r.raise_for_status()
                     return r
