@@ -15,7 +15,8 @@ interprets; it never gets to invent a fact.
 - **Analysis:** full call graph, including function-pointer tables and C++ virtual calls;
   branch logic and switch tables; structure fields, pooled across functions; strings,
   imports, entropy, padding, overlay and resources; crypto and packer signatures; demangled
-  C++ names; collapsed junk-code clusters.
+  C++ names; collapsed junk-code clusters; Go function names from the pclntab, even when
+  stripped, with the Go runtime and standard library grouped into a few tasks.
 - **Malware triage:** timing, language, VM and debugger checks ranked by distance from the
   entry point, the checks that end the program, in-place XOR decode loops with a breakpoint
   address, and the most-called helpers.

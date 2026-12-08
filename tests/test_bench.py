@@ -128,3 +128,53 @@ def test_controls_skip_folders_and_keep_alike_names_apart(tmp_path, monkeypatch)
     rows = json.load(open(out / "bench.json"))
     assert [r["sample"] for r in rows] == ["x", "control-ls", "control-ls-2"]
     assert len(set(seen)) == 3
+
+
+def _report(*tasks):
+    """tasks: (kind, name, [(claim, [quotes])])"""
+    return {"tasks": [{"kind": k, "name": n, "claims": [{"claim": c, "cites": [{"quote": q} for q in qs]}
+                                                       for c, qs in claims]}
+                      for k, n, claims in tasks]}
+
+
+def _found(report, trait):
+    lumma = bench.load_families()["lumma"]
+    return next(t for t in bench.score(report, lumma)["traits"] if t["id"] == trait)["found"]
+
+
+def test_go_standard_library_claims_are_not_traits():
+    """The first Lumma run with a model scored ChaCha20 from Go's own runtime random generator
+    (internal/chacha8rand): every Go program has it, so it says nothing about the sample."""
+    runtime = _report(
+        ("func", "internal/chacha8rand.block", [("The function is used by the ChaCha20 state refill, in a loop.",
+                                                 ["0x40b000: rol eax, 0x10"])]),
+        ("func", "sub_476630", [("sub_476630 is called by ChaCha20 State Init and XORs in a loop.",
+                                 ["0x40af99: call 0x476630 (in internal/chacha8rand.(*State).Init)"])]),
+        ("library", "golib_401000", [("The 400 functions are Go runtime code: `internal/chacha8rand`.",
+                                      ["package internal/chacha8rand functions=6"])]))
+    assert not _found(runtime, "chacha20")
+    own = _report(("func", "main.decryptC2", [
+        ("main.decryptC2 loads the ChaCha20 constant and calls time.Sleep.",
+         ["0x401000: call runtime.makeslice", "0x401020: mov eax, 0x61707865"]),
+        ("main.decryptC2 XORs the buffer with the keystream in a loop.", ["0x401040: xor [rdi+rcx], al"])]))
+    assert _found(own, "chacha20")
+
+
+def test_crypto_traits_need_code_that_works_on_data():
+    """A constant in a string table, or code that only loads it, is not the trait: the claim must
+    come from the sample's code, cite an instruction, and the task must show the data being used."""
+    strings = _report(("strings", "all", [("The string `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/`"
+                                           " is the Base64 alphabet.", ["0x4c0000: ABCDEFGH"])]))
+    assert not _found(strings, "base64_xor")
+    no_insn = _report(("func", "sub_401000", [("sub_401000 decodes Base64 in a loop.", ["match BASE64_ALPHABET at 0x4c0000"])]))
+    assert not _found(no_insn, "base64_xor")
+    constant_only = _report(("func", "sub_401000", [("sub_401000 references the Base64 alphabet.",
+                                                     ["0x401004: lea rsi, [rip+0xbeef]"])]))
+    assert not _found(constant_only, "base64_xor")
+    used = _report(("func", "sub_401000", [
+        ("sub_401000 references the Base64 alphabet.", ["0x401004: lea rsi, [rip+0xbeef]"]),
+        ("sub_401000 has a decode loop that XORs each byte with 0x5a.", ["0x401010: xor byte [rax], 0x5a"])]))
+    assert _found(used, "base64_xor")
+    # traits without "evidence": "code" are scored as before (an import name in any claim)
+    imports = _report(("imports", "all", [("The sample imports WinHttpOpen.", ["WinHttpOpen"])]))
+    assert _found(imports, "http_c2")
