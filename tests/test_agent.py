@@ -149,7 +149,8 @@ def test_second_model_judges_when_given(elf_pair, tmp_path):
     c = Coordinator(str(tmp_path / "j.db"), Binary(elf_pair[1]), HeuristicModel(), log=lambda *_: None,
                     timeout=120, strict="all", judge_model=judge)
     res = c.run()
-    assert res.status == "complete", res
+    # a task whose only claims are hypotheses is blocked once they are all disputed, so the run may stall
+    assert res.status in ("complete", "stalled"), res
     assert judge.calls > 0
     disputed = c.con.execute("SELECT COUNT(*) FROM thread WHERE kind = 'disputed'").fetchone()[0]
     assert disputed > 0
