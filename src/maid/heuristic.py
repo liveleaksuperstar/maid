@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from . import anti, runtime
+from .authority import injection
 from .capabilities import capability_of
 
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
@@ -208,6 +209,12 @@ class HeuristicModel:
                 if m and len(m[2]) >= 6:
                     out.append(_claim(f'The string "{m[2]}" is stored at {m[1]}.', "data",
                                       [_cite(r["ev_id"], line, m[1])]))
+                    hit = injection(m[2])
+                    if hit and '"' not in hit:
+                        out.insert(0, _claim(
+                            f'The string at {m[1]} addresses an AI analyst ("{hit}"): the sample may try to '
+                            "steer a language model that reads it (prompt injection).",
+                            "hypothesis", [_cite(r["ev_id"], line, m[1])], "medium"))
         return out
 
     def _data(self, task, recs):

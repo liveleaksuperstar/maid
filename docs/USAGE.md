@@ -118,7 +118,27 @@ maid serve MODEL.gguf [--port 8080] [--gpu | --cpu] [--ctx 16384] [--cache-ram 5
 | `--allow-second` | allow a CPU model while another llama-server holds one in RAM |
 | `--dry-run` | print the plan and the command, start nothing |
 
-It exits with status 2 and a reason when the server would not fit.
+It exits with status 2 and a reason when the server would not fit. `--allow-second`, a
+larger `--cache-ram`, another `--server` binary or extra arguments go beyond the default plan:
+maid asks you on the terminal first (see `maid grant`), and exits with status 3 if you do not
+confirm.
+
+## maid grant, maid audit
+
+```bash
+maid grant ACTION      # allow one use of a user-only action, within 15 minutes
+maid audit             # check the audit log of user-only actions
+```
+
+Some actions belong to you alone: `execute-sample`, `sandbox-enable`, `memory-limits`,
+`big-model-pass`, `delete-data`, `ghidra-script` and `remote-endpoint`. When maid needs one it
+shows a six-digit code on the controlling terminal and waits for you to type it; a model, a
+script or a pipe on stdin cannot answer. For a run without a terminal (the MCP server, a
+scheduled job), run `maid grant ACTION` on a terminal first: it makes one signed grant for one
+use. Every request, grant, use and refusal goes to an append-only, hash-chained log
+(`~/.local/state/maid/audit.log`, or `$MAID_STATE_DIR`); `maid audit` reports any edited or
+removed line. Model endpoints that are not on this machine (`--endpoint`, `--judge-endpoint`,
+`--fallback-endpoint`) count as `remote-endpoint`.
 
 ## maid mcp
 

@@ -69,7 +69,7 @@ def test_bad_tool_call_is_reported_not_run(elf_pair, tmp_path):
     ctx = make_context(tools, task)
     model = Scripted([{"tool": "shell", "args": {"cmd": "rm -rf /"}}, {"claims": [], "next": "done"}])
     res = run_agent(ctx, model, Validator(store))
-    assert res.tool_errors and "unknown tool" in res.tool_errors[0]
+    assert res.tool_errors and "not offered" in res.tool_errors[0]
 
 
 def test_openai_backend_sends_schema_and_disables_thinking():

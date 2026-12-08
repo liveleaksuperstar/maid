@@ -18,6 +18,8 @@ from typing import Any, Protocol
 
 import requests
 
+from .authority import UNTRUSTED_NOTE, fence
+
 
 class Model(Protocol):
     name: str
@@ -43,7 +45,7 @@ RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)  # a restarting llama-server answers 503 whi
 
 JUDGE_SYSTEM = ("You check reverse-engineering claims against tool output. Answer supported=true only if the "
                 "evidence shows what the claim says. If the claim goes beyond the evidence, contradicts it, or "
-                "draws a conclusion the numbers do not support, answer false.")
+                "draws a conclusion the numbers do not support, answer false. " + UNTRUSTED_NOTE)
 
 
 class OpenAICompatModel:
@@ -133,8 +135,8 @@ class OpenAICompatModel:
         listed = "\n".join(f"{k + 1}. {c['claim']}" for k, c in enumerate(claims))
         msgs = [
             {"role": "system", "content": JUDGE_SYSTEM + " Give one verdict per claim, in order."},
-            {"role": "user", "content": "EVIDENCE:\n" + "\n\n".join(evidence)[:12000]
-             + f"\n\nCLAIMS:\n{listed}\n\nFor each claim: does the evidence support it?"},
+            {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:12000])
+             + f"\n\nCLAIMS:\n{fence('claims', listed)}\n\nFor each claim: does the evidence support it?"},
         ]
         try:
             out = self._chat(msgs, schema, max_tokens=16 + 8 * n)["supported"]
@@ -151,8 +153,8 @@ class OpenAICompatModel:
                   "required": ["supported"], "additionalProperties": False}
         msgs = [
             {"role": "system", "content": JUDGE_SYSTEM},
-            {"role": "user", "content": "EVIDENCE:\n" + "\n\n".join(evidence)[:12000]
-             + f"\n\nCLAIM: {claim['claim']}\n\nDoes the evidence support the claim?"},
+            {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:12000])
+             + f"\n\nCLAIM: {fence('claim', claim['claim'])}\n\nDoes the evidence support the claim?"},
         ]
         try:
             return bool(self._chat(msgs, schema, max_tokens=32)["supported"])

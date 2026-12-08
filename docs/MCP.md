@@ -11,6 +11,11 @@ The repository is also a Claude Code plugin (`.claude-plugin/plugin.json`, `.mcp
 `dissect-binary` skill in `skills/`). Workspaces, one per opened binary, live in `$MAID_HOME`
 (default `~/.cache/maid`).
 
+Results that carry text from the sample are fenced as data (`<<<SAMPLE DATA ...>>>`), and JSON
+results carry a second content item saying the same, because the client is a model that the
+sample's strings may try to steer. `maid_dissect` accepts only endpoints on this machine unless
+the user has run `maid grant remote-endpoint` (see [USAGE.md](USAGE.md#maid-grant-maid-audit)).
+
 ## Tools
 
 Every tool except `maid_open` takes an optional `binary`: a sha256 prefix of a binary opened

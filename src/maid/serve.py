@@ -22,6 +22,8 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 
+from .authority import Refused, require_user
+
 GiB = 1 << 30
 MiB = 1 << 20
 OVERHEAD = 1 * GiB  # runtime, buffers, compute graph on the host
@@ -131,4 +133,14 @@ def serve(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int
     print(" ".join(cmd), flush=True)
     if dry_run:
         return 0
+    beyond = [why for cond, why in (
+        (allow_second, "a second model in RAM"), (cache_ram_mib > CACHE_RAM_MIB, f"cache {cache_ram_mib} MiB"),
+        (bool(extra), f"extra arguments {' '.join(extra or [])}"),
+        (server != (shutil.which("llama-server") or "llama-server"), f"server binary {server}")) if cond]
+    if beyond:  # outside the default plan: the user decides, not a model or a script
+        try:
+            require_user("memory-limits", f"maid serve {model} on port {port}: {'; '.join(beyond)}")
+        except Refused as e:
+            print(f"refused: {e}", flush=True)
+            return 3
     return subprocess.call(cmd)

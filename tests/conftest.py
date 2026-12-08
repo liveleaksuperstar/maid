@@ -29,3 +29,9 @@ def pe_path(tmp_path_factory):
     p = tmp_path_factory.mktemp("pe") / "tiny.exe"
     p.write_bytes(build())
     return str(p)
+
+
+@pytest.fixture(autouse=True)
+def _state_dir(tmp_path, monkeypatch):
+    """Grants and the audit log go to a per-test folder, never the user's own."""
+    monkeypatch.setenv("MAID_STATE_DIR", str(tmp_path / "state"))

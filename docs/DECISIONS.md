@@ -307,6 +307,21 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     on their shared initial state, is downgraded to a low hypothesis unless it cites a cue only
     that algorithm has. Naming the table itself ("uses the AES forward S-box") is not affected.
 
+51. **Permission hierarchy (Heather's request).** Models read attacker-written text, so they get
+    the read-only evidence tools of their task and nothing else, checked in code, not only by the
+    schema. Coordinator code can ask for a user action but not grant it. User-only actions
+    (running the sample, the sandbox, model servers beyond the memory plan, remote endpoints, the
+    big-model pass, deleting data, unvetted Ghidra scripts) need a six-digit code typed on the
+    controlling terminal (/dev/tty, so piping into stdin does not work) or a one-use HMAC-signed
+    grant minted that way, valid 15 minutes. Every step goes to a hash-chained append-only log.
+    Sample text is fenced in prompts, and since fences alone do not stop injection, code drops
+    model claims that echo injection phrases or declare a file safe, and a rule reports strings
+    aimed at an AI reader. Tests: a fixture with three hostile strings gets two or more
+    prompt-injection findings; a scripted model that obeys them (asks for a shell, declares the
+    file benign, repeats the instruction) gets nothing accepted; forged, expired, reused and
+    wrong-action grants are refused; an edited or deleted log line is detected. Stated limit: a
+    process of the same user with its own terminal is outside what this can stop.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

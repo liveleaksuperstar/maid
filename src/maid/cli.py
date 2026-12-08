@@ -20,7 +20,17 @@ from .roles import ROLES
 from .worker import Worker
 
 
+def _check_endpoints(args) -> None:
+    """Evidence leaves this machine only with the user's confirmation."""
+    from .authority import is_local, require_user
+    for k in ("endpoint", "fallback_endpoint", "judge_endpoint"):
+        url = getattr(args, k, None)
+        if url and not is_local(url) and (k != "endpoint" or args.model != "heuristic"):
+            require_user("remote-endpoint", f"--{k.replace('_', '-')} {url}")
+
+
 def _model(args):
+    _check_endpoints(args)
     if args.model == "heuristic":
         return HeuristicModel()
     primary = OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"))
@@ -278,11 +288,23 @@ def main(argv: list[str] | None = None) -> int:
     sv.set_defaults(fn=lambda a: __import__("maid.serve").serve.serve(
         a.model, a.port, a.gpu, a.ctx, a.cache_ram, a.server, a.allow_second, a.dry_run, a.extra))
 
+    from .authority import USER_ONLY
+    gr = sub.add_parser("grant", help="allow one use of a user-only action (asks on this terminal)")
+    gr.add_argument("action", choices=sorted(USER_ONLY))
+    gr.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_grant(a.action))
+    au = sub.add_parser("audit", help="check the audit log of user-only actions")
+    au.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_audit())
+
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 
     args = p.parse_args(argv)
-    return args.fn(args)
+    from .authority import Refused
+    try:
+        return args.fn(args)
+    except Refused as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":
