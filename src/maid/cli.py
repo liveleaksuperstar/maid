@@ -610,6 +610,7 @@ def cmd_worker(args) -> int:
 
 
 def cmd_eval(args) -> int:
+    from .db import get_meta
     from .evaluate import score
 
     rc = 0
@@ -617,7 +618,7 @@ def cmd_eval(args) -> int:
         rc = cmd_run(argparse.Namespace(**{**vars(args), "binary": args.stripped, "db": None}))
     db = args.db or os.path.join(args.out, "maid.db")
     con = connect(db)
-    s = score(con, args.truth)
+    s = score(con, args.truth, elapsed=float(get_meta(con, "elapsed", "0") or 0) or None)
     print(json.dumps(s.as_dict(), indent=2))
     if args.sample_claims:
         from .evaluate import claim_sample
