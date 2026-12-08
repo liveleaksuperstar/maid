@@ -114,9 +114,10 @@ def _inflate(blob: bytes) -> bytes | None:
         return None
     try:
         d = zlib.decompressobj(wbits)
-        return d.decompress(blob[:MAX_SOURCE], MAX_SOURCE)
+        out = d.decompress(blob[:MAX_SOURCE], MAX_SOURCE)
     except zlib.error:
         return None
+    return out if d.eof else None  # cut off by the size cap or the source: never pass on part of a file
 
 
 def try_decode(blob: bytes) -> tuple[str, bytes, bytes] | None:
