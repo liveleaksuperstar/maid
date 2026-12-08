@@ -237,12 +237,13 @@ class Terminal:
             fd = os.open(self.path, os.O_RDWR | os.O_NOCTTY)
         except OSError:
             return None
-        with os.fdopen(fd, "r+", buffering=1) as tty:
+        # unbuffered bytes: a text-mode "r+" stream needs a seekable file, and on Python 3.14 a
+        # terminal is refused as "not seekable", which ended every confirmation in a traceback
+        with os.fdopen(fd, "rb+", buffering=0) as tty:
             if not tty.isatty():
                 return None
-            tty.write(prompt)
-            tty.flush()
-            return tty.readline().strip()
+            tty.write(prompt.encode())
+            return tty.readline(4096).decode(errors="replace").strip()
 
 
 def confirm_on_terminal(action: str, detail: str, terminal: Terminal | None = None) -> bool:
