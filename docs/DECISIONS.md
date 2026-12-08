@@ -418,6 +418,17 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     Qt resources, gresources), so it is a low-confidence hypothesis; byte-uniformity (chi-square)
     does not separate them, since the Lumma blob is not uniform either.
 
+58. **Specialist roles (deep upgrade #3).** A specialist is a task kind with a domain card and
+    tools, not a new worker role: another role would add a model worker, and with one
+    llama-server slot extra workers only queue requests. Specialists start after every function
+    is explained, because they are chosen from verified notes rather than guessed up front, and
+    they read notes rather than raw code, so they cost one task per domain. Members are picked
+    by code, never by the model (a model claiming "this is the C2 code" cannot pull a function
+    into the network review). Import names match exactly, with only spelled variants (A/W,
+    _s, _chk): `system` must not pick `systemd_notify`. Lost: a specialist cannot start
+    before the last function is done, so on a timeout it may never run; the func notes it
+    would restate are in the report anyway.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

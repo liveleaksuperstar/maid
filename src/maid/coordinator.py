@@ -20,11 +20,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import bottomup, flow, vm
+from . import bottomup, flow, specialists, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
-from .db import connect, set_meta, to_db, tx
+from .db import connect, get_meta, set_meta, to_db, tx
 from .inventory import exec_bytes
 from .inventory import data_objects
 from .roles import DEFAULT_WORKERS
@@ -172,6 +172,21 @@ class Coordinator:
             level = nxt
         self.log(f"[coordinator] {first} modules over {len(funcs)} functions, {depth} level(s)")
 
+    def _specialists(self) -> None:
+        """Once every function is explained: one task per domain over the functions it touches."""
+        picked = specialists.select(self.con, self.binary.sha256)
+        for domain, ids in picked.items():
+            for i in range(0, len(ids), specialists.MAX_MEMBERS):
+                part = ids[i:i + specialists.MAX_MEMBERS]
+                key = f"{domain}:{i // specialists.MAX_MEMBERS}"
+                self.board.add("special", key, None, None, 6,
+                               {"domain": domain, "members": part, "name": f"{domain}_{i // specialists.MAX_MEMBERS}"},
+                               deps=part)
+        with tx(self.con):
+            set_meta(self.con, "specialists", ",".join(f"{d}={len(v)}" for d, v in picked.items()) or "none")
+        if picked:
+            self.log("[coordinator] specialists: " + ", ".join(f"{d} over {len(v)} functions" for d, v in picked.items()))
+
     def run(self) -> RunResult:
         start = time.time()
         self.seed()
@@ -184,6 +199,10 @@ class Coordinator:
                 for t in self.board.unprocessed_done():
                     self.on_done(t)
                 cov = compute(self.con)
+                if (cov.functions_total and cov.functions_done == cov.functions_total
+                        and get_meta(self.con, "specialists") is None):
+                    self._specialists()
+                    cov = compute(self.con)
                 if cov.ready_for_rollup and self.board.find("rollup", "all") is None:
                     self.board.add("rollup", "all", priority=100)
                     cov = compute(self.con)

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import anti, bottomup, runtime
+from . import anti, bottomup, runtime, specialists
 from .authority import injection
 from .capabilities import capability_of
 
@@ -698,6 +698,23 @@ class HeuristicModel:
             else:
                 out.append(_claim(f"Region [{lo}, {hi}) holds {len(mnemonics)} instructions that no discovered "
                                   "call or pointer reaches.", "hypothesis", [_cite(ev, hline)], "low"))
+        return out
+
+    def _special(self, task, recs):
+        """Each domain note restated under the domain's label, citing the note: the specialist's
+        inventory. Putting the pieces together is the model's part."""
+        domain = task["payload"]["domain"]
+        label = specialists.DOMAINS[domain].label
+        out = []
+        for r in recs:
+            if r["tool"] != "note.write" or not specialists.matches(domain, r["text"]):
+                continue
+            text = r["text"].split(" [kind=")[0]
+            kind = r["text"].rsplit("[kind=", 1)[-1].split(";")[0] if "[kind=" in r["text"] else "relation"
+            out.append(_claim(f"{label}: {text}", kind if kind in ("identity", "behavior", "relation", "data")
+                              else "hypothesis", [_cite(r["ev_id"], text)], "medium"))
+            if len(out) >= MAX_CLAIMS:
+                break
         return out
 
     def _module(self, task, recs):

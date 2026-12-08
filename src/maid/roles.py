@@ -4,7 +4,7 @@ think"), then lets the model add tool calls and write claims ("the model routes 
     triage    : triage, rollup
     disasm    : sweep, region
     strings   : strings, imports
-    function  : func, flow, vm, module
+    function  : func, flow, vm, module, special
     verify    : every task in Review (see verify.py)
 """
 
@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from . import bottomup
+from . import bottomup, specialists
 from .agent import TaskContext
 from .demangle import demangle
 from .tools import ToolError, Tools
@@ -166,6 +166,13 @@ KINDS: dict[str, KindSpec] = {
         lambda tools, t: _module_gather(tools, t),
         (),
     ),
+    "special": KindSpec(
+        lambda t: (f"{specialists.DOMAINS[t['payload']['domain']].label} review of {len(t['payload'].get('members') or [])} "
+                   f"functions. {specialists.DOMAINS[t['payload']['domain']].card} Build on the verified notes; "
+                   "cite them or the code."),
+        lambda tools, t: _special_gather(tools, t),
+        ("disasm.range", "cfg.view", "data.read", "xrefs.to", "strings.find", "crypto.keys", "crypto.try"),
+    ),
     "rollup": KindSpec(
         lambda t: "Summarise the whole binary from the validated notes: main behaviours and the call graph.",
         lambda tools, t: _rollup_gather(tools, t),
@@ -175,12 +182,27 @@ KINDS: dict[str, KindSpec] = {
 
 
 MODULE_NOTES = 30
+SPECIAL_NOTES = 32
 ROLLUP_NOTES = 48
 
 
 def _notes_of(tools: Tools, ids) -> list[list[str]]:
     """Each task's notes, one list per task."""
     return [tools.store.notes_for_task(tid) for tid in ids]
+
+
+def _special_gather(tools: Tools, t: dict) -> list[str]:
+    """The members' notes on this domain first (members taking turns), then their other notes."""
+    domain = t["payload"]["domain"]
+    groups = _notes_of(tools, t["payload"].get("members") or [])
+    on = [[e for e in g if specialists.matches(domain, tools.store.get(e)["text"])] for g in groups]
+    first = bottomup.ranked(tools.store, on, SPECIAL_NOTES)
+    if domain == "vuln":  # where input reaches a dangerous call: the flow tasks' findings
+        flows = [r["id"] for r in tools.store.con.execute("SELECT id FROM tasks WHERE kind='flow' ORDER BY id")]
+        first += bottomup.ranked(tools.store, _notes_of(tools, flows), 8)
+    rest = bottomup.ranked(tools.store, [[e for e in g if e not in first] for g in groups],
+                           max(0, SPECIAL_NOTES - len(first)) // 2)
+    return first + rest
 
 
 def _module_gather(tools: Tools, t: dict) -> list[str]:
@@ -198,7 +220,7 @@ def _rollup_gather(tools: Tools, t: dict) -> list[str]:
     if not top:
         return [r["ev_id"] for r in tools.store.by_tool("note.write")]
     whole = [r["id"] for r in con.execute(
-        "SELECT id FROM tasks WHERE kind IN ('triage', 'strings', 'imports', 'flow', 'vm') ORDER BY id")]
+        "SELECT id FROM tasks WHERE kind IN ('triage', 'strings', 'imports', 'flow', 'vm', 'special') ORDER BY id")]
     mods = bottomup.ranked(tools.store, _notes_of(tools, top), ROLLUP_NOTES // 2)
     return mods + bottomup.ranked(tools.store, _notes_of(tools, whole), ROLLUP_NOTES - len(mods))
 
@@ -206,7 +228,7 @@ ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
     "disasm": ("sweep", "region", "junk"),
     "strings": ("strings", "imports", "data"),
-    "function": ("func", "flow", "vm", "module"),
+    "function": ("func", "flow", "vm", "module", "special"),
     "verify": (),
 }
 
@@ -221,6 +243,7 @@ def make_context(tools: Tools, task: dict, feedback: str = "") -> TaskContext:
         store=tools.store,
         tools=tools,
         evidence=list(spec.gather(tools, task)),
-        allowed_tools=list(spec.allowed_tools),
+        allowed_tools=list(specialists.DOMAINS[task["payload"]["domain"]].tools if task["kind"] == "special"
+                           else spec.allowed_tools),
         feedback=feedback,
     )

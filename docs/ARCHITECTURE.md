@@ -101,7 +101,7 @@ triage ──► sweep ──► func (one per function, leaves first) ──►
 | triage | triage, rollup | 1 |
 | disasm | sweep, region, junk | 1 |
 | strings | strings, imports, data | 1 |
-| function | func, flow, vm, module | 3 |
+| function | func, flow, vm, module, special | 3 |
 | verify | any task in Review | 2 |
 
 A run of 64 or more adjacent functions that look generated (no symbol names, no import calls,
@@ -198,6 +198,29 @@ summarised from thousands of notes in a 16K-character prompt. So summaries are b
 
 On sqlite3 (2,795 functions) this gives 246 modules in 3 levels; the rules-only run still
 completes in about 60 s with no rejected claim.
+
+## Specialists
+
+A func task explains one function; nobody reads all the crypto, or all the networking, as a
+whole. So once every function is explained, the coordinator picks each domain's functions from
+their verified notes, by patterns in code (`specialists.py`), and opens one `special` task per
+domain (24 functions at most each; more become more tasks):
+
+| Domain | Picked by | Extra tools |
+|---|---|---|
+| crypto | cipher, hash and encoding signatures, key candidates, decode loops, crypto API calls | crypto.keys, crypto.try |
+| net | socket, WinINet, WinHTTP, URLMon, curl, OpenSSL and DNS calls | strings.find |
+| vuln | unbounded copies, format functions, command execution; plus the flow tasks' notes | cfg.view |
+| anti | the anti-analysis checks and decode loops | cfg.view |
+
+A call counts only in the form the rules write it (`name@plt`, `name@iat`, or in backticks),
+so a model's prose ("it sends data") never picks a function. Each task depends on its members,
+reads their domain notes first (members taking turns), then their other notes, with a card for
+the domain: which key decrypts what, which host gets what, where an overflow's size comes from,
+where to patch a check. The rules restate each domain note under the domain's label, citing it;
+the model puts the pieces together. The rollup reads the specialists' notes with the other
+whole-binary tasks. sqlite3 gets crypto, vuln and anti reviews over 4, 4 and 2 functions and
+still finishes in about 60 s.
 
 ## Flow tasks
 
@@ -361,6 +384,7 @@ tests/test_memory_safety.py enforces all of this.
 | vm.py | bytecode interpreters and their handler tables |
 | samplezip.py | samples read out of password-protected ZIPs (WinZip AES, ZipCrypto) into memory |
 | bench.py | the static malware benchmark: family traits from write-ups, scoring |
+| specialists.py | domain reviews (crypto, network, vulnerabilities, anti-analysis) |
 | bottomup.py | call-graph heights, modules, note ranking for bottom-up summaries |
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
