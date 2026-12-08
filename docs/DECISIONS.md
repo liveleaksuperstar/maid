@@ -608,6 +608,12 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   VRAM from sysfs and refuses a GPU plan that does not fit beside 0.75 GiB for the desktop. The
   estimates are unit-tested with fake inputs; the real numbers need a run on the M2 and the
   RX 7600 XT (`maid serve … --dry-run`).
+- **B1.5.** `maid judgebench` plants validator-passing false claims (algorithm, direction,
+  register, returns, count) next to a run's true claims and scores the judge: catch rate per
+  kind and the rate of disputed true claims. The harness is tested with an oracle and an
+  always-agree judge; the Qwen 4B and 9B numbers need a run with a model server. The critic is
+  not scored yet. Also: a defined symbol is shown as `sym:` only when it contains a whole
+  `sub_<hex>` token (so `sub_bytes` keeps its name).
 
 ## Open items
 

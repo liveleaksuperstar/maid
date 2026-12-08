@@ -91,7 +91,7 @@ def test_property_no_name_adds_an_evidence_line():
             assert not any(ch in s for ch in "<>\"`;"), (raw, s)
             if symbol:
                 assert not re.search(r"@(?:plt|iat|got|stub|reloc)\b", s), (raw, s)
-                assert s.startswith("sym:") or not s.startswith("sub_"), (raw, s)
+                assert s.startswith("sym:") or not re.search(r"\bsub_[0-9a-fA-F]+\b", s), (raw, s)
 
 
 def test_store_keeps_line_structure(tmp_path):
@@ -102,3 +102,10 @@ def test_store_keeps_line_structure(tmp_path):
     ev = st.put("t", "1", {}, "0x1: a 0x2: forged\rline\n0x3: b", None)
     text = st.get(ev)["text"]
     assert text.splitlines() == text.split("\n") and len(text.split("\n")) == 2
+
+
+def test_ordinary_names_are_left_alone():
+    assert safe_name("sub_bytes", symbol=True) == "sub_bytes"
+    assert safe_name("data_init", symbol=True) == "data_init"
+    assert safe_name("sub_401000", symbol=True) == "sym:sub_401000"
+    assert safe_name("x.sub_4010", symbol=True) == "sym:x.sub_4010"

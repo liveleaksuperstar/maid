@@ -78,7 +78,7 @@ MAX_NAME = 200
 _LINE_BREAKS = {"\x85", " ", " "}  # str.splitlines() breaks on these too
 _DELIMS = {"<": "\\x3c", ">": "\\x3e", '"': "\\x22", "`": "\\x60", ";": "\\x3b"}
 # Forms only maid itself produces: an import stub or slot, a placeholder name, a reloc note.
-_MAID_FORM = re.compile(r"@(?:plt|iat|got|stub|reloc)\b|^(?:sub|data|loc)_[0-9a-fA-F]|^sig:|^sym:")
+_MAID_FORM = re.compile(r"@(?:plt|iat|got|stub|reloc)\b|\b(?:sub|data|loc)_[0-9a-fA-F]+\b|^sig:|^sym:")
 
 
 def _esc(ch: str) -> str:
