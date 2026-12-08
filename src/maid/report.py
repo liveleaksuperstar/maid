@@ -84,7 +84,9 @@ def _code(s) -> str:
     return f"{fence}{pad}{s}{pad}{fence}"
 
 
-_MD_PUNCT = re.compile(r"([\\`*_\[\]()!#|~{}+])")
+# `_` between two word characters cannot open or close emphasis (CommonMark), so names like
+# sub_1277 stay readable and searchable; every other `_` and the rest of the punctuation is escaped.
+_MD_PUNCT = re.compile(r"([\\`*\[\]()!#|~{}+]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9]))")
 
 
 def _md(text) -> str:
