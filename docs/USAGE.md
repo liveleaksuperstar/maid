@@ -32,7 +32,8 @@ Dissects BINARY and writes `DIR/maid.db`, `DIR/report.md`, `DIR/report.json` and
 | Option | Meaning |
 |---|---|
 | `--out DIR` | output directory (default `maid-out`) |
-| `--db FILE` | board database (default `DIR/maid.db`); deleted first unless `--resume` |
+| `--db FILE` | board database (default `DIR/maid.db`); an existing one is refused unless `--resume` or `--force` |
+| `--force` | replace an earlier run in the same database |
 | `--workers ROLE=N,...` | workers per role, e.g. `function=4,verify=2`. Roles: triage, disasm, strings, function, verify. Without it, maid matches the model server's slot count |
 | `--timeout S` | stop after S seconds with status `timeout` |
 | `--resume` | continue an existing board: checks it belongs to the same binary, takes back every task and review a killed run held, keeps all done work |

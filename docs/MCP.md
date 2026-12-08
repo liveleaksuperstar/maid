@@ -16,6 +16,13 @@ results carry a second content item saying the same, because the client is a mod
 sample's strings may try to steer. `maid_dissect` accepts only endpoints on this machine unless
 the user has run `maid grant remote-endpoint` (see [USAGE.md](USAGE.md#maid-grant-maid-audit)).
 
+Limits, because the client may have read the sample: `workers` is 1 to 16 per role, `timeout`
+at most a week and `model_wait` an hour; `disasm.range` and `junk.view` cover at most 64 KiB per
+call; at most four binaries stay open (the least recently used is closed); a dissection without
+`resume` never deletes an earlier run but starts a new workspace (`<sha>-2.db`, ...). Set
+`MAID_ROOTS` (folders separated by `:`) to let `maid_open` read only inside them. Large JSON
+results are cut inside their lists, so they always parse.
+
 ## Tools
 
 Every tool except `maid_open` takes an optional `binary`: a sha256 prefix of a binary opened
@@ -27,10 +34,11 @@ earlier. Without it, the last binary opened is used.
 | `maid_tool` | `tool`, `args` | runs one evidence tool (see [TOOLS.md](TOOLS.md)); returns evidence IDs with previews to cite |
 | `maid_evidence` | `ev` | one evidence record in full |
 | `maid_validate` | `claim` | checks a claim with maid's citation rules: `{"claim", "kind", "confidence", "cites": [{"ev", "addr", "quote"}]}` |
-| `maid_dissect` | `model`, `endpoint`, `model_name`, `workers`, `timeout`, `judge`, `judge_endpoint`, `judge_model_name`, `fallback_endpoint`, `fallback_model_name`, `model_wait`, `resume`, `retry_blocked` | runs the whole kanban loop; returns status, time and coverage |
-| `maid_board` | `limit` | tasks per state and coverage |
+| `maid_dissect` | `model`, `endpoint`, `model_name`, `workers`, `timeout`, `judge`, `judge_endpoint`, `judge_model_name`, `fallback_endpoint`, `fallback_model_name`, `model_wait`, `resume`, `retry_blocked`, `wait` | starts the whole kanban loop in the background and returns its workspace; with `wait`, blocks until it ends and returns status, time and coverage |
+| `maid_board` | `limit` | tasks per state, coverage, and the dissection's progress or result |
 | `maid_thread` | `task` | one task's thread |
 | `maid_report` | | the cited Markdown report |
+| `maid_close` | | closes an opened binary and frees its memory; its workspace stays |
 
 A client model can work two ways. It can call `maid_dissect` and read `maid_report`. Or it can
 do the analysis itself with `maid_tool` and `maid_evidence`, and check each of its own

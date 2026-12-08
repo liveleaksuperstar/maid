@@ -83,7 +83,7 @@ def test_mcp_end_to_end(tmp_path, monkeypatch, elf_pair):
     _, text = call(s, "maid_validate", {"claim": good | {"claim": "Execution starts at 0x41414141."}})
     assert not json.loads(text)["ok"]
 
-    _, text = call(s, "maid_dissect", {})
+    _, text = call(s, "maid_dissect", {"wait": True, "timeout": 120})
     assert json.loads(text)["status"] == "complete"
     _, text = call(s, "maid_report", {})
     assert "fully dissected" in text
@@ -197,3 +197,77 @@ def test_clang_i386_pie_strings_resolve(tmp_path):
     c, res = dissect(exe, tmp_path)
     assert res.status == "complete"
     assert '"hunter2-maid"' in markdown(collect(c.con))
+
+
+def _mcp(tmp_path, monkeypatch):
+    from maid.mcp_server import Server
+
+    monkeypatch.setenv("MAID_HOME", str(tmp_path / "home"))
+    return Server()
+
+
+def _call(s, name, args):
+    r = s.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+    res = r["result"]
+    return res["isError"], res["content"][0]["text"]
+
+
+def test_mcp_second_dissect_keeps_the_first_run(elf_pair, tmp_path, monkeypatch):
+    """S5.1: a dissect without resume starts a new workspace; it never deletes the finished one."""
+    import time
+
+    s = _mcp(tmp_path, monkeypatch)
+    _call(s, "maid_open", {"path": elf_pair[0]})
+    err, text = _call(s, "maid_dissect", {"wait": True, "timeout": 120})
+    first = json.loads(text)["workspace"]
+    assert not err and os.path.getsize(first) > 0
+    err, text = _call(s, "maid_dissect", {})
+    second = json.loads(text)["workspace"]
+    assert second != first and os.path.exists(first)
+    for _ in range(600):  # S5.4: the server answers maid_board while the run goes on
+        err, text = _call(s, "maid_board", {})
+        assert not err
+        if json.loads(text)["dissection"] == "finished":
+            break
+        time.sleep(0.1)
+    assert json.loads(text)["status"] == "complete"
+
+
+def test_mcp_bounds_workers_timeouts_and_spans(elf_pair, tmp_path, monkeypatch):
+    """S5.2, S5.3: resource requests from the client are bounded."""
+    s = _mcp(tmp_path, monkeypatch)
+    _call(s, "maid_open", {"path": elf_pair[0]})
+    err, text = _call(s, "maid_dissect", {"workers": {"function": 100000}})
+    assert err and "1 to 16" in text
+    err, text = _call(s, "maid_dissect", {"timeout": 1e12})
+    assert err and "timeout" in text
+    err, text = _call(s, "maid_tool", {"tool": "disasm.range", "args": {"start": "0x1000", "end": "0x400000"}})
+    assert err and "narrow the range" in text
+
+
+def test_mcp_results_are_always_json(tmp_path):
+    """S5.5: a large result is cut inside the JSON, never mid-string."""
+    from maid.mcp_server import _fit
+
+    big = {"tasks": [{"id": i, "name": "x" * 50} for i in range(5000)], "ok": True}
+    text = _fit(big, 20_000)
+    out = json.loads(text)
+    assert len(text) <= 20_000 and out["ok"] and out["tasks"][-1] == {"truncated": out["tasks"][-1]["truncated"]}
+
+
+def test_mcp_open_honours_roots_and_close_frees(elf_pair, tmp_path, monkeypatch):
+    """S5.6: an optional MAID_ROOTS allowlist, maid_close, and a cap on open sessions."""
+    from maid import mcp_server
+
+    s = _mcp(tmp_path, monkeypatch)
+    monkeypatch.setenv("MAID_ROOTS", str(tmp_path / "samples"))
+    err, text = _call(s, "maid_open", {"path": elf_pair[0]})
+    assert err and "MAID_ROOTS" in text
+    monkeypatch.delenv("MAID_ROOTS")
+    _call(s, "maid_open", {"path": elf_pair[0]})
+    err, text = _call(s, "maid_close", {})
+    assert not err and not s.sessions
+    monkeypatch.setattr(mcp_server, "MAX_SESSIONS", 1)
+    _call(s, "maid_open", {"path": elf_pair[0]})
+    _call(s, "maid_open", {"path": elf_pair[1]})
+    assert len(s.sessions) == 1

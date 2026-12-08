@@ -103,7 +103,11 @@ def cmd_run(args) -> int:
         return 2
     db = args.db or os.path.join(args.out, "maid.db")
     os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
-    if not args.resume:
+    if not args.resume and os.path.exists(db):
+        if not getattr(args, "force", False):  # a finished run is never deleted by a forgotten flag
+            print(f"maid: {db} holds an earlier run: --resume continues it, --force replaces it, or choose "
+                  "another --out", file=sys.stderr)
+            return 2
         for suffix in ("", "-wal", "-shm"):
             if os.path.exists(db + suffix):
                 os.remove(db + suffix)
@@ -373,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--timeout", type=float)
     r.add_argument("--quiet", action="store_true")
     r.add_argument("--resume", action="store_true", help="continue an existing board instead of starting fresh")
+    r.add_argument("--force", action="store_true", help="replace an earlier run in the same database")
     model_opts(r)
     r.set_defaults(fn=cmd_run)
 
@@ -422,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--timeout", type=float)
     ev.add_argument("--quiet", action="store_true", default=True)
     ev.add_argument("--resume", action="store_true")
+    ev.add_argument("--force", action="store_true", help="replace an earlier run in the same database")
     model_opts(ev)
     ev.set_defaults(fn=cmd_eval)
 
