@@ -269,6 +269,24 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     are cut to 290 characters (a prefix of a line is still on the line). The Go program now
     completes with no rejection.
 
+47. **Environment checks and decode loops, by rule (anti.py).** Each rule asks for the shape of
+    a check, not the use of an API: two clock reads (rdtsc, or a clock API twice; the API pair is
+    low confidence, since programs time themselves), a sleep of 30 s or more with its argument
+    cited, a CIS language ID compared after a locale call, cpuid with the hypervisor leaf or a
+    test of bit 31 of ecx (followed through register copies), sidt/sgdt/sldt/str, the VMware
+    port, int 0x2d, a PEB read, a debugger API, a string naming a VM or analysis tool. Decode
+    loops are short backward loops with no call that XOR a buffer in place (`xor [p], k`, or a
+    byte loaded, XORed and stored back) through the index the loop steps; the instruction after
+    the loop is cited as the breakpoint. A first version that flagged any add/sub/xor loop and
+    any single clock or locale call made 318 claims on sqlite3 (7 rejected); the shapes above
+    make 2 on sqlite3 (two gettimeofday pairs, low confidence), 1 on curl, 0 on Wine's cmd.exe
+    and notepad.exe, and none rejected. A compiled fixture with cpuid, rdtsc, ptrace, a 600 s
+    sleep and a XOR loop gets all five. The rules only read; maid never runs the sample.
+48. **Call ranks and checks that exit (report).** From verified claims only: call sites per
+    internal function, depth from the entry point or main by breadth-first search over call
+    claims, and functions that run or call a check and exit on a branch (exit-family calls only,
+    so stack-canary failures do not count).
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

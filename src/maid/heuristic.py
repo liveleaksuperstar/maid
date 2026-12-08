@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import runtime
+from . import anti, runtime
 from .capabilities import capability_of
 
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
@@ -372,6 +372,18 @@ class HeuristicModel:
         out[1:1] = self._runtime(header, disp, recs)
         out += self._branches(disp, recs)  # after calls and strings, so a cap never drops the call graph
         out += self._fields(disp, recs, arg_regs=self._arg_regs)
+        out += self._anti(disp, recs)
+        return out
+
+    @staticmethod
+    def _anti(disp, recs):
+        """Environment checks (timing, locale, VM, debugger) and decode loops with a breakpoint suggestion."""
+        out = []
+        for cat, text, cites in anti.checks(recs):
+            out.append(_claim(f"{disp} {text}; this looks like {anti.HEADLINE[cat]}.", "hypothesis",
+                              [_cite(ev, q, a) for ev, q, a in cites], anti.CONFIDENCE.get(cat, "medium")))
+        for text, cites, _after in anti.decrypt_loops(recs):
+            out.append(_claim(f"{disp} {text}.", "hypothesis", [_cite(ev, q, a) for ev, q, a in cites], "low"))
         return out
 
     @staticmethod

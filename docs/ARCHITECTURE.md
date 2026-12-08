@@ -122,7 +122,8 @@ For each task the worker:
    notes;
 2. runs the rules (heuristic.py). They write the facts: calls, references, strings, branch
    conditions, switch tables, structure fields, pointer hand-offs between functions, likely
-   indirect callees, packing and padding signals;
+   indirect callees, packing and padding signals, environment checks (timing, language, VM,
+   debugger) and in-place XOR loops with a breakpoint address (anti.py);
 3. if a model is configured and the kind is not rules-only (sweep, strings, imports and data
    are), it records the rules' claims as one citable `rules.proven` record and asks the model
    for up to 4 interpretive claims (behavior, identity, hypothesis);
@@ -207,6 +208,18 @@ memory budget, under a hard cap. See [MODELS.md](MODELS.md).
 citations, disputed claims struck through, a table of shared structures (field offsets pooled
 across functions that hand the same pointer on), and a table of demangled C++ names.
 
+Four more tables restate verified claims for a malware analyst (`report.behaviour()`, also in
+`report.json` under `behaviour`):
+
+- **Anti-analysis checks**, each with its depth: the number of calls from the entry point or
+  main along verified call claims, nearest first.
+- **Checks that end the program**: a function that runs or calls a check and, on a branch,
+  calls exit, ExitProcess, TerminateProcess or abort. The branch condition is the place to
+  steer past the check in a debugger.
+- **Possible decode loops**, with the address right after each loop as a breakpoint.
+- **Most-called functions** in the binary: string decoders and API resolvers are often the
+  helpers called from the most places.
+
 ## Memory safety
 
 maid is Python, and every dependency that reads the untrusted file is pure Python (pyelftools,
@@ -233,6 +246,7 @@ tests/test_memory_safety.py enforces all of this.
 | decompiled.py | import of a decompiler's export as `func.decompile` evidence |
 | inventory.py | functions, regions and data objects that partition the binary |
 | heuristic.py | the rules |
+| anti.py | rules for environment checks and in-place XOR loops |
 | agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
 | llm.py | model backends, retries, fallback |
 | validator.py | citation rules |
@@ -242,7 +256,7 @@ tests/test_memory_safety.py enforces all of this.
 | verify.py | review and judging |
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |
-| report.py | Markdown and JSON report, shared structures |
+| report.py | Markdown and JSON report, shared structures, checks, call ranks |
 | evaluate.py, fieldcheck.py | scoring against answer keys and DWARF |
 | serve.py | memory-safe llama-server launcher |
 | mcp_server.py | MCP server |

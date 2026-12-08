@@ -405,3 +405,52 @@ def test_generated_junk_functions_become_one_task(tmp_path):
 def test_real_arithmetic_code_is_not_collapsed(elf_pair, tmp_path):
     b, c, res = run(elf_pair[1], tmp_path, timeout=120)
     assert not c.con.execute("SELECT COUNT(*) FROM tasks WHERE kind='junk'").fetchone()[0]
+
+
+def test_anti_analysis_checks_and_decode_loop(tmp_path):
+    """cpuid, rdtsc, ptrace and a xor loop each become a cited hypothesis; nothing is executed."""
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    exe = str(tmp_path / "anti")
+    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "anti.c")], check=True)
+    b, c, res = run(exe, tmp_path, timeout=120)
+    assert res.status == "complete", res
+    claims = [r[0] for r in c.con.execute(
+        "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+    def has(prefix, *words):
+        return [x for x in claims if x.startswith(prefix) and all(w in x for w in words)]
+    assert has("`in_vm` executes cpuid", "virtual-machine check"), [x for x in claims if "in_vm" in x]
+    assert has("`too_slow` reads the timestamp counter with rdtsc", "timing check")
+    assert has("`traced` calls ptrace", "debugger check")
+    assert has("`main` calls sleep", "delay")
+    hit = has("`decode` has a loop", "XORs a buffer", "breakpoint at 0x")
+    assert hit, [x for x in claims if "decode" in x]
+    rejected = [r[0] for r in c.con.execute(
+        "SELECT body FROM thread WHERE kind = 'rejected' AND (body LIKE '%check%' OR body LIKE '%loop%')")]
+    assert not rejected, rejected
+
+
+def test_report_ranks_calls_and_finds_checks_that_exit(tmp_path):
+    """main runs three checks and exits on each: the report lists them with their depth and branch."""
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    from maid.report import behaviour, collect, markdown
+    exe = str(tmp_path / "anti")
+    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "anti.c")], check=True)
+    b, c, res = run(exe, tmp_path, timeout=120)
+    assert res.status == "complete", res
+    data = collect(c.con)
+    beh = behaviour(data)
+    assert "main" in beh["roots"] or "_start" in beh["roots"], beh["roots"]
+    gated = [g for g in beh["gated_exits"] if g["function"] == "main"]
+    assert gated and {"in_vm", "too_slow", "traced"} <= set(gated[0]["checks"]) | {
+        x for g in gated for x in g["checks"]}, beh["gated_exits"]
+    assert gated[0]["exit"].startswith("exit@"), gated
+    depths = {x["function"]: x["depth"] for x in beh["checks"]}
+    assert depths["in_vm"] == depths["main"] + 1 if depths.get("main") is not None else depths["in_vm"] >= 1
+    assert [x for x in beh["loops"] if x["function"] == "decode"], beh["loops"]
+    assert any(g == "in_vm" for g, _, _ in beh["most_called"]), beh["most_called"]
+    md = markdown(data)
+    for head in ("## Anti-analysis checks", "### Checks that end the program", "## Possible decode loops",
+                 "## Most-called functions"):
+        assert head in md, head

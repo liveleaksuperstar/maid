@@ -15,7 +15,10 @@ interprets; it never gets to invent a fact.
 - **Analysis:** full call graph, including function-pointer tables and C++ virtual calls;
   branch logic and switch tables; structure fields, pooled across functions; strings,
   imports, entropy, padding, overlay and resources; crypto and packer signatures; demangled
-  C++ names.
+  C++ names; collapsed junk-code clusters.
+- **Malware triage:** timing, language, VM and debugger checks ranked by distance from the
+  entry point, the checks that end the program, in-place XOR decode loops with a breakpoint
+  address, and the most-called helpers.
 - **Models:** Qwen3.5-9B or 4B behind llama.cpp or any OpenAI-compatible server, with an
   optional second model as judge. Works fully offline without a model.
 - **Interfaces:** CLI, MCP server and Claude Code plugin; Markdown and JSON reports with every

@@ -10,6 +10,7 @@ import sqlite3
 from .board import Board
 from .coverage import compute
 from .demangle import demangle
+from .anti import EXIT, _base
 from .db import get_meta
 from .evidence import EvidenceStore
 
@@ -96,6 +97,7 @@ def markdown(data: dict) -> str:
         for k, g in enumerate(groups, 1):
             lines.append(f"| S{k} | {', '.join(f'{f} ({r})' for f, r in g['members'])} | "
                          f"{', '.join(g['reads']) or '-'} | {', '.join(g['writes']) or '-'} |")
+    lines += _behaviour(data)
     names = _cpp_names("\n".join(lines))
     if names:
         lines += ["", "## C++ names", "", "Mangled names as they appear above, with their demangled form.", "",
@@ -153,6 +155,117 @@ def structures(data: dict) -> list[dict]:
     return out
 
 
+CALL_RE = re.compile(r"^(\S+) calls (\S+) at (0x[0-9a-f]+)\.$")
+ANTI_RE = re.compile(r"^(\S+) (.*); this looks like (.*)\.$")
+LOOP_RE = re.compile(r"^(\S+) has a loop from (0x[0-9a-f]+) to (0x[0-9a-f]+) .* A breakpoint at (0x[0-9a-f]+),")
+EXIT_RE = re.compile(r"^In (\S+), when (.*?) it goes to (0x[0-9a-f]+), which calls (\S+) \(does not return\)")
+ENTRY_RE = re.compile(r"^Execution starts at the entry point (0x[0-9a-f]+)\.$")
+MAIN_RE = re.compile(r"^(\S+) is probably main:")
+OCCUPIES_RE = re.compile(r"^Function (\S+) occupies \[(0x[0-9a-f]+),")
+ROOT_NAMES = {"main", "wmain", "WinMain", "wWinMain", "DllMain", "_start", "start", "mainCRTStartup",
+              "WinMainCRTStartup", "DllMainCRTStartup"}
+
+
+def behaviour(data: dict) -> dict:
+    """Call ranks, environment checks, decode loops, and checks that end the program, from verified claims.
+
+    Nothing here is new evidence: each row restates claims the validator and the reviewer accepted.
+    """
+    edges: dict[str, set] = {}
+    callers: dict[str, set] = {}
+    sites: dict[str, int] = {}
+    checks, loops, exits = [], [], []
+    entry, roots, starts = None, set(), {}
+    for t in data["tasks"]:
+        for c in t["claims"]:
+            text = c["claim"]
+            if m := CALL_RE.match(text):
+                f, g = m[1].strip("`"), m[2].strip("`")
+                edges.setdefault(f, set()).add(g)
+                callers.setdefault(g, set()).add(f)
+                sites[g] = sites.get(g, 0) + 1
+            elif m := ANTI_RE.match(text):
+                checks.append({"function": m[1].strip("`"), "what": m[3], "detail": m[2],
+                               "at": (c["cites"][0].get("addr") if c["cites"] else None)})
+            elif m := LOOP_RE.match(text):
+                loops.append({"function": m[1].strip("`"), "from": m[2], "to": m[3], "breakpoint": m[4]})
+            elif (m := EXIT_RE.match(text)) and _base(m[4].strip("`").split("@")[0]) in EXIT:
+                exits.append({"function": m[1].strip("`"), "when": m[2], "at": m[3], "exit": m[4]})
+            elif m := ENTRY_RE.match(text):
+                entry = int(m[1], 16)
+            elif m := MAIN_RE.match(text):
+                roots.add(m[1].strip("`"))
+            elif m := OCCUPIES_RE.match(text):
+                starts[int(m[2], 16)] = m[1].strip("`")
+    if entry in starts:
+        roots.add(starts[entry])
+    roots |= {f for f in edges if f in ROOT_NAMES}
+    depth = {r: 0 for r in roots}
+    frontier = list(roots)
+    while frontier:  # breadth-first over verified call edges: how far each function sits from the entry
+        nxt = []
+        for f in frontier:
+            for g in edges.get(f, ()):
+                if g not in depth:
+                    depth[g] = depth[f] + 1
+                    nxt.append(g)
+        frontier = nxt
+    internal = {f for f in edges} | {g for g in sites if "@" not in g}
+    ranked = sorted(((g, n, len(callers[g])) for g, n in sites.items() if g in internal and "@" not in g),
+                    key=lambda x: (-x[1], -x[2], x[0]))
+    checked = {c["function"] for c in checks}
+    gated = []
+    for e in exits:  # a function that ends the program on a branch, and runs a check itself or calls one
+        found = sorted({e["function"]} & checked | (edges.get(e["function"], set()) & checked))
+        if found:
+            gated.append({**e, "checks": found, "depth": depth.get(e["function"])})
+    gated.sort(key=lambda g: (g["depth"] is None, g["depth"] or 0, g["function"]))
+    for c in checks:
+        c["depth"] = depth.get(c["function"])
+    checks.sort(key=lambda c: (c["depth"] is None, c["depth"] or 0, c["function"]))
+    return {"most_called": ranked[:15], "checks": checks, "loops": loops, "gated_exits": gated,
+            "roots": sorted(roots)}
+
+
+def _behaviour(data: dict) -> list[str]:
+    b = behaviour(data)
+    lines = []
+    if b["checks"] or b["gated_exits"]:
+        lines += ["", "## Anti-analysis checks", "",
+                  "Environment checks found by rules (timing, language, VM, debugger), nearest the entry first.",
+                  "\"Depth\" counts calls from the entry point or main along verified call claims.", "",
+                  "| function | depth | check | evidence |", "|---|---|---|---|"]
+        for c in b["checks"]:
+            lines.append(f"| {c['function']} | {'-' if c['depth'] is None else c['depth']} | {c['what']} | "
+                         f"{c['detail']} |")
+    if b["gated_exits"]:
+        lines += ["", "### Checks that end the program", "",
+                  "A function that runs or calls a check and, on a branch, ends the program (exit, ExitProcess,",
+                  "TerminateProcess, abort ...).",
+                  "In a debugger, the branch condition is where to steer past the check.", "",
+                  "| function | depth | checks | exits when | exit call |", "|---|---|---|---|---|"]
+        seen = set()
+        for g in b["gated_exits"]:
+            key = (g["function"], g["at"])
+            if key in seen:
+                continue
+            seen.add(key)
+            lines.append(f"| {g['function']} | {'-' if g['depth'] is None else g['depth']} | "
+                         f"{', '.join(g['checks'])} | {g['when']} (to {g['at']}) | {g['exit']} |")
+    if b["loops"]:
+        lines += ["", "## Possible decode loops", "",
+                  "Loops that XOR a buffer in place. Break right after the loop to read the decoded bytes.", "",
+                  "| function | loop | breakpoint |", "|---|---|---|"]
+        lines += [f"| {x['function']} | {x['from']}–{x['to']} | {x['breakpoint']} |" for x in b["loops"]]
+    if b["most_called"]:
+        lines += ["", "## Most-called functions", "",
+                  "Functions in this binary by number of verified call sites. Helpers called from many places",
+                  "(string decoders, API resolvers, allocators) are worth naming first.", "",
+                  "| function | call sites | distinct callers |", "|---|---|---|"]
+        lines += [f"| {g} | {n} | {k} |" for g, n, k in b["most_called"]]
+    return lines
+
+
 def _cpp_names(text: str) -> list[tuple[str, str]]:
     out = {}
     for m in re.findall(r"(?<![\w$?])(_{1,2}Z[\w.$]+(?:@[\w.]+)?|\?[\w?@$]+)", text):
@@ -172,7 +285,7 @@ def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
     data = collect(con)
     jp, mp = os.path.join(out_dir, "report.json"), os.path.join(out_dir, "report.md")
     with open(jp, "w") as f:
-        json.dump(data, f, indent=2)
+        json.dump({**data, "behaviour": behaviour(data)}, f, indent=2)
     with open(mp, "w") as f:
         f.write(markdown(data))
     # One file per cited record, so every citation in the report opens the exact tool output.
