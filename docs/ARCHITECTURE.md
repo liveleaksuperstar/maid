@@ -36,6 +36,7 @@ Three ideas shape the design:
                      │
                      ▼
                Report (report.py): report.md, report.json, evidence/
+               Story (story.py): story.md, story.json
 ```
 
 ## The binary
@@ -350,6 +351,52 @@ Four more tables restate verified claims for a malware analyst (`report.behaviou
 - **Most-called functions** in the binary: string decoders and API resolvers are often the
   helpers called from the most places.
 
+### The story
+
+`story.md` and `story.json` (story.py), written beside the report by `maid run` and `maid
+report`, tell the run as a timeline. The story starts at the function holding the entry point,
+then main and other known start names, and walks verified call claims depth first. Inside a
+function, steps follow the addresses of its claims: calls, branches, strings, anti-analysis
+checks, decode loops and input reaching sinks, plus the model's own claims about the function.
+Claims about one instruction make one step, and a string loaded just before a call is told with
+that call. Calls into a function already told point back to its step. Below main's own callees, a
+call is told as one step unless something tagged happens under it (ending the program alone does not count: most error
+paths do it), so a large program's story is
+an outline of main plus the paths that lead to what it does; it stops at 400 steps. Functions that no verified
+call reaches (callbacks, pointer targets, exports) get their own starts; runtime stubs only when
+they do something tagged.
+
+Each step is tagged by rules: an import's capability (capabilities.py), anti-analysis, decoding,
+input reaching a sensitive call, ending the program. "At a glance" lists the tags in the order the
+story first reaches them, which for malware is the attack chain. The story adds no claim and no
+model writes it: every step is a verified claim with its own citations.
+
+### Diff mode
+
+`maid diff` (diff.py) compares two finished runs. It reads each side's function claims and the
+function's instructions from its `disasm.range` records, with every value of 0x400 or more taken
+for an address and masked. Functions are matched in four passes:
+
+1. identical masked code (copies of one body pair up in address order);
+2. names: real symbols, and the rules' identity claims ("probably main", runtime stubs), when
+   unique on both sides;
+3. callers and callees of matched pairs, repeated until nothing changes, with a lower bar
+   (similarity 0.4);
+4. any other pair that shares an import, a string or a rare instruction pair, best first, at
+   similarity 0.55 or more; then step 3 again.
+
+Similarity mixes instruction pairs and mnemonic triples (Jaccard), imports and strings used, and
+size. Each matched pair is then compared claim by claim, with addresses masked and the new side's
+function names replaced by their old matches, so a claim that only moved is no change. A pair
+with identical code but different claims (a changed string or constant in data) is reported as
+"same code, new data". Changed code is shown as instruction hunks (difflib on masked lines), each
+line quoted from its side's disassembly. Binary-wide claims (triage, imports, strings, sweep and
+specialist tasks) are compared the same way.
+
+Every citation in the diff names its side. Before the diff is written, each one is checked to
+name an intact record on its side whose text contains the quote; any that does not is left out
+and counted.
+
 ## Permissions
 
 maid's models read text the sample's author wrote, and that text can be crafted to steer a
@@ -447,6 +494,8 @@ tests/test_memory_safety.py enforces all of this.
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |
 | report.py | Markdown and JSON report, shared structures, checks, call ranks |
+| story.py | the story: verified claims told as a timeline from the entry point, tagged by what they do |
+| diff.py | diff mode: functions of two runs matched, and only what changed, cited on each side |
 | evaluate.py, fieldcheck.py | scoring against answer keys and DWARF |
 | serve.py | memory-safe llama-server launcher |
 | mcp_server.py | MCP server |

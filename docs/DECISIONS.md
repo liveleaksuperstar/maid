@@ -782,6 +782,14 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   misreading `lea`, shifts and `setcc` or by arguing with facts the rules had proven. More notes
   (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
   facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
+- **Story report and diff mode.** Both restate verified claims and add none, so neither needs the
+  validator again or a model: the story orders claims along the verified call graph and the
+  claims' addresses, and the diff pairs functions by rules and compares claims with addresses
+  masked and names mapped across. A model-written narrative was left out on purpose: a 4B summary
+  of a story would be new, unverified text. Diff mode matches by rules in the BinDiff order
+  (identical code, names, call-graph neighbours, then similarity) because it needs no training
+  data and explains each match; each citation carries its side and is checked against that
+  side's records before the diff is written.
 
 ## Open items
 
