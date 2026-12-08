@@ -326,3 +326,22 @@ def test_structure_fields_through_i386_stack_argument(tmp_path):
     hit = [x for x in claims if x.startswith("`bump` treats its stack argument 1 as a pointer to a structure")]
     assert hit, [x for x in claims if "structure" in x]
     assert "0x10" not in hit[0] and "writes offsets 0, 8, 0xc" in hit[0], hit[0]  # i386 layout: 4-byte long
+
+
+@pytest.mark.parametrize("bits", ["64", "32"])
+def test_structure_fields_match_dwarf(tmp_path, bits):
+    """Score the field claims against the -g build's own DWARF layout."""
+    from maid.fieldcheck import score_fields
+    from maid.report import collect
+
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    exe = str(tmp_path / "fields")
+    r = subprocess.run(["gcc", f"-m{bits}", "-O0", "-g", "-o", exe, os.path.join(HERE, "fixtures", "fields.c")],
+                       capture_output=True)
+    if r.returncode:
+        pytest.skip("no multilib")
+    b, c, res = run(exe, tmp_path, timeout=120)
+    sc = score_fields(exe, collect(c.con)["tasks"], int(bits))
+    assert sc.scored >= 1 and sc.offsets >= 3, sc
+    assert sc.precision == 1.0, sc.wrong

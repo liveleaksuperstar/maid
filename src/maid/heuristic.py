@@ -297,6 +297,7 @@ class HeuristicModel:
         seen: dict[str, dict[int, tuple[set, str, str, str]]] = {}
         delta, frame = 0, None  # bytes pushed since entry; delta when ebp was set from esp
         prev = ""
+        slots: dict[str, str] = {}  # -O0 spills: [rbp-0x18] -> what the argument register held
         for r in recs:
             if r["tool"] != "disasm.range":
                 continue
@@ -333,6 +334,23 @@ class HeuristicModel:
                         (1 if op == "push" else -1)
                 elif op in ("sub", "add") and dst == "esp" and len(ops) > 1 and re.fullmatch(r"0x[0-9a-f]+|\d+", ops[1]):
                     delta += int(ops[1], 0) * (1 if op == "sub" else -1)
+                    continue
+                elif op == "lea" and dst == "esp" and len(ops) > 1:
+                    lm = re.fullmatch(r"\[esp([+-])(0x[0-9a-f]+|\d+)\]", ops[1])
+                    if lm:
+                        delta += int(lm[2], 0) * (1 if lm[1] == "-" else -1)
+                        continue
+                if op == "mov" and len(ops) > 1 and re.fullmatch(r"(?:qword ptr )?\[rbp-(0x[0-9a-f]+|\d+)\]", dst):
+                    key = dst.split("[")[1]
+                    if ops[1] in alias and ops[1] in _REG64:
+                        slots[key] = alias[ops[1]]
+                    else:
+                        slots.pop(key, None)
+                    continue
+                lm = re.fullmatch(r"(?:qword ptr )?\[(rbp-(?:0x[0-9a-f]+|\d+))\]", ops[1]) \
+                    if op == "mov" and dst in _REG64 and len(ops) > 1 else None
+                if lm and lm[1] + "]" in slots:
+                    alias[dst] = slots[lm[1] + "]"]
                     continue
                 elif op == "mov" and ops == ["ebp", "esp"]:
                     frame = delta
@@ -504,6 +522,6 @@ def _fields_out(disp, seen, limit):
             parts.append("writes offsets " + ", ".join(_off(o) for o in writes))
         cites = [_cite(v[1], v[2], v[3]) for v in offs.values()]
         who = f"its {reg}" if reg.startswith("stack") else reg
-        out.append(_claim(f"{disp} treats {who} as a pointer to a structure: it "
+        out.append(_claim(f"{disp} treats {who} as a pointer to a structure or array: it "
                           f"{' and '.join(parts)}.", "hypothesis", cites, "medium"))
     return out

@@ -130,6 +130,12 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     sqlite3: 1478 such claims, none rejected. i386 stack arguments are followed too: pushes,
     pops and `sub/add esp` are counted (the `call next; pop` idiom nets to zero), `[esp+X]`
     and `[ebp+X]` loads are mapped to argument numbers, giving "its stack argument 1".
+    Scored against DWARF (fieldcheck.py, scripts/fields.py) on stb_image built 12 ways (gcc and
+    clang, -O0 to -O2, 32 and 64-bit): 99.4% of 1,062 claimed offsets are member starts of the
+    parameter's structure (nested and arrays of structures included); the misses were a hidden
+    struct-return pointer, which the scorer now accounts for. `lea esp, [esp-K]` frames and -O0
+    spills (`mov [rbp-0x18], rdi` then a reload) are followed. About a fifth of the claims are
+    on pointers to plain arrays or buffers, so the wording is "a structure or array".
 31. **The judge reads only the model's claims** (default `--judge interpretive`). The 9B run
     on stb_image showed verification as the bottleneck: with one slot, the verifier spent its
     model calls judging rule-made "behavior" and "hypothesis" claims ("makes no direct calls",
@@ -213,7 +219,8 @@ New weaknesses found tonight:
 7. **Hypotheses from rules are unchecked by design.** Structure-field and indirect-callee claims
    are derived by code and skip the judge; they are labelled medium-confidence hypotheses, but
    a bug in a rule would spread silently. Each rule now has a test against compiled code, and
-   sqlite3 runs show zero rejected citations, but no answer key yet scores them.
+   sqlite3 runs show zero rejected citations. Field offsets are now scored against DWARF
+   (99.4%); indirect callees are not scored yet.
 8. **Demanglers are matched to one reference each** (c++filt, llvm-undname). Their outputs are
    for the reader only; claims keep the mangled names, so a demangling bug cannot make a claim
    wrong.
