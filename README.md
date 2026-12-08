@@ -30,6 +30,8 @@ With a local model behind llama.cpp (any OpenAI-compatible server works):
 llama-server -m Qwen3.5-4B-Q4_K_M.gguf --port 8080 --jinja
 maid run ./some-binary --model openai --endpoint http://127.0.0.1:8080/v1 --model-name qwen3.5-4b
 maid run ./some-binary --model openai --judge all  # judge every claim, not only interpretations
+maid run ./some-binary --model openai --judge-endpoint http://127.0.0.1:8081/v1 --judge-model-name qwen3.5-4b
+                                      # a second model judges, so the author never grades itself
 maid run ./some-binary --decompiled prog.decomp.json  # Ghidra's C as extra evidence (integrations/ghidra)
 ```
 
@@ -134,6 +136,7 @@ A task moves Review → Done only if, for its latest attempt:
    model: behavior, identity and hypothesis claims get a yes/no check; data and relation
    claims are already checked mechanically). A disputed claim is set aside, shown struck
    through in the report, and never becomes a note; the task can pass on its other claims.
+   With `--judge-endpoint` / `--judge-model-name` a second model judges instead of the author.
 
 Approved claims become `note.write` evidence that later tasks (the rollup) cite.
 

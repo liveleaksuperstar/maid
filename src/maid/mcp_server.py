@@ -91,6 +91,8 @@ class Server:
                     "timeout": {"type": "number"},
                     "judge": {"enum": ["off", "interpretive", "all"],
                               "description": "entailment check; default interpretive with a real model"},
+                    "judge_endpoint": {"type": "string", "description": "a second model that judges claims"},
+                    "judge_model_name": {"type": "string"},
                     "resume": {"type": "boolean"}}, [], self.dissect)
         self._tool("maid_board", "Show the kanban board (tasks per state) and coverage.",
                    {**bin_arg, "limit": {"type": "integer"}}, [], self.board)
@@ -163,10 +165,17 @@ class Server:
                                       os.environ.get("MAID_API_KEY"))
         else:
             model = HeuristicModel()
+        judge_model = None
+        if args.get("judge_endpoint") or args.get("judge_model_name"):
+            judge_model = OpenAICompatModel(
+                args.get("judge_endpoint") or args.get("endpoint") or os.environ.get("MAID_ENDPOINT",
+                                                                                   "http://127.0.0.1:8080/v1"),
+                args.get("judge_model_name") or args.get("model_name") or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
+                os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
         workers = {k: int(v) for k, v in (args.get("workers") or {}).items()}
         coord = Coordinator(s.db_path, s.binary, model, workers, timeout=args.get("timeout"),
                             strict=args.get("judge") or ("interpretive" if args.get("model") == "openai" else "off"),
-                            log=lambda *_: None)
+                            log=lambda *_: None, judge_model=judge_model)
         res = coord.run()
         return {"status": res.status, "elapsed_s": round(res.elapsed, 2), "coverage": res.coverage.as_dict()}
 

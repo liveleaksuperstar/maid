@@ -26,6 +26,14 @@ def _model(args):
     return OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"))
 
 
+def _judge_model(args):
+    """A second model for verification, when one is named; otherwise the author judges."""
+    if not getattr(args, "judge_endpoint", None) and not getattr(args, "judge_model_name", None):
+        return None
+    return OpenAICompatModel(args.judge_endpoint or args.endpoint, args.judge_model_name or args.model_name,
+                             os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
+
+
 def _judge(args) -> str:
     if args.strict:
         return "all"
@@ -64,7 +72,8 @@ def cmd_run(args) -> int:
         if not args.quiet:
             print(f"model server has {slots} slot(s): function workers {slots}, verify workers {workers['verify']}")
     coord = Coordinator(db, binary, model, workers, lease=args.lease,
-                        timeout=args.timeout, strict=_judge(args), log=(lambda *_: None) if args.quiet else print)
+                        timeout=args.timeout, strict=_judge(args), log=(lambda *_: None) if args.quiet else print,
+                        judge_model=_judge_model(args))
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -119,7 +128,7 @@ def cmd_worker(args) -> int:
     binary = Binary(args.binary)
     stop = threading.Event()
     w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
-               lease=args.lease, poll=0.5, strict=_judge(args))
+               lease=args.lease, poll=0.5, strict=_judge(args), judge_model=_judge_model(args))
     try:
         w.run()  # foreground; Ctrl-C to stop
     except KeyboardInterrupt:
@@ -171,6 +180,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
         sp.add_argument("--judge", choices=["off", "interpretive", "all"],
                         help="entailment check in review; default: interpretive with a real model, off otherwise")
+        sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
+                        help="OpenAI-compatible endpoint of a second model that judges claims")
+        sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
         sp.add_argument("--decompiled", help="decompiler export (JSON from integrations/ghidra/"
                                              "maid_export_decompiled.py) to use as evidence")

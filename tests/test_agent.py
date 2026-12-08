@@ -127,3 +127,29 @@ def test_interpretive_step_drops_facts_and_narration(elf_pair, tmp_path):
     kinds = model.seen[0][1]["anyOf"][0]["properties"]["claims"]["items"]["properties"]["kind"]["enum"]
     assert set(kinds) == set(INTERPRETIVE)
     assert "Add only" in model.seen[0][0][-1]["content"]
+
+
+def test_second_model_judges_when_given(elf_pair, tmp_path):
+    """With a judge model, verification asks it, not the author."""
+    from maid.binary import Binary
+    from maid.coordinator import Coordinator
+    from maid.heuristic import HeuristicModel
+
+    class Doubter:
+        name = "doubter"
+
+        def __init__(self):
+            self.calls = 0
+
+        def judge(self, claim, evidence):
+            self.calls += 1
+            return claim["kind"] != "hypothesis"  # disputes every hypothesis
+
+    judge = Doubter()
+    c = Coordinator(str(tmp_path / "j.db"), Binary(elf_pair[1]), HeuristicModel(), log=lambda *_: None,
+                    timeout=120, strict="all", judge_model=judge)
+    res = c.run()
+    assert res.status == "complete", res
+    assert judge.calls > 0
+    disputed = c.con.execute("SELECT COUNT(*) FROM thread WHERE kind = 'disputed'").fetchone()[0]
+    assert disputed > 0

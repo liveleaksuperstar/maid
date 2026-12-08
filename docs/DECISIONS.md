@@ -104,6 +104,12 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     most 8 candidates) and claimed as a medium-confidence hypothesis. Tested with g++ -m64/-m32;
     on a Qt program (/usr/bin/assistant) 23 virtual calls are linked, run time unchanged. The
     candidates are every class's entry for the slot, not narrowed by the object's type.
+28. **A second model can judge** (critique item 1): `--judge-endpoint` / `--judge-model-name`
+    (also `MAID_JUDGE_*` and the MCP `maid_dissect` arguments) send verification to a different
+    model, so the author never grades its own claims. On the target hardware: author 9B on the
+    GPU, judge 4B on the CPU (or the M2), with `--judge interpretive` so only behaviour,
+    identity and hypothesis claims wait on the slower judge. Without the options the author
+    judges, as before.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -156,6 +162,7 @@ Where it is still weak, most important first:
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
-- Narrowing virtual-call candidates by the object's type; a second-model judge; structure layouts.
+- Narrowing virtual-call candidates by the object's type; structure layouts; C++ demangling (installing a third-party
+  demangler was blocked here, so names stay mangled but exact).
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

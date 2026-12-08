@@ -38,8 +38,9 @@ class RunResult:
 class Coordinator:
     def __init__(self, db_path: str, binary: Binary, model: Any, workers: dict[str, int] | None = None,
                  lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool | str = False,
-                 log=print):
+                 log=print, judge_model: Any = None):
         self.db_path = db_path
+        self.judge_model = judge_model
         self.binary = binary
         self.model = model
         self.counts = dict(DEFAULT_WORKERS, **(workers or {}))
@@ -59,13 +60,15 @@ class Coordinator:
             set_meta(self.con, "path", self.binary.path)
             set_meta(self.con, "exec_bytes", str(exec_bytes(self.binary)))
             set_meta(self.con, "model", getattr(self.model, "name", "?"))
+            if self.judge_model is not None:
+                set_meta(self.con, "judge_model", getattr(self.judge_model, "name", "?"))
         self.board.add("triage", "binary", priority=100)
 
     def spawn(self) -> None:
         for role, n in self.counts.items():
             for i in range(n):
                 w = Worker(f"{role}-{i + 1}", role, self.db_path, self.binary, self.model, self.stop,
-                           self.lease, self.poll, self.strict)
+                           self.lease, self.poll, self.strict, judge_model=self.judge_model)
                 w.start()
                 self.workers.append(w)
 
