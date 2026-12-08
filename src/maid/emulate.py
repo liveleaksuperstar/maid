@@ -143,6 +143,9 @@ class Machine:
                 if self.written > self.lim.write_bytes:
                     raise Stop(f"wrote more than {self.lim.write_bytes} bytes")
             p[a % PAGE] = v
+            if self._decoded and self.b.section_for(a) is not None and self.b.section_for(a).exec:
+                for pc in range(a - 14, a + 1):  # self-modifying code: decode the new bytes next time
+                    self._decoded.pop(pc, None)
 
     def changed(self) -> tuple[list[tuple[int, bytes]], list[tuple[int, bytes]]]:
         """Runs of bytes this run wrote whose value differs from the file's: (sections, stack)."""
@@ -467,23 +470,29 @@ class Machine:
         c = (self.get(ins, 1, 8) if ins.op_count > 1 else 1) & (0x3F if bits == 64 else 0x1F)
         if c == 0:
             return
+        top = bits - 1
         if mn in (M.SHL, M.SAL):
             r = (a << c) & _mask(bits)
             self.flags["cf"] = (a >> (bits - c)) & 1 if c <= bits else 0
             self._szp(r, bits)
+            self.flags["of"] = (r >> top & 1) ^ self.flags["cf"]
         elif mn == M.SHR:
             r = a >> c
             self.flags["cf"] = (a >> (c - 1)) & 1
             self._szp(r, bits)
+            self.flags["of"] = a >> top & 1
         elif mn == M.SAR:
             r = (_signed(a, bits) >> c) & _mask(bits)
             self.flags["cf"] = (_signed(a, bits) >> (c - 1)) & 1
             self._szp(r, bits)
-        else:
+            self.flags["of"] = 0
+        else:  # OF is defined for one-bit rotates; the same formula is kept for longer ones
             c %= bits
             r = ((a << c) | (a >> (bits - c))) & _mask(bits) if mn == M.ROL else \
                 ((a >> c) | (a << (bits - c))) & _mask(bits)
-            self.flags["cf"] = (r & 1) if mn == M.ROL else (r >> (bits - 1)) & 1
+            self.flags["cf"] = (r & 1) if mn == M.ROL else (r >> top) & 1
+            self.flags["of"] = ((r >> top & 1) ^ self.flags["cf"]) if mn == M.ROL else \
+                ((r >> top) ^ (r >> (top - 1))) & 1
         self.put(ins, 0, r, bits)
 
     def muldiv(self, ins, mn, bits: int) -> None:

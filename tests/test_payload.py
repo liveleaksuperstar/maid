@@ -202,3 +202,29 @@ def test_write_cap_and_arithmetic():
     assert r.reached and r.writes == [(0x2010, b"AAAa")]
     capped = emulate.Machine(Flat(code), emulate.Limits(write_bytes=2)).run(0x1000, 0x1000 + len(code) - 1)
     assert "wrote more than 2 bytes" in capped.reason
+
+
+def test_truncated_zlib_is_not_a_payload(monkeypatch):
+    big = standard_pe() + bytes(4096)
+    monkeypatch.setattr(payload, "MAX_SOURCE", len(big) // 2)
+    assert payload._inflate(zlib.compress(big)) is None
+
+
+def test_self_modifying_code_is_decoded_again():
+    # mov word [rip+0], 0x9090 overwrites the `jmp $` after it with two nops
+    code = bytes.fromhex("66c705000000009090" "ebfe" "90")
+    m = emulate.Machine(Flat(code), emulate.Limits(insns=50))
+    assert emulate.ix_mnemonic(m.fetch(0x1009)) == "jmp"  # cached before the write
+    r = m.run(0x1000, 0x100B)
+    assert r.reached, r.reason
+
+
+@pytest.mark.parametrize("code, of", [
+    (bytes.fromhex("b040" "d0e0"), 1),  # mov al, 0x40; shl al, 1 -> 0x80: sign changed
+    (bytes.fromhex("b080" "d0e8"), 1),  # mov al, 0x80; shr al, 1: OF is the old top bit
+    (bytes.fromhex("b0c0" "d0c0"), 0),  # mov al, 0xc0; rol al, 1 -> 0x81, CF 1: top bit 1 ^ CF 1
+])
+def test_overflow_flag_after_one_bit_shifts(code, of):
+    m = emulate.Machine(Flat(code))
+    m.flags["of"] = 1 - of
+    assert m.run(0x1000, 0x1000 + len(code)).reached and m.flags["of"] == of
