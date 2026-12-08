@@ -527,6 +527,14 @@ class Binary:
             if reg is not None and reg == ins.op0_register:
                 pic[reg] = (prev.next_ip + ins.immediate(1)) & 0xFFFFFFFF
                 return
+        if prev is not None and prev.flow_control == ix.FlowControl.CALL and ins.mnemonic == ix.Mnemonic.POP \
+                and prev.near_branch_target == prev.next_ip and ins.op0_kind == ix.OpKind.REGISTER:
+            pic[ins.op0_register] = prev.next_ip  # clang: call next; pop R
+            return
+        if ins.mnemonic == ix.Mnemonic.ADD and ins.op0_kind == ix.OpKind.REGISTER and ins.op0_register in pic \
+                and ins.op1_kind in (ix.OpKind.IMMEDIATE32, ix.OpKind.IMMEDIATE8TO32):
+            pic[ins.op0_register] = (pic[ins.op0_register] + ins.immediate(1)) & 0xFFFFFFFF
+            return
         if pic:
             for u in info.info(ins).used_registers():
                 if u.access in self._WRITES:

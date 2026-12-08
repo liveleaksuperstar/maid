@@ -183,3 +183,17 @@ def test_coff_lookalike_garbage_is_rejected(tmp_path):
     bad.write_bytes(hdr + sec)
     with pytest.raises(UnsupportedBinary):
         Binary(str(bad))
+
+
+def test_clang_i386_pie_strings_resolve(tmp_path):
+    """clang's get-PC idiom is call next; pop R; add R, K (no thunk function)."""
+    if shutil.which("clang") is None:
+        pytest.skip("clang not available")
+    exe = str(tmp_path / "c32")
+    src = os.path.join(os.path.dirname(__file__), "fixtures", "sample.c")
+    if subprocess.run(["clang", "-O1", "-fno-inline", "-m32", "-fPIE", "-pie", "-o", exe, src],
+                      capture_output=True).returncode:
+        pytest.skip("cannot build 32-bit PIE")
+    c, res = dissect(exe, tmp_path)
+    assert res.status == "complete"
+    assert '"hunter2-maid"' in markdown(collect(c.con))
