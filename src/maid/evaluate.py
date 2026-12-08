@@ -146,6 +146,6 @@ def claim_sample(con: sqlite3.Connection, n: int = 100, seed: int = 1) -> str:
            "Mark each [x] true or [ ] false from the cited lines and, where you have it, the source.", ""]
     for k, c in enumerate(model[:n], 1):
         out += [f"## {k}. {c['claim']}", f"_{c['kind']}, {c.get('confidence', '?')}_", "", "- [ ] true", "", "```"]
-        out += [ln for t in cited_lines(store, [c]) for ln in t.splitlines()][:40]
+        out += [ln for t in cited_lines(store, [c], around=1, limit=1500) for ln in t.splitlines()]
         out += ["```", ""]
     return "\n".join(out)

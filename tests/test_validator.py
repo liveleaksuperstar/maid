@@ -164,6 +164,9 @@ def test_notes_do_not_raise_confidence(env):
                      f"{guess['claim']} [kind=hypothesis; cites {page}]", guess, derived_from=[page])
     r = v.check(claim("`main` prints a greeting.", [{"ev": note, "quote": "probably prints a greeting"}], "behavior"))
     assert r.ok and r.claim["kind"] == "hypothesis" and r.claim["confidence"] == "low", r.claim
+    for kind in ("data", "relation"):  # Codex on PR 12: these kept their kind on a hypothesis note alone
+        r = v.check(claim("`main` prints a greeting.", [{"ev": note, "quote": "probably prints a greeting"}], kind))
+        assert r.ok and r.claim["kind"] == "hypothesis", (kind, r.claim)
     r = v.check(claim("`main` prints a greeting.", [{"ev": note, "quote": "probably prints a greeting"},
                                                      {"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}],
                       "behavior"))

@@ -66,11 +66,30 @@ def refuted_cites(con: sqlite3.Connection, texts: list[str]) -> dict[str, set[st
 
 
 def reopen(con: sqlite3.Connection, task: dict, claim: dict) -> bool:
-    """A reviewed claim, citing new evidence, that a refuted row had blocked: the row stops blocking."""
-    cur = con.execute("UPDATE ledger SET status = 'reopened', resolved_by = ?, resolved_cites = ? "
-                      "WHERE kind = 'refuted' AND status = 'refuted' AND text = ?",
-                      (task["id"], json.dumps(_evs(claim)), claim.get("claim")))
-    return cur.rowcount > 0
+    """A reviewed claim, citing new evidence, that a refuted row had blocked: the row stops blocking.
+    The row is the one the claim restates, word for word or in other words (the agent's gate uses
+    the same match), and only evidence that row did not cite reopens it."""
+    from .agent import _restated  # the paraphrase rule lives with the gate that applies it
+
+    text = claim.get("claim")
+    if not isinstance(text, str):
+        return False
+    addrs, names = _entities(text)
+    lo, hi = (min(addrs), max(addrs) + 1) if addrs else (task.get("lo"), task.get("hi"))
+    refuted, _ = for_task(con, {"id": task["id"], "lo": lo, "hi": hi}, set(names))
+    hit = text if text in refuted else _restated(text, refuted)
+    if hit is None:
+        return False
+    evs = set(_evs(claim))
+    done = False
+    for row in con.execute("SELECT id, cites FROM ledger WHERE kind = 'refuted' AND status = 'refuted' AND text = ?",
+                           (hit,)).fetchall():
+        new = evs - set(json.loads(row["cites"]))
+        if new:
+            con.execute("UPDATE ledger SET status = 'reopened', resolved_by = ?, resolved_cites = ? WHERE id = ?",
+                        (task["id"], json.dumps(sorted(e for e in new if e)), row["id"]))
+            done = True
+    return done
 
 
 def refutable(errors: list[str]) -> bool:

@@ -122,3 +122,27 @@ def test_string_scans_match_a_byte_loop():
         buf = bytes(rnd.choice(b"ab\x00\x00\t\x01 Z") for _ in range(rnd.randint(0, 50)))
         assert list(B._ascii_runs(buf)) == ascii_loop(buf), buf
         assert list(B._utf16_runs(buf)) == utf16_loop(buf), buf
+
+
+def test_a_long_utf16_run_scans_in_bounded_memory():
+    """Codex on PR 21: the UTF-16 regex held per-repetition state (270 MiB for 8 MiB)."""
+    import resource
+    import subprocess
+    import sys
+    code = ("import resource; from maid import binary as B\n"
+            "resource.setrlimit(resource.RLIMIT_AS, (512 << 20, 512 << 20))\n"
+            "b = b'A\\0' * (8 << 20)\n"
+            "r = list(B._utf16_runs(b)); assert len(r) == 1 and len(r[0][1]) == 8 << 20\n")
+    assert resource  # Linux and macOS both have it
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert p.returncode == 0, p.stderr[-500:]
+
+
+def test_a_partly_overlapping_code_section_keeps_its_own_bytes(tmp_path):
+    """Codex on PR 17: [0x401000, 0x401010) then [0x401008, 0x401028) lost 0x401010.. from the sweep."""
+    secs = [(".text", 0x401000, CODE, AX, 1), (".more", 0x401008, CODE[8:] + CODE + CODE[:8], AX, 1)]
+    b = Binary(elf(secs, tmp_path / "partial"))
+    ends = sorted((s.addr, s.end) for s in b.exec_sections)
+    assert ends == [(0x401000, 0x401010), (0x401010, 0x401028)], ends
+    assert b.read(0x401010, 8) == CODE[:8]  # the trimmed section still maps to the right file bytes
+    assert any("partly overlap" in n for n in b.notes)

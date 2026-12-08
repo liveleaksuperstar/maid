@@ -743,6 +743,23 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   terminal for the remote-endpoint grant, and the big-model pass stays in the main process.
   `maid worker` now refuses a board made for another file.
 
+- **Review follow-ups (1).** The automated review of PRs #3-#22 found real gaps; fixed here.
+  A remote judge endpoint now asks for the same consent as a remote author endpoint (it had
+  skipped it). MCP `_fit` no longer loops on a list it cannot shorten further. The UTF-16
+  string regex is possessive, so an 8 MiB run scans in bounded memory. A code section that
+  partly overlaps another keeps its own bytes (trimmed, not dropped). Grant scopes lowercase
+  only the scheme and host; the audit chain's head is rebuilt when its file is missing, and
+  `verify_audit` holds the lock. `maid` starts at `maid.entry`, so `maid doctor` runs before
+  any checked dependency is imported. Stack strings are forgotten when the frame register
+  moves or the frame is written some other way. `crypto.try` keeps a readable prefix of a
+  decryption followed by other bytes. A short quoted string is specific enough to cite.
+  Data and relation claims that rest only on a hypothesis note become hypotheses, like
+  identity and behavior claims. Reopening a refuted claim needs evidence the refuted row did
+  not cite, and matches the row the claim paraphrases. `cited_lines` falls back to the quoted
+  lines alone instead of cutting later quotes off. Pinned pages past their share use what is
+  left of the prompt budget. `strcpy_s` and friends are described as taking a destination
+  size, and `getenv_s` is read as filling its second argument.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

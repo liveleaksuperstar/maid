@@ -129,16 +129,24 @@ def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit
             continue
         rec = store.get(ev)
         lines = rec["text"].splitlines()
-        keep = sorted({j for k in hits for j in range(max(0, k - around), min(len(lines), k + around + 1))})
-        body, prev = [], None
-        for j in keep:
-            if prev is not None and j != prev + 1:
-                body.append("...")
-            body.append(lines[j])
-            prev = j
+        body = _window(lines, hits, around)
+        if len("\n".join(body)) > limit:  # too long with context: the quoted lines alone, each its share
+            share = max(40, limit // max(1, len(hits)) - 1)
+            body = [ln[:share] for ln in _window(lines, hits, 0)]
         head = store.preview(ev, 0).split("\n", 1)[0]
         out.append(head + "\n" + "\n".join(body)[:limit])
     return out
+
+
+def _window(lines: list[str], hits: set[int], around: int) -> list[str]:
+    keep = sorted({j for k in hits for j in range(max(0, k - around), min(len(lines), k + around + 1))})
+    body, prev = [], None
+    for j in keep:
+        if prev is not None and j != prev + 1:
+            body.append("...")
+        body.append(lines[j])
+        prev = j
+    return body
 
 
 def write_notes(task: dict, claims: list[dict], store: EvidenceStore) -> list[str]:

@@ -596,8 +596,9 @@ class Tools:
                             plain = cipherref.decrypt(alg, key, self.b.read(d, n), b"", "<" if order == "le" else ">")
                         except ValueError:
                             continue
-                        if cipherref.printable(plain) >= 0.85 or plain.startswith(b"MZ"):
-                            out.append(self.crypto_try(alg, k, klen, d, n, None, order))
+                        m = _readable_prefix(plain)  # the blob may end before the section does
+                        if m:
+                            out.append(self.crypto_try(alg, k, klen, d, m, None, order))
                             if len(out) >= limit:
                                 return out
         return out
@@ -801,3 +802,15 @@ def _dense_blobs(b) -> list[tuple[str, int, int, float]]:
             i = j
     return out[:8]
 
+
+def _readable_prefix(plain: bytes, block: int = 16) -> int:
+    """The longest whole-block prefix that reads as text (or a PE header), 0 if none. These ciphers
+    run block by block, so a prefix of the plaintext is the plaintext of a prefix of the data, and
+    a 32-byte config followed by other bytes in its section is still recognised."""
+    if plain.startswith(b"MZ"):
+        return len(plain)
+    for m in range(len(plain) // block * block, block - 1, -block):
+        head = plain[:m]
+        if cipherref.printable(head) >= 0.85 and sum(chr(c).isalpha() for c in head if c < 128) >= 4:
+            return m
+    return 0

@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 
 from .inventory import function_at, function_starting
-from .names import lookup
+from .names import lookup, strip_decoration
 
 SYSV = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 WIN64 = ("rcx", "rdx", "r8", "r9")
@@ -29,7 +29,8 @@ SOURCES: dict[str, int | str] = {
     "recv": 1, "recvfrom": 1, "read": 1, "pread": 1, "fread": 0, "fgets": 0, "gets": 0, "getline": 0,
     "ReadFile": 1, "InternetReadFile": 1, "WinHttpReadData": 1, "WSARecv": 1, "ReadConsoleA": 1,
     "ReadConsoleW": 1, "RegQueryValueExA": 4, "RegQueryValueExW": 4, "GetEnvironmentVariableA": 1,
-    "GetEnvironmentVariableW": 1, "getenv": "ret", "secure_getenv": "ret", "GetCommandLineA": "ret",
+    "GetEnvironmentVariableW": 1, "getenv": "ret", "secure_getenv": "ret",
+    "getenv_s": 1,  # getenv_s(&len, buf, size, name) fills buf; without this entry it would read as getenv "GetCommandLineA": "ret",
     "GetCommandLineW": "ret", "CommandLineToArgvW": "ret",
 }
 # sink: what it means when input reaches it
@@ -71,6 +72,8 @@ def _meaning(name: str | None, key: str) -> str:
     m = SINKS[key]
     if name and "_chk" in name and "without a bound" in m:
         return m.replace("without a bound", "with a fortified size check")
+    if name and re.search(r"_s$", strip_decoration(name)) and "without a bound" in m:
+        return m.replace("without a bound", "with the destination size it is given")  # the secure CRT form
     return m
 
 

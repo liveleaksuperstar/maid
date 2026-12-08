@@ -109,3 +109,16 @@ def test_new_evidence_reopens_a_refuted_claim(elf_pair, tmp_path):
     assert [c["claim"] for c in res.accepted] == [wrong]
     assert ledger.reopen(con, task, fresh)
     assert ledger.for_task(con, task, set(), everything=True)[0] == []  # it no longer blocks
+
+
+def test_reopening_needs_new_evidence_and_matches_a_paraphrase(tmp_path):
+    """Codex on PR 13: reopen ignored what the row cited, and only matched the exact words."""
+    con = connect(str(tmp_path / "l.db"))
+    task = {"id": 1, "attempts": 1, "lo": 0x401000, "hi": 0x401100}
+    wrong = "sub_401000 decrypts the config blob at 0x404000 with RC4 using the key at 0x404100."
+    ledger.refute(con, task, {"claim": wrong, "cites": [{"ev": "ev:aaaaaaaaaaaa"}]}, "disputed", "test")
+    later = {"id": 2, "attempts": 1, "lo": 0x401000, "hi": 0x401100}
+    assert not ledger.reopen(con, later, {"claim": wrong, "cites": [{"ev": "ev:aaaaaaaaaaaa"}]})
+    said = "sub_401000 decrypts the config blob at 0x404000 using RC4 with the key at 0x404100."
+    assert ledger.reopen(con, later, {"claim": said, "cites": [{"ev": "ev:aaaaaaaaaaaa"}, {"ev": "ev:bbbbbbbbbbbb"}]})
+    assert ledger.for_task(con, later, set())[0] == []

@@ -12,6 +12,7 @@ import bisect
 import dataclasses
 import hashlib
 import io
+import itertools
 import math
 import re
 import struct
@@ -198,17 +199,25 @@ class Binary:
     def _drop_overlapping_code(self) -> None:
         """An executable section over bytes an earlier one already covers is swept once, not N times:
         it stays readable as data, and bin.info says so (P2)."""
-        covered_to, dropped = -1, 0
+        covered_to, dropped, trimmed = -1, 0, 0
         for i, sec in enumerate(self.sections):
             if not sec.exec or sec.nobits:
                 continue
-            if sec.addr < covered_to:
+            if sec.end <= covered_to:  # wholly inside code already swept
                 self.sections[i] = dataclasses.replace(sec, exec=False)
                 dropped += 1
+            elif sec.addr < covered_to:  # partly: the bytes past the earlier code are still swept
+                cut = covered_to - sec.addr
+                self.sections[i] = dataclasses.replace(sec, addr=covered_to, size=sec.size - cut,
+                                                       offset=sec.offset + cut)
+                trimmed += 1
+                covered_to = sec.end
             else:
                 covered_to = sec.end
         if dropped:
             self.notes.append(f"{dropped} executable section(s) overlap earlier code and were not swept again")
+        if trimmed:
+            self.notes.append(f"{trimmed} executable section(s) partly overlap earlier code: only the rest is swept")
 
     def _sanitize_names(self) -> None:
         """Every name read from the file, made safe to render as evidence (docs/REVIEW.md S1).
@@ -558,7 +567,7 @@ class Binary:
             return next((s for s in self.sections if s.contains(addr)), None)
         k = bisect.bisect_right(self._starts, addr)  # called per operand: a bisect, not a scan (P2)
         if self._overlap:  # sections overlap: the first that holds addr, as the loader listed them
-            return next((s for s in self.sections[:k] if s.contains(addr)), None)
+            return next((s for s in itertools.islice(self.sections, k) if s.contains(addr)), None)
         return self.sections[k - 1] if k and self.sections[k - 1].contains(addr) else None
 
     def read(self, addr: int, n: int) -> bytes:
@@ -915,7 +924,10 @@ def _is_padding(ins: "ix.Instruction") -> bool:
 
 
 _ASCII_RUN = re.compile(rb"[\x20-\x7e\t]{%d,}" % MIN_STRING)
-_UTF16_RUN = re.compile(rb"(?:[\x20-\x7e]\x00){%d,}" % MIN_STRING)
+# possessive ({n,}+): a plain repeated group keeps backtracking state per repetition, about 30 bytes of
+# memory per byte scanned (an 8 MiB run of "A\0" took 270 MiB); nothing follows the group, so the
+# matches are the same
+_UTF16_RUN = re.compile(rb"(?:[\x20-\x7e]\x00){%d,}+" % MIN_STRING)
 
 
 def _ascii_runs(buf: bytes):

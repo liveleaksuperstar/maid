@@ -396,3 +396,16 @@ def test_prompt_puts_what_changes_last(elf_pair, tmp_path):
     ctx = make_context(tools, task, feedback="claim 1 failed")
     body = build_messages(ctx)[-1]["content"]
     assert body.index("EVIDENCE:") < body.index("FEEDBACK FROM REVIEW") < body.index("TOOLS you may call")
+
+
+def test_pinned_pages_past_their_share_use_what_the_budget_has_left(elf_pair, tmp_path):
+    """Codex on PR 11: a pinned page past PIN_SHARE was never shown, though the budget had room."""
+    from maid.agent import shown_evidence
+
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    ctx.evidence = []
+    for k in range(3):
+        ctx.add([store.put("rules.proven", "1", {"k": k}, f"fact {k}: " + "y" * 230, {})])
+    shown, left = shown_evidence(ctx, budget=1000)
+    assert not left and len(shown) == 3

@@ -20,13 +20,21 @@ from .roles import ROLES
 from .worker import Worker
 
 
+_ALLOWED: set[str] = set()  # remote endpoints the user already allowed in this process: ask once each
+
+
+def _allow_remote(flag: str, url: str | None) -> None:
+    from .authority import is_local, require_user
+    if url and url not in _ALLOWED and not is_local(url):
+        require_user("remote-endpoint", f"--{flag} {url}", for_=url)
+        _ALLOWED.add(url)
+
+
 def _check_endpoints(args) -> None:
     """Evidence leaves this machine only with the user's confirmation."""
-    from .authority import is_local, require_user
     for k in ("endpoint", "fallback_endpoint", "judge_endpoint", "synth_endpoint"):
-        url = getattr(args, k, None)
-        if url and not is_local(url) and (k != "endpoint" or args.model != "heuristic"):
-            require_user("remote-endpoint", f"--{k.replace('_', '-')} {url}", for_=url)
+        if k != "endpoint" or args.model != "heuristic":
+            _allow_remote(k.replace("_", "-"), getattr(args, k, None))
 
 
 def _model(args):
@@ -45,6 +53,9 @@ def _judge_model(args):
     """A second model for verification, when one is named; otherwise the author judges."""
     if not getattr(args, "judge_endpoint", None) and not getattr(args, "judge_model_name", None):
         return None
+    # the judge reads the claims and their evidence: its endpoint needs the same consent as any other,
+    # including the primary endpoint when only --judge-model-name is given (judgebench, heuristic author)
+    _allow_remote("judge-endpoint" if args.judge_endpoint else "endpoint", args.judge_endpoint or args.endpoint)
     return OpenAICompatModel(args.judge_endpoint or args.endpoint, args.judge_model_name or args.model_name,
                              os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
 

@@ -307,3 +307,18 @@ def test_mcp_open_reads_a_sample_zip_in_memory(pe_path, tmp_path, monkeypatch):
     assert hashlib.sha256(raw).hexdigest() in text
     written = [f for _, _, fs in os.walk(tmp_path) for f in fs]
     assert "tiny.exe" not in written
+
+
+def test_fit_ends_when_a_two_element_list_is_still_too_big():
+    """A long claim with two cites used to loop forever (the second cite became the same note)."""
+    import signal
+
+    from maid.mcp_server import _fit
+    signal.alarm(10)
+    try:
+        out = json.loads(_fit({"claim": "x" * 70_000, "cites": [{"ev": "a"}, {"ev": "b"}]}, 60_000))
+    finally:
+        signal.alarm(0)
+    assert out.get("error") == "result too large"
+    out = json.loads(_fit({"rows": list(range(20_000))}, 20_000))
+    assert out["rows"][-1]["truncated"] > 0 and len(json.dumps(out)) <= 20_000 + 2000
