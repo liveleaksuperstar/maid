@@ -15,6 +15,12 @@ maid mcp       serve maid's tools over MCP (stdio)
 
 `maid <command> --help` prints the same options.
 
+`maid --max-memory GIB <command>` caps maid's own process (default 4 GiB, or
+`$MAID_MAX_MEMORY`; 0 for no limit). A file that would need more stops maid with an error
+(exit status 2) instead of exhausting the machine. It is not applied to `maid serve`, whose
+server has its own cap. maid also refuses files with more than 16,384 sections or 2,000,000
+symbols, and sweeps executable sections that overlap earlier code only once.
+
 ## maid run
 
 ```bash
