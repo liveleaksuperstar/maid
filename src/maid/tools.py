@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import __version__, cfg
+from . import __version__, cfg, cipherref
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
 from .inventory import exec_bytes, function_at, function_starting, inventory
@@ -52,6 +52,21 @@ TOOL_SPECS: dict[str, dict] = {
         "type": "object",
         "properties": {"addr": HEX, "size": {"type": "integer", "minimum": 1, "maximum": MAX_DATA}},
         "required": ["addr", "size"],
+        "additionalProperties": False,
+    },
+    "crypto.keys": {
+        "type": "object",
+        "properties": {"start": HEX, "end": HEX},
+        "required": ["start", "end"],
+        "additionalProperties": False,
+    },
+    "crypto.try": {
+        "type": "object",
+        "properties": {"alg": {"enum": ["xor", "rc4", "tea", "xtea", "aes-ecb", "aes-cbc", "chacha20"]},
+                       "key": HEX, "key_len": {"type": "integer", "minimum": 1, "maximum": 64},
+                       "data": HEX, "data_len": {"type": "integer", "minimum": 1, "maximum": 4096},
+                       "iv": HEX, "order": {"enum": ["le", "be"]}},
+        "required": ["alg", "key", "key_len", "data", "data_len"],
         "additionalProperties": False,
     },
 }
@@ -120,6 +135,15 @@ class Tools:
             if not isinstance(size, int) or not 1 <= size <= MAX_DATA:
                 raise ToolError(f"size must be 1..{MAX_DATA}")
             return [self.data_read(_hex_arg(args, "addr"), size)]
+        if name == "crypto.keys":
+            return [self.crypto_keys(_hex_arg(args, "start"), _hex_arg(args, "end"))]
+        if name == "crypto.try":
+            for k, hi in (("key_len", 64), ("data_len", 4096)):
+                if not isinstance(args.get(k), int) or not 1 <= args[k] <= hi:
+                    raise ToolError(f"{k} must be 1..{hi}")
+            iv = _hex_arg(args, "iv") if "iv" in args else None
+            return [self.crypto_try(str(args.get("alg")), _hex_arg(args, "key"), args["key_len"],
+                                    _hex_arg(args, "data"), args["data_len"], iv, args.get("order", "le"))]
         raise ToolError(name)  # unreachable
 
     # ------------------------------------------------------------------ adapters
@@ -365,6 +389,54 @@ class Tools:
             lines.append(line)
         return self.store.put("data.read", VERSION, {"addr": f"{addr:#x}", "size": size}, "\n".join(lines),
                               {"hex": buf.hex()}, addr, addr + len(buf))
+
+    def crypto_keys(self, start: int, end: int) -> str:
+        """Data a function loads that could be key material or ciphertext: not code, not a string, not a
+        known constant table. Read 32 bytes each, with entropy; byte order is the file's."""
+        lines = [f"; key and ciphertext candidates loaded in [{start:#x}, {end:#x})"]
+        rows, seen = [], set()
+        for ins in self.b.decode(start, end):
+            for t in ins.refs:
+                sec = self.b.section_for(t)
+                if t in seen or sec is None or sec.exec or self.b.string_at(t) or self.b.sig_at(t):
+                    continue
+                if self.b.pointer_at(t) and self.name(self.b.pointer_at(t)):
+                    continue  # a pointer table, not key bytes
+                buf = self.b.read(t, 32)
+                if len(buf) < 8 or not any(buf):
+                    continue
+                seen.add(t)
+                e = entropy(buf)
+                lines.append(f"{t:#x} in {sec.name}: loaded at {ins.addr:#x} ({ins.text}); 32 bytes, entropy "
+                             f"{e:.2f} bits/byte: {buf.hex()}")
+                rows.append({"addr": t, "at": ins.addr, "entropy": round(e, 2), "hex": buf.hex()})
+                if len(rows) >= 12:
+                    break
+        lines.append(f"total candidates={len(rows)}")
+        return self.store.put("crypto.keys", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}"},
+                              "\n".join(lines), rows, start, end)
+
+    def crypto_try(self, alg: str, key: int, key_len: int, data: int, data_len: int, iv: int | None,
+                   order: str = "le") -> str:
+        """Decrypt bytes of the file with a reference cipher, in this process. The sample is never run."""
+        k, d = self.b.read(key, key_len), self.b.read(data, data_len)
+        v = self.b.read(iv, 16 if alg == "aes-cbc" else 12) if iv is not None else b""
+        if len(k) != key_len or len(d) != data_len:
+            raise ToolError("key or data is not all in file-backed sections")
+        try:
+            out = cipherref.decrypt(alg, k, d, v, "<" if order == "le" else ">")
+        except ValueError as e:
+            raise ToolError(str(e)) from e
+        p = cipherref.printable(out)
+        lines = [f"; {alg} key {key:#x} ({key_len} bytes, {order}) data {data:#x} ({data_len} bytes)"
+                 + (f" iv {iv:#x}" if iv is not None else ""),
+                 f"key: {k.hex()}", f"output printable ratio {p:.2f}", f"output hex: {out[:64].hex()}"]
+        if p >= 0.85:
+            lines.append(f'output text: "{escape(out.rstrip(bytes(1)).decode("latin-1")[:200])}"')
+        args = {"alg": alg, "key": f"{key:#x}", "key_len": key_len, "data": f"{data:#x}", "data_len": data_len,
+                "order": order} | ({"iv": f"{iv:#x}"} if iv is not None else {})
+        return self.store.put("crypto.try", VERSION, args, "\n".join(lines),
+                              {"printable": round(p, 3), "hex": out.hex()}, data, data + data_len)
 
     # ------------------------------------------------------------------ helpers
     def name(self, addr: int) -> str | None:

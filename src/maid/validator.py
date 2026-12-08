@@ -11,7 +11,8 @@ Rules, in order (from the design doc):
  5. Kind fits evidence: an identity claim needs a sig.match record or two independent code
     records; otherwise it is downgraded to hypothesis (not dropped). 5b: an identity or behavior
     claim that names an algorithm on a table other algorithms share (the AES S-box is also ARIA's
-    and Square's) without a cue only that algorithm has is downgraded to a low hypothesis.
+    and Square's) without a cue only that algorithm has is downgraded to a low hypothesis. 5c: a
+    claim about a key cites the key bytes and the instruction that loads them.
  6. Bindings hold: "X at 0xADDR" needs X on the cited line for 0xADDR (a real call to strcmp
     cited for a claim about puts fails), and "calls X" needs a cited call or jump line naming X.
     Every entity can be in the evidence while the sentence still pairs them wrongly.
@@ -30,6 +31,8 @@ CONFIDENCE = ("low", "medium", "high")
 INTERPRETIVE = ("behavior", "identity", "hypothesis")  # kinds that need judgement, not a direct read
 CODE_TOOLS = {"disasm.range", "cfg.view", "func.decompile"}
 MAX_CITES = 8
+KEY_RE = re.compile(r"(?i)\b(?:encryption|decryption|cipher|aes|rc4|des|x?tea|chacha\w*|crypto\w*|session|"
+                    r"secret|xor) key\b|\bkey (?:material|candidate|schedule input)\b|\b(?:the|its|a) key is\b")
 SIG_NAME_RE = re.compile(r"(?:\bmatch |<sig:)([A-Z0-9_]+)\b")
 
 HEX_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")
@@ -112,6 +115,11 @@ class Validator:
         if errors:
             return Verdict(False, claim, errors)
 
+        if KEY_RE.search(text):  # rule 5c: a key claim cites the bytes and the instruction that loads them
+            tools = {r["tool"] for r in recs}
+            if not tools & {"crypto.keys", "crypto.try", "data.read"} or not tools & CODE_TOOLS:
+                return Verdict(False, claim, ["a claim about a key must cite the key bytes (crypto.keys, data.read "
+                                              "or crypto.try) and the instruction that loads them"])
         notes = []
         if claim["kind"] in ("identity", "behavior"):  # rule 5b: a table shared by several algorithms
             rules = {m.removesuffix("_XOR") for r in recs if r["tool"] == "sig.match" or r["tool"] in CODE_TOOLS

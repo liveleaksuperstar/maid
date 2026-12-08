@@ -322,6 +322,21 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     wrong-action grants are refused; an edited or deleted log line is detected. Stated limit: a
     process of the same user with its own terminal is outside what this can stop.
 
+52. **Crypto, second part: keys, reference decrypts, corpus.** Functions that use a cipher's
+    constants gather `crypto.keys`: the data they load that is not code, a string, a pointer table
+    or a known table, 32 bytes each with entropy, in file byte order. A rule turns each into a
+    low-confidence key-or-ciphertext hypothesis citing both the bytes and the loading
+    instruction, and validator rule 5c requires that pair for any claim about a key. `crypto.try`
+    decrypts file bytes with pure-Python AES (ECB/CBC), ChaCha20, RC4, TEA, XTEA or XOR inside
+    maid's process (checked against FIPS-197, RFC 8439 and the classic RC4/TEA/XTEA vectors); the
+    sample is never run, so this is a read-only model tool. Crypto corpus (tests/
+    test_crypto_corpus.py, stripped, -O0 and -O3): 10 of 16 named exactly, 3 at family level
+    (AES at -O3 keeps only the S-box, and the masked S-box carries no second cue: both correctly
+    held back from "AES" by rule 5b), 3 missed: RC4 at both levels (no constant at all) and the
+    run-time S-box at -O0, where xtime sits in its own function, out of the idiom's window. On
+    the AES case, `crypto.keys` lists both the key and the ciphertext, and `crypto.try` recovers
+    the plaintext.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

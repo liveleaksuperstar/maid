@@ -284,6 +284,7 @@ tests/test_memory_safety.py enforces all of this.
 | inventory.py | functions, regions and data objects that partition the binary |
 | authority.py | permission levels, user-only actions, grants, audit log, fences for sample text |
 | heuristic.py | the rules |
+| cipherref.py | pure-Python reference ciphers for `crypto.try` (AES, ChaCha20, RC4, TEA, XTEA, XOR) |
 | anti.py | rules for environment checks and in-place XOR loops |
 | agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
 | llm.py | model backends, retries, fallback |

@@ -17,6 +17,8 @@ schema, and MCP clients call them with `maid_tool`. Addresses are `0x` hex strin
 | `cfg.view` | `addr` | the function containing addr as basic blocks, each ending in its branch condition ("if (eax != 0) goto B3 at 0x... else B2 at 0x..."), switch tables included |
 | `xrefs.to` | `addr` | every instruction that calls, jumps to or references addr, with the function it is in |
 | `sig.match` | `start`, `end` (optional) | known-algorithm constants found in the file or the range: AES (S-boxes, T-table, round constants, S-box built at run time), DES, SM4, Twofish, Camellia, Blowfish, ChaCha/Salsa, TEA/XTEA, RC5/RC6, SHA-1/256/512, SHA-3, BLAKE2, MD5, CRC-32/64, Adler-32, SipHash, xxHash, Murmur, CityHash, FNV, djb2, sdbm, Base64, UPX. High-entropy tables are also found XOR-masked with a 1-, 2- or 4-byte key (`AES_SBOX_XOR`, key in the description) |
+| `crypto.keys` | `start`, `end` | data a function loads that could be key material or ciphertext (not code, a string, a pointer table or a known constant table): address, section, the loading instruction, 32 bytes in file order and their entropy. Gathered for functions that use a cipher's constants |
+| `crypto.try` | `alg` (xor, rc4, tea, xtea, aes-ecb, aes-cbc, chacha20), `key`, `key_len`, `data`, `data_len`, `iv` (optional), `order` (le/be) | decrypts bytes of the file with a pure-Python reference cipher inside maid's process and reports the printable ratio, the first 64 bytes, and the text when it is printable. The sample is never run |
 | `data.read` | `addr`, `size` (1 to 256) | a hex and ASCII dump, headed with the object's name, and the names of any pointers in it |
 
 Records written by maid itself, not callable by a model:

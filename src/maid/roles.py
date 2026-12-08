@@ -35,6 +35,15 @@ def _sigs(tools: Tools, t: dict) -> list[str]:
     return [ev] if rec and rec["result"] else []
 
 
+def _keys(tools: Tools, t: dict) -> list[str]:
+    """Key and ciphertext candidates, for a function that uses a cipher's constants."""
+    rec = tools.store.get(tools.sig_match(t["lo"], t["hi"]))
+    if not rec or not any(h.get("category") == "crypto" for h in rec["result"] or []):
+        return []
+    ev = tools.crypto_keys(t["lo"], t["hi"])
+    return [ev] if tools.store.get(ev)["result"] else []
+
+
 def _cfg(tools: Tools, t: dict) -> list[str]:
     """The control-flow view, when the function branches: conditions read by code, not the model."""
     if not any(i.flow == "cjump" for i in tools.b.decode(t["lo"], t["hi"])):
@@ -96,8 +105,9 @@ KINDS: dict[str, KindSpec] = {
                    "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
                    "line: it already states each condition."),
         lambda tools, t: (tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
-                          + _cfg(tools, t) + _decompiled(tools, t)),
-        ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match"),
+                          + _keys(tools, t) + _cfg(tools, t) + _decompiled(tools, t)),
+        ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match", "crypto.keys",
+         "crypto.try"),
     ),
     "region": KindSpec(
         lambda t: (f"Classify the non-function region {t['payload'].get('name')} at [{_hx(t['lo'])}, "

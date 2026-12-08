@@ -380,6 +380,29 @@ class HeuristicModel:
         out += self._branches(disp, recs)  # after calls and strings, so a cap never drops the call graph
         out += self._fields(disp, recs, arg_regs=self._arg_regs)
         out += self._anti(disp, recs)
+        out += self._keys(disp, recs)
+        return out
+
+    @staticmethod
+    def _keys(disp, recs):
+        """Key-material candidates: cite the bytes and the instruction that loads them."""
+        out = []
+        for r in recs:
+            if r["tool"] != "crypto.keys":
+                continue
+            for line in r["text"].splitlines()[1:-1][:4]:
+                m = re.match(r"^(0x[0-9a-f]+) in (\S+): loaded at (0x[0-9a-f]+) .*entropy ([\d.]+) bits/byte", line)
+                if not m:
+                    continue
+                load = next(((d["ev_id"], ln) for d in recs if d["tool"] == "disasm.range"
+                             for ln in d["text"].splitlines() if ln.startswith(m[3] + ":")), None)
+                if load is None:
+                    continue
+                out.append(_claim(f"{disp} loads data at {m[1]} in {m[2]} at {m[3]} (entropy {m[4]} bits per byte "
+                                  "over 32 bytes); next to the cipher constants it uses, this is a key material "
+                                  "candidate or ciphertext, in file byte order.", "hypothesis",
+                                  [_cite(r["ev_id"], line), _cite(load[0], load[1].split("  ;")[0], m[3])],
+                                  "low"))
         return out
 
     @staticmethod
