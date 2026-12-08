@@ -661,6 +661,8 @@ class Tools:
             tag = f"{src['label']}:{src.get('offset') if 'addr' not in src else src['size'] // 65536}"
             blob = self.b.data[src["offset"]:src["offset"] + min(src["size"], payload.MAX_SOURCE)]
             where = f"{src['addr']:#x}" if "addr" in src else f"offset {src['offset']:#x}"
+            if src["kind"] in ("overlay", "island") and payload.entropy_of(blob[:1 << 16]) < 1.0:
+                continue  # filler that pumps the file up (file.layout says so), not an encoded payload
             hit = payload.try_decode(blob) if blob else None
             if hit is None:
                 if tag not in done:
