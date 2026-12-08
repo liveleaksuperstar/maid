@@ -783,6 +783,13 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
   facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
 
+- **Bench traits outside library code.** The first Lumma run with the 4B scored the ChaCha20
+  trait on Go's runtime random generator (`internal/chacha8rand`), which every Go program has.
+  `maid bench` now ignores a claim whose function is Go standard-library or runtime code, or
+  whose every cited line is inside it. A claim about the sample's own code that names a library
+  call still counts. The Base64 alphabet in `.rdata` still counts, though in a Go binary it
+  usually belongs to `encoding/base64`: the report shows the claim, so a reader can discount it.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

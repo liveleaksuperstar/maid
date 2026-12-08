@@ -39,8 +39,29 @@ def family_of(name: str, families: dict) -> str | None:
     return None
 
 
+# Go standard-library and runtime code, by package path (`encoding/base64.init`,
+# `internal/chacha8rand.block`, `runtime.mallocgc`). Every Go program carries it, so a trait
+# found only there says nothing about the sample: Go's runtime random generator is ChaCha8, and
+# encoding/base64 holds the Base64 alphabet (the first Lumma run scored both as traits).
+GO_STD_PKG = ("archive|bufio|bytes|cmp|compress|container|context|crypto|database|debug|embed|encoding|errors|"
+              "expvar|flag|fmt|go|hash|html|image|index|internal|io|iter|log|maps|math|mime|net|os|path|plugin|"
+              "reflect|regexp|runtime|slices|sort|strconv|strings|sync|syscall|testing|text|time|unicode|unique|"
+              "unsafe|vendor|weak|golang\\.org/x")
+GO_STD_NAME = re.compile(r"(?<![\w/.])(?:" + GO_STD_PKG + r")(?:/[\w.]+)*\.[\w(*]")
+
+
+def _library_claim(task: dict, claim: dict) -> bool:
+    """True when a claim is about Go standard-library code: its function is one, or every line it
+    cites is inside one. A claim that only names one (the sample's own code calling time.Sleep)
+    still counts."""
+    if GO_STD_NAME.match(task.get("name") or ""):
+        return True
+    quotes = [c.get("quote", "") for c in claim.get("cites", [])]
+    return bool(quotes) and all(GO_STD_NAME.search(q) for q in quotes)
+
+
 def score(report: dict, spec: dict) -> dict:
-    texts = [c["claim"] for t in report["tasks"] for c in t["claims"]]
+    texts = [c["claim"] for t in report["tasks"] for c in t["claims"] if not _library_claim(t, c)]
     traits = []
     for tr in spec["traits"]:
         rx = re.compile(tr["pattern"])

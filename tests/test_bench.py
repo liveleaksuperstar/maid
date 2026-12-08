@@ -128,3 +128,22 @@ def test_controls_skip_folders_and_keep_alike_names_apart(tmp_path, monkeypatch)
     rows = json.load(open(out / "bench.json"))
     assert [r["sample"] for r in rows] == ["x", "control-ls", "control-ls-2"]
     assert len(set(seen)) == 3
+
+
+def test_go_standard_library_claims_are_not_traits():
+    """The first Lumma run with a model scored ChaCha20 from Go's own runtime random generator
+    (internal/chacha8rand): every Go program has it, so it says nothing about the sample."""
+    from maid.bench import load_families, score
+    lumma = load_families()["lumma"]
+
+    def report(*tasks):
+        return {"tasks": [{"name": n, "claims": [{"claim": c, "cites": [{"quote": q} for q in qs]}]}
+                          for n, c, qs in tasks]}
+
+    runtime = report(("internal/chacha8rand.block", "The function is used by the ChaCha20 state refill.", []),
+                     ("sub_476630", "sub_476630 is called by ChaCha20 State Init.",
+                      ["0x40af99: call 0x476630 (in internal/chacha8rand.(*State).Init)"]))
+    assert not next(t for t in score(runtime, lumma)["traits"] if t["id"] == "chacha20")["found"]
+    own = report(("main.decryptC2", "main.decryptC2 runs ChaCha20 over the C2 list and calls time.Sleep.",
+                  ["0x401000: call runtime.makeslice", "0x401020: mov eax, 0x61707865"]))
+    assert next(t for t in score(own, lumma)["traits"] if t["id"] == "chacha20")["found"]
