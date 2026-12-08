@@ -38,13 +38,20 @@ def _fmt_name(n: str) -> str:
     return n if ("@" in n or n.startswith("sub_")) else f"`{n}`"
 
 
+SYSV_ARGS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
+WIN64_ARGS = ("rcx", "rdx", "r8", "r9")
+
+
 class HeuristicModel:
     name = "heuristic"
+    _arg_regs = SYSV_ARGS
 
     def act(self, messages: list[dict], schema: dict, ctx: Any) -> dict:
         if getattr(ctx, "heuristic_done", False):
             return {"claims": [], "next": "done"}
         ctx.heuristic_done = True
+        b = getattr(getattr(ctx, "tools", None), "b", None)  # Windows x64 passes arguments in rcx, rdx, r8, r9
+        self._arg_regs = WIN64_ARGS if getattr(b, "format", "") in ("PE32+", "COFF") else SYSV_ARGS
         recs = [ctx.store.get(e) for e in ctx.evidence]
         recs = [r for r in recs if r]
         fn = getattr(self, "_" + ctx.task["kind"], None)
@@ -280,18 +287,17 @@ class HeuristicModel:
             out.insert(1, _claim(f"{disp} uses the {m[3]} ({m[1]}) at {m[4]}.", "identity", cites, "medium"))
         out[1:1] = self._runtime(header, disp, recs)
         out += self._branches(disp, recs)  # after calls and strings, so a cap never drops the call graph
-        out += self._fields(disp, recs)
+        out += self._fields(disp, recs, arg_regs=self._arg_regs)
         return out
 
     @staticmethod
-    def _fields(disp, recs, limit: int = 2):
+    def _fields(disp, recs, limit: int = 2, arg_regs=SYSV_ARGS):
         """Structure fields: offsets read and written through a pointer argument.
 
         x86-64 argument registers, and i386 stack arguments once loaded into a register, are
         followed through plain copies along the straight-line start of the function, up to the
         first unconditional jump or return, and forgotten when written or after a call.
         """
-        arg_regs = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
         clobbered = ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11")
         alias = {r: r for r in arg_regs}
         seen: dict[str, dict[int, tuple[set, str, str, str]]] = {}

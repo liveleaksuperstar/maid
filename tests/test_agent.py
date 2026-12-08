@@ -276,3 +276,15 @@ def test_cut_off_reply_is_asked_again_with_more_room():
     finally:
         srv.shutdown()
     assert budgets == [100, 200]
+
+
+def test_windows_x64_arguments_are_rcx_rdx_r8_r9():
+    from maid.heuristic import HeuristicModel, SYSV_ARGS, WIN64_ARGS
+    text = "\n".join(["0x1000: mov eax, [rcx+8]", "0x1003: mov edx, [rcx+0x10]", "0x1006: mov r8, [rdi+8]",
+                      "0x100a: mov r9, [rdi+0x18]", "0x100e: mov rcx, rdi", "0x1011: call 0x2000  ; <sub_2000>",
+                      "0x1016: ret"])
+    recs = [{"tool": "disasm.range", "ev_id": "ev:x", "text": text}]
+    win = [c["claim"] for c in HeuristicModel._fields("sub_1000", recs, arg_regs=WIN64_ARGS)]
+    sysv = [c["claim"] for c in HeuristicModel._fields("sub_1000", recs, arg_regs=SYSV_ARGS)]
+    assert any("treats rcx" in c for c in win) and not any("rdi" in c for c in win), win
+    assert any("treats rdi" in c for c in sysv) and any("with its rdi in rcx" in c for c in sysv), sysv

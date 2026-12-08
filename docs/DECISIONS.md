@@ -192,6 +192,10 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     `int *`, a hidden result pointer), and 17 of 18 groups hold a single structure type, the
     18th being a clone the scorer cannot map. On gcc -O0 the `stbi_io_callbacks` group (seven
     functions, reads 0, 8, 0x10) and the `stbi__context` group come out whole.
+39. **Windows x64 arguments.** Field and hand-off claims assumed the System V registers
+    (rdi, rsi, rdx, rcx, r8, r9) everywhere. PE32+ and COFF objects now use the Microsoft x64
+    registers (rcx, rdx, r8, r9), so rdi and rsi, which are callee-saved there, are never read
+    as arguments. Mach-O and ELF keep System V.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
