@@ -352,6 +352,9 @@ def cmd_report(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="maid", description=__doc__)
+    p.add_argument("--max-memory", type=float, default=float(os.environ.get("MAID_MAX_MEMORY", DEFAULT_MAX_MEMORY)),
+                   help=f"GiB of memory maid's own process may use before it stops with an error (default "
+                        f"{DEFAULT_MAX_MEMORY:g}, or $MAID_MAX_MEMORY; 0 for no limit). Not applied to maid serve")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def model_opts(sp):
@@ -496,11 +499,46 @@ def main(argv: list[str] | None = None) -> int:
 
     args = p.parse_args(argv)
     from .authority import Refused
+    if args.cmd != "serve":  # llama-server, started by serve, would inherit the limit
+        limit_memory(args.max_memory)
     try:
         return args.fn(args)
     except Refused as e:
         print(f"maid: {e}", file=sys.stderr)
         return 3
+    except MemoryError:
+        print(f"maid: stopped at the memory limit ({args.max_memory:g} GiB); the input is too large for it. "
+              "Raise it with --max-memory if this machine has the room.", file=sys.stderr)
+        return 2
+
+
+DEFAULT_MAX_MEMORY = 4.0
+
+
+def limit_memory(gib: float) -> bool:
+    """Cap this process's data memory, so a crafted file makes maid fail with MemoryError instead of
+    the kernel killing something else on the desktop (docs/REVIEW.md P2). Linux counts heap and
+    private mappings under RLIMIT_DATA; elsewhere RLIMIT_AS is the nearest limit the kernel enforces."""
+    if gib <= 0:
+        return False
+    try:
+        import resource
+    except ImportError:  # Windows
+        return False
+    which = resource.RLIMIT_DATA if sys.platform.startswith("linux") else getattr(resource, "RLIMIT_AS", None)
+    if which is None:
+        return False
+    want = int(gib * (1 << 30))
+    soft, hard = resource.getrlimit(which)
+    if hard != resource.RLIM_INFINITY:
+        want = min(want, hard)
+    if soft != resource.RLIM_INFINITY and soft <= want:
+        return False  # already tighter
+    try:
+        resource.setrlimit(which, (want, hard))
+    except (ValueError, OSError):
+        return False
+    return True
 
 
 if __name__ == "__main__":

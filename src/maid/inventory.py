@@ -72,9 +72,8 @@ def discover(b: Binary) -> list[Item]:
                 at_boundary.add(ins.addr)
             prev = ins
 
-    for a in b.data_pointers():
-        if a in at_boundary:
-            weak(a, "data-pointer")
+    for a in sorted(b.data_pointers(at_boundary)):
+        weak(a, "data-pointer")
     for s in b.code_sections:
         insns = sweep.get(s.name, [])
         # ret/jmp, then alignment padding, then a 16-aligned instruction: a new function begins
