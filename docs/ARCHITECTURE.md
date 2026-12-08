@@ -146,17 +146,18 @@ validator.py checks each claim:
 | Rule | Check |
 |---|---|
 | 0 | shape: kind, confidence, 1 to 8 cites |
-| 1 | every cited record exists |
+| 1 | every cited record exists, and still hashes to its ID (an edited store fails here) |
 | 2 | a cited address is inside the record's range |
-| 3 | the quote is in the record, and on the line for that address |
-| 4 | every address, `sub_XXXX`, quoted string, `name` and `name@plt` in the claim text appears in the cited records |
-| 5 | an `identity` claim needs a signature hit or two code records, or it becomes a `hypothesis` |
+| 3 | the quote is in the record, and on the line for that address; a quote under 12 characters is a whole line or holds a name or a string, not only `mov` or `0x1` |
+| 4 | every address, `sub_XXXX`, quoted string, `name` and `name@plt` in the claim text appears in the cited records; so does a bare known symbol or capability API (`CreateRemoteThread`, `my_helper`), and any known name after "calls", "imports" or "via" |
+| 5 | an `identity` claim needs a signature hit or two code records, or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
 | 6 | bindings: "X at 0xADDR" needs X on the cited line for 0xADDR, and "calls X" needs a cited call or jump line naming X |
 
 ## Verification and the judge
 
 A task moves from Review to Done only if, for its latest attempt, it has an accepted claim;
-every claim passes the validator again against a fresh read of the store; a func or region
+every claim passes the validator again against a fresh read of the store (which, by rule 1, also
+recomputes each cited record's ID, so a record edited after the fact fails); a func or region
 task cites evidence inside its range and its disassembly covers every byte of it; and the
 judge does not dispute it.
 

@@ -15,6 +15,14 @@ Rules, in order (from the design doc):
     claim about a key cites the key bytes and the instruction that loads them. 5d: a claim that
     cites decompiled C must also cite disassembly or data for every address and string it names,
     or it is downgraded to hypothesis (decompilers render strings and constants wrongly).
+ 1b. Intact: every cited record still hashes to its ID (the store was not edited after the fact).
+ 3b. Quotes identify a line: a quote under 12 characters is the whole line or holds a name or a
+    string, not only mnemonics, registers and numbers ("mov", "0x1").
+ 4b. Bare names: an identifier-shaped word that is a known symbol or a capability API
+    (CreateRemoteThread, my_helper), or any known name right after "calls"/"imports"/"via", must be
+    in the cited evidence too, backticks or not.
+ 5e. Notes do not launder confidence: a claim that cites notes and no code is capped at the
+    weakest cited note's confidence, and at hypothesis if a cited note is one.
  6. Bindings hold: "X at 0xADDR" needs X on the cited line for 0xADDR (a real call to strcmp
     cited for a claim about puts fails), and "calls X" needs a cited call or jump line naming X.
     Every entity can be in the evidence while the sentence still pairs them wrongly.
@@ -26,6 +34,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import sigs
+from .capabilities import CAPABILITIES
 from .evidence import EvidenceStore
 
 KINDS = ("identity", "behavior", "data", "relation", "hypothesis")
@@ -48,6 +57,15 @@ CALLS_RE = re.compile(r"\bcalls " + _ENTITY)
 CALL_LINE_RE = re.compile(r"^(0x[0-9a-fA-F]+): (?:call|jmp|goto|if \()|\bcall\b|\bjmp\b")
 
 
+MIN_QUOTE = 12  # shorter quotes ("mov", "0x1") are in almost every record: they must be a whole line (V1.2)
+API_NAMES = frozenset(n for names in CAPABILITIES.values() for n in names)
+WORD_RE = re.compile(r"(?<![\w@.`])([A-Za-z_][A-Za-z0-9_]{2,})(?![\w@`])")
+# A lowercase word that is also a symbol ("system", "connect") is a name only after a call verb.
+VERB_NAME_RE = re.compile(r"\b(?:calls?|invokes?|imports?|call to|calls to|via|using|through)\s+(?:the\s+)?"
+                          r"([A-Za-z_][A-Za-z0-9_]{2,})\b")
+IDENT_RE = re.compile(r"[a-z][A-Z]|_|\d")  # CreateRemoteThread, my_helper, md5: plainly identifiers
+
+
 def norm(s: str) -> str:
     return " ".join(s.split())
 
@@ -68,6 +86,27 @@ class Validator:
     def __init__(self, store: EvidenceStore, known_names: set[str] | None = None):
         self.store = store
         self.known = known_names or set()
+        bare = {n.split("@")[0] for n in self.known} | API_NAMES
+        self.names = {n for n in bare if len(n) >= 4 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)}
+
+    def _weak(self, quote: str) -> bool:
+        """A short quote made only of numbers, punctuation and mnemonic- or register-like words
+        ("mov", "0x1", "rax") is on most lines of most records; a name or a string is not."""
+        if re.search(r"<[A-Za-z_][\w.@]*>", quote):  # a symbol reference as the disassembly prints it
+            return False
+        for w in re.findall(r"[A-Za-z_][\w@.]*", quote):
+            if w in self.names or not re.fullmatch(r"[a-z][a-z0-9]{0,5}", w):
+                return False
+        return True
+
+    def bare_names(self, text: str) -> set[str]:
+        """Names written without backticks that must still be in the cited evidence (V1.1): an
+        identifier-shaped word that is a known symbol or API, or any known name right after a call verb."""
+        def known(w: str) -> bool:
+            return w in self.names or (w[-1:] in "AW" and w[:-1] in self.names)
+        found = {w for w in WORD_RE.findall(text) if IDENT_RE.search(w) and known(w) and not SUB_RE.fullmatch(w)}
+        found |= {w for w in VERB_NAME_RE.findall(text) if known(w)}
+        return found
 
     def check(self, claim: object) -> Verdict:
         errors = self._shape(claim)
@@ -81,6 +120,10 @@ class Validator:
             if rec is None:  # rule 1
                 errors.append(f"cite {i}: {c['ev']} does not exist")
                 continue
+            if not self.store.intact(rec):  # rule 1b: the stored record no longer matches its ID
+                errors.append(f"cite {i}: {c['ev']} was changed after it was stored (its content no longer "
+                              f"hashes to its ID)")
+                continue
             recs.append(rec)
             text = norm(rec["text"])
             quote = norm(c["quote"])
@@ -92,6 +135,10 @@ class Validator:
                                   f"[{rec['lo']:#x}, {rec['hi']:#x})")
             if quote not in text:  # rule 3
                 errors.append(f"cite {i}: quote not found in {c['ev']}")
+            elif (len(quote) < MIN_QUOTE and self._weak(quote)
+                  and not any(norm(ln) == quote for ln in rec["text"].splitlines())):
+                errors.append(f"cite {i}: quote {quote!r} is too short to identify a line: copy at least "
+                              f"{MIN_QUOTE} characters, a name, or the whole line")
             elif a is not None:
                 line = next((ln for ln in rec["text"].splitlines() if ln.startswith(f"{a:#x}:")), None)
                 if line is not None and quote not in norm(line):
@@ -113,6 +160,9 @@ class Validator:
                 errors.append(f'string "{lit}" in claim text is not in the cited evidence')
         for name in set(TICK_RE.findall(text)) | set(AT_RE.findall(text)):
             if norm(name) not in corpus:
+                errors.append(f"name {name} in claim text is not in the cited evidence")
+        for name in sorted(self.bare_names(text)):
+            if name not in corpus:
                 errors.append(f"name {name} in claim text is not in the cited evidence")
         if errors:
             return Verdict(False, claim, errors)
@@ -147,6 +197,16 @@ class Validator:
                 claim["kind"], claim["confidence"] = "hypothesis", "low"
                 notes.append(f"names {alg} on a table other algorithms share; downgraded to hypothesis: cite a "
                              f"cue only {alg} has, or name the family")
+        notes_cited = [r["result"] for r in recs if r["tool"] == "note.write" and isinstance(r["result"], dict)]
+        if notes_cited and not any(r["tool"] in CODE_TOOLS for r in recs):  # rule 5e: no stronger than its notes
+            weakest = min(CONFIDENCE.index(n.get("confidence", "low")) if n.get("confidence") in CONFIDENCE
+                          else 0 for n in notes_cited)
+            if CONFIDENCE.index(claim.get("confidence", "medium")) > weakest:
+                claim["confidence"] = CONFIDENCE[weakest]
+                notes.append(f"rests on notes without citing code: confidence capped at {CONFIDENCE[weakest]}")
+            if claim["kind"] in ("identity", "behavior") and any(n.get("kind") == "hypothesis" for n in notes_cited):
+                claim["kind"] = "hypothesis"
+                notes.append("rests on a hypothesis note without citing code: downgraded to hypothesis")
         if claim["kind"] == "identity":  # rule 5
             sig = any(r["tool"] in ("sig.match", "kb.match") for r in recs)
             code = {r["ev_id"] for r in recs if r["tool"] in CODE_TOOLS}
