@@ -63,6 +63,7 @@ class Insn:
     target: int | None = None  # direct branch target
     refs: list[int] = field(default_factory=list)  # memory / immediate references
     pad: bool = False  # alignment filler: nop, int3, or a no-op like lea esi, [esi+0]
+    imms: tuple[int, ...] = ()  # immediate operand values (for code-idiom signatures)
 
     @property
     def end(self) -> int:
@@ -77,6 +78,7 @@ _FLOW = {
     ix.FlowControl.INDIRECT_CALL: "icall",
     ix.FlowControl.RETURN: "ret",
 }
+_ALL_IMM_KINDS = {getattr(ix.OpKind, n) for n in dir(ix.OpKind) if n.startswith("IMMEDIATE")}
 _IMM_KINDS = {
     ix.OpKind.IMMEDIATE32,
     ix.OpKind.IMMEDIATE64,
@@ -416,6 +418,7 @@ class Binary:
             flow = _FLOW.get(ins.flow_control, "other")
             target = ins.near_branch_target if flow in ("call", "jump", "cjump") else None
             refs: list[int] = []
+            imms: list[int] = []
             if ins.is_ip_rel_memory_operand:
                 refs.append(ins.ip_rel_memory_address)
             for i in range(ins.op_count):
@@ -423,8 +426,11 @@ class Binary:
                 if k == ix.OpKind.MEMORY and ins.memory_base == ix.Register.NONE \
                         and ins.memory_index == ix.Register.NONE and ins.memory_displacement:
                     refs.append(ins.memory_displacement)
-                elif k in _IMM_KINDS:
+                elif k in _ALL_IMM_KINDS:
                     v = ins.immediate(i)
+                    imms.append(v & 0xFFFFFFFF if v >> 32 == 0xFFFFFFFF else v)
+                    if k not in _IMM_KINDS:
+                        continue
                     if v and self.section_for(v) is not None:
                         refs.append(v)
             if self.reloc_ptrs:  # an object file: the field holds a placeholder until linked
@@ -439,7 +445,7 @@ class Binary:
                         break
             text = fmt.format(ins)
             out.append(Insn(ins.ip, ins.len, text, fmt.format_mnemonic(ins), flow, target or None, refs,
-                            _is_padding(ins)))
+                            _is_padding(ins), tuple(imms)))
         return out
 
     def sweep(self) -> dict[str, list[Insn]]:
@@ -450,11 +456,15 @@ class Binary:
             return self._sweep
 
     def sig_hits(self):
-        """Signature matches over every file-backed section (computed once)."""
+        """Signature matches over every file-backed section, plus code idioms (computed once)."""
+        sw = self.sweep()
         with self._lock:
             if getattr(self, "_sig_hits", None) is None:
                 secs = [(x.name, x.addr, self.read(x.addr, x.size), x.exec) for x in self.sections if not x.nobits]
                 self._sig_hits = sigs.scan(secs)
+                for name, insns in sw.items():
+                    self._sig_hits += sigs.scan_code(insns, name)
+                self._sig_hits.sort(key=lambda h: (h[1], h[0].name))
                 self._sig_at = {a: r for r, a, _ in self._sig_hits}
             return self._sig_hits
 

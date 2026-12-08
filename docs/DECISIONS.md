@@ -36,7 +36,7 @@ design is the doc *Small-model RE toolkit: architecture and design*.
 6. **Fuzzing found a crash** on addresses ≥ 2^63 (SQLite INTEGER is signed). Stored as two's
    complement.
 7. **Identity claims were unreachable** (rule 5 needs `sig.match`, which didn't exist). Added a
-   constant-signature scanner (AES, SHA, MD5, CRC-32, Blowfish, ChaCha, TEA, Base64, FNV, UPX).
+   constant-signature scanner (AES, SHA, MD5, CRC-32, Blowfish, ChaCha, TEA, Base64, FNV, MurmurHash3, UPX).
 8. **32-bit code**: `lea esi,[esi+0]` filler and the call-next-instruction get-PC idiom broke
    boundaries. Fixed; 32-bit boundary recall 0.93 → 1.0.
 9. **Object files**: ELF `.o` sections all sit at address 0. Laid out like a linker would;

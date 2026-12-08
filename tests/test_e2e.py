@@ -164,3 +164,27 @@ def test_eval_against_answer_key(elf_pair, tmp_path, capsys):
     assert s["boundary_precision"] >= 0.9
     assert s["call_graph_recall"] == 1.0  # main->check_password, main->greet, greet->checksum, ...
     assert s["citation_validity"] == 1.0
+
+
+@pytest.mark.parametrize("flags", [["-O0"], ["-O2", "-fno-inline"], ["-O2", "-fno-inline", "-m32"]])
+def test_hash_idioms_found_in_their_functions(tmp_path, flags):
+    """Small hash constants count only next to the operation that uses them."""
+    import shutil
+    import subprocess
+
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    exe = str(tmp_path / "hashes")
+    r = subprocess.run(["gcc", *flags, "-o", exe, os.path.join(os.path.dirname(__file__), "fixtures", "hashes.c")],
+                       capture_output=True)
+    if r.returncode:
+        pytest.skip("compiler cannot build this target")
+    b = Binary(exe)
+    where = {}
+    for rule, addr, _ in b.sig_hits():
+        for lo, (name, size) in b.symbols.items():
+            if lo <= addr < lo + size:
+                where.setdefault(rule.name, set()).add(name)
+    assert where.get("DJB2_HASH") == {"djb2"}
+    assert where.get("FNV1_PRIME_32") == {"fnv1a"}
+    assert where.get("SDBM_HASH") == {"sdbm"}

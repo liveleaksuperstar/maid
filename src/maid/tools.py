@@ -251,6 +251,9 @@ class Tools:
         line = f"{ins.addr:#x}: {ins.text}"
         notes = []
         rel = self.b.reloc_in(ins)
+        own = self.b.sig_at(ins.addr)  # a code idiom starts at this instruction
+        if own and not own.pattern:
+            notes.append(f"<sig:{own.name}>")
         if rel:
             notes.append(f"<{rel}@reloc>")
         for t in ([ins.target] if ins.target is not None and not rel else []) + ins.refs:

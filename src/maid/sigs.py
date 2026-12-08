@@ -47,10 +47,27 @@ RULES: tuple[Rule, ...] = (
     Rule("BASE64_ALPHABET", "encoding", "standard Base64 alphabet",
          b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"),
     Rule("FNV1_32", "hash", "FNV-1 32-bit offset basis and prime", _le32(0x811C9DC5), True),
+    Rule("CRC32_POLY", "checksum", "CRC-32 reflected polynomial 0xedb88320 (table-less CRC)",
+         _le32(0xEDB88320), True),
+    Rule("MURMUR3_C1", "hash", "MurmurHash3 x86_32 constant c1 0xcc9e2d51", _le32(0xCC9E2D51), True),
     Rule("UPX_MAGIC", "packer", "UPX packer marker", b"UPX!"),
 )
 
 MAX_HITS_PER_RULE = 16
+
+# Code idioms: a small constant is not distinctive alone, but the constant next to the operation
+# that uses it is. Each idiom lists alternative patterns; a pattern is a set of (mnemonic, immediate)
+# operands, mnemonic None meaning any instruction, that must all appear within IDIOM_WINDOW
+# instructions starting at the first one.
+IDIOMS: tuple[tuple[Rule, tuple[tuple[tuple[str | None, int], ...], ...]], ...] = (
+    (Rule("DJB2_HASH", "hash", "djb2 string hash (seed 5381, h * 33 + c)", b""),
+     (((None, 5381), ("shl", 5)), ((None, 5381), ("imul", 33)))),
+    (Rule("FNV1_PRIME_32", "hash", "FNV-1/FNV-1a 32-bit (offset basis, multiply by prime 0x01000193)", b""),
+     (((None, 0x811C9DC5), ("imul", 0x01000193)),)),
+    (Rule("SDBM_HASH", "hash", "sdbm string hash (h * 65599 + c)", b""),
+     ((("shl", 6), ("shl", 16)), (("imul", 65599),))),
+)
+IDIOM_WINDOW = 40
 
 
 def scan(sections: list[tuple[str, int, bytes, bool]]) -> list[tuple[Rule, int, str]]:
@@ -67,4 +84,27 @@ def scan(sections: list[tuple[str, int, bytes, bool]]) -> list[tuple[Rule, int, 
                 n += 1
                 i = buf.find(rule.pattern, i + 1)
     hits.sort(key=lambda h: (h[1], h[0].name))
+    return hits
+
+
+def _has(ins, op: tuple[str | None, int]) -> bool:
+    return op[1] in ins.imms and (op[0] is None or ins.mnemonic == op[0])
+
+
+def scan_code(insns, section: str) -> list[tuple[Rule, int, str]]:
+    """insns: decoded instructions of one code section, in address order (each with .imms)."""
+    hits: list[tuple[Rule, int, str]] = []
+    for rule, patterns in IDIOMS:
+        last = -IDIOM_WINDOW - 1
+        for i, ins in enumerate(insns):
+            if len(hits) >= MAX_HITS_PER_RULE * len(IDIOMS) or i - last <= IDIOM_WINDOW:
+                continue
+            for pat in patterns:
+                if not _has(ins, pat[0]):
+                    continue
+                window = insns[i:i + IDIOM_WINDOW]
+                if all(any(_has(w, op) for w in window) for op in pat[1:]):
+                    hits.append((rule, ins.addr, section))
+                    last = i
+                    break
     return hits
