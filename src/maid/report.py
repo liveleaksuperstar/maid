@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 
 from .board import Board
 from .coverage import compute
+from .demangle import demangle
 from .db import get_meta
 from .evidence import EvidenceStore
 
-ORDER = ["triage", "sweep", "imports", "strings", "func", "region", "rollup"]
+ORDER = ["triage", "sweep", "imports", "strings", "func", "region", "data", "rollup"]
 
 
 def collect(con: sqlite3.Connection) -> dict:
@@ -85,7 +87,23 @@ def markdown(data: dict) -> str:
                 lines.append(f"  - {_cite(ci)}")
         for c in t.get("disputed", []):
             lines.append(f"- ~~{c['claim']}~~ _(disputed by the entailment check; not verified)_")
+    names = _cpp_names("\n".join(lines))
+    if names:
+        lines += ["", "## C++ names", "", "Mangled names as they appear above, with their demangled form.", "",
+                  "| mangled | demangled |", "|---|---|"]
+        lines += [f"| `{m}` | `{d}` |" for m, d in names]
     return "\n".join(lines) + "\n"
+
+
+def _cpp_names(text: str) -> list[tuple[str, str]]:
+    out = {}
+    for m in re.findall(r"(?<![\w$])(_{1,2}Z[\w.$]+(?:@[\w.]+)?)", text):
+        m = m.rstrip(".")
+        if m not in out:
+            d = demangle(m)
+            if d and d != m:
+                out[m] = d.replace("|", "\\|")
+    return sorted(out.items())
 
 
 def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:

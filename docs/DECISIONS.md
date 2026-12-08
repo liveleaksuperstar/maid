@@ -110,6 +110,14 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     GPU, judge 4B on the CPU (or the M2), with `--judge interpretive` so only behaviour,
     identity and hypothesis claims wait on the slower judge. Without the options the author
     judges, as before.
+29. **C++ names demangled in Python** (demangle.py). Installing a third-party demangler was
+    blocked, and calling c++filt would hand untrusted names to a C parser, so maid has its own
+    Itanium demangler: on 34,874 names from libstdc++, Qt and LLVM it matches c++filt on 99.6%,
+    returns nothing on 0.1% and differs cosmetically on 0.25% (pack expansions in parameters).
+    200,000 mutated names never raise; input is capped at 4 KiB and output at 16 KiB, since
+    substitutions can double the text at every step. Claims keep the exact mangled names (they
+    are what the evidence contains); the report adds a "C++ names" table and the function card
+    gives the model the readable form. MSVC names (`?f@@YAXXZ`) are not covered.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -162,7 +170,6 @@ Where it is still weak, most important first:
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
-- Narrowing virtual-call candidates by the object's type; structure layouts; C++ demangling (installing a third-party
-  demangler was blocked here, so names stay mangled but exact).
+- Narrowing virtual-call candidates by the object's type; structure layouts; MSVC name demangling.
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

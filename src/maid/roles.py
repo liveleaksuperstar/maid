@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .agent import TaskContext
+from .demangle import demangle
 from .tools import ToolError, Tools
 
 
@@ -52,6 +53,11 @@ def _decompiled(tools: Tools, t: dict) -> list[str]:
 
 
 
+def _demangled(t) -> str:
+    d = demangle(t["payload"].get("name") or "")
+    return f" (C++: {d}; cite it by its mangled name)" if d else ""
+
+
 def _data_gather(tools, t):
     """xrefs always; the bytes only where the file holds them (.bss has none)."""
     sec = tools.b.section_for(t["lo"])
@@ -85,7 +91,7 @@ KINDS: dict[str, KindSpec] = {
         (),
     ),
     "func": KindSpec(
-        lambda t: (f"Explain function {t['payload'].get('name')} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
+        lambda t: (f"Explain function {t['payload'].get('name')}{_demangled(t)} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
                    "calls, which strings and data it uses, who calls it, and what it most likely does. If the "
                    "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
                    "line: it already states each condition."),
