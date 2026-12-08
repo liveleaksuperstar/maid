@@ -197,3 +197,32 @@ def test_gate_drops_paraphrases_of_proven_claims():
     assert _restates("sub_1780 uses rdi as a base pointer to a structure, reading offsets 8, 0x10, and 0x18.", notes)
     assert not _restates("sub_2ce0 acts as a data loader that reads a structure from a file via fread@plt and "
                          "updates its fields from the loaded value.", notes)
+
+
+def test_model_can_cite_what_the_rules_proved(elf_pair, tmp_path):
+    """The rules' claims are one citable record, so an interpretation can quote what it builds on."""
+    from maid.binary import Binary
+    from maid.coordinator import Coordinator
+    from maid.heuristic import HeuristicModel
+
+    class Builder(HeuristicModel):
+        name = "builder"
+
+        def act(self, messages, schema, ctx):
+            if ctx.kinds == ("identity", "behavior", "data", "relation", "hypothesis"):
+                return super().act(messages, schema, ctx)
+            rec = next((ctx.store.get(e) for e in ctx.evidence if ctx.store.get(e)["tool"] == "rules.proven"), None)
+            if rec is None:
+                return {"claims": [], "next": "done"}
+            line = rec["text"].splitlines()[1]
+            return {"claims": [{"claim": "Taken together, these facts suggest a small helper routine.",
+                                "kind": "hypothesis", "confidence": "low",
+                                "cites": [{"ev": rec["ev_id"], "quote": line}]}], "next": "done"}
+
+    c = Coordinator(str(tmp_path / "b.db"), Binary(elf_pair[1]), Builder(), log=lambda *_: None, timeout=120)
+    res = c.run()
+    assert res.status == "complete", res
+    by_model = [r[0] for r in c.con.execute(
+        "SELECT body FROM thread WHERE kind = 'claim' AND json_extract(body, '$.by') = 'model'")]
+    assert by_model
+    assert not [r[0] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'rejected'")]

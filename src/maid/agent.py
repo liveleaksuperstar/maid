@@ -53,6 +53,7 @@ class TaskContext:
     evidence: list[str]
     allowed_tools: list[str]
     notes: list[str] = field(default_factory=list)
+    notes_cited: bool = False  # the notes are also in a citable rules.proven record
     feedback: str = ""
     heuristic_done: bool = False  # used by HeuristicModel
     kinds: tuple[str, ...] = KINDS  # claim kinds this step may emit
@@ -127,7 +128,10 @@ def build_messages(ctx: TaskContext) -> list[dict]:
         parts.append(f"The mechanical facts are already proven below. Add only {', '.join(ctx.kinds)} claims, "
                      f"at most {ctx.max_claims}: what the code does as a whole and why. If there is nothing "
                      "to add, reply with an empty claim batch and next done.")
-    if ctx.notes:
+    if ctx.notes and ctx.notes_cited:
+        parts.append("The rules.proven record below lists what is ALREADY PROVEN (calls, references, layout). "
+                     "Do not repeat it; build on it, and quote its lines when you rely on them.")
+    elif ctx.notes:
         parts.append("ALREADY PROVEN (calls, references and layout are covered; do not repeat them, build on "
                      "them):\n" + "\n".join(ctx.notes)[:6000])
     budget = PROMPT_BUDGET_CHARS

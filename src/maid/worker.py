@@ -17,7 +17,7 @@ from .db import connect
 from .evidence import EvidenceStore
 from .heuristic import HeuristicModel
 from .roles import ROLES, make_context
-from .tools import Tools
+from .tools import VERSION as TOOLS_VERSION, Tools
 from .validator import INTERPRETIVE, Validator
 from .verify import review, write_notes
 
@@ -145,6 +145,13 @@ class Worker(threading.Thread):
             ctx.heuristic_done = False
             if res.accepted:  # facts are covered: the model may only interpret, briefly
                 ctx.kinds, ctx.max_claims = INTERPRETIVE, 4
+                # the proven claims as one citable record, so an interpretation can quote what it builds on
+                cites = list(dict.fromkeys(ci["ev"] for c in res.accepted for ci in c["cites"]))
+                ctx.evidence.append(tools.store.put(
+                    "rules.proven", TOOLS_VERSION, {"task": task["id"], "attempt": attempt},
+                    "; claims proven by the rules for this task\n" + "\n".join(c["claim"] for c in res.accepted),
+                    [c["claim"] for c in res.accepted], task["lo"], task["hi"], derived_from=cites))
+                ctx.notes_cited = True
             more = run_agent(ctx, model, validator, heartbeat=beat)
             seen = {c["claim"] for c in res.accepted}
             res.accepted += [c for c in more.accepted if c["claim"] not in seen]

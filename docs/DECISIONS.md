@@ -152,6 +152,10 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     claims in other words ("The .text section has entropy 6.14, ..."; "uses rdi as a base pointer
     ... offsets 8, 0x10, 0x18"), which the exact-text check let through. A claim is now dropped
     when 70% of its words (five or more) are in one proven claim.
+34. **The model can cite what the rules proved.** Most of the 9B's rejected claims in the
+    stb_image run quoted a proven rule claim ("In sub_6a20, when eax != 0 it goes to ...") that
+    was shown to it as plain text, not as evidence. The rules' claims are now written as one
+    `rules.proven` record, shown in place of the plain list and citable like any tool output.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
