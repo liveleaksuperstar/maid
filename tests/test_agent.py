@@ -145,6 +145,11 @@ def test_second_model_judges_when_given(elf_pair, tmp_path):
             self.calls += 1
             return claim["kind"] != "hypothesis"  # disputes every hypothesis
 
+        def judge_explained(self, claims, evidence):  # M2.6: a reason and the line, kept with the dispute
+            assert all(e.startswith("[ev:") for e in evidence)  # cited lines, by record
+            return [(v, "" if v else "only suggested", "" if v else evidence[0].splitlines()[1][:40])
+                    for v in (self.judge(c, evidence) for c in claims)]
+
     judge = Doubter()
     c = Coordinator(str(tmp_path / "j.db"), Binary(elf_pair[1]), HeuristicModel(), log=lambda *_: None,
                     timeout=120, strict="all", judge_model=judge)
@@ -152,8 +157,9 @@ def test_second_model_judges_when_given(elf_pair, tmp_path):
     # a task whose only claims are hypotheses is blocked once they are all disputed, so the run may stall
     assert res.status in ("complete", "stalled"), res
     assert judge.calls > 0
-    disputed = c.con.execute("SELECT COUNT(*) FROM thread WHERE kind = 'disputed'").fetchone()[0]
-    assert disputed > 0
+    disputed = [json.loads(r[0]) for r in c.con.execute("SELECT body FROM thread WHERE kind = 'disputed'")]
+    assert disputed and all(d["claim"]["judge_reason"] == "only suggested" for d in disputed)
+    assert c.con.execute("SELECT COUNT(*) FROM ledger WHERE reason LIKE '%: only suggested'").fetchone()[0]
 
 
 def test_openai_backend_sends_api_key_and_judges_a_batch_in_one_call():
@@ -367,3 +373,26 @@ def test_repair_turn_is_json_and_limits_match_the_schema(elf_pair, tmp_path):
         if "anyOf" in schema else schema["properties"]["claims"]
     n, cites = claims["maxItems"], claims["items"]["properties"]["cites"]["maxItems"]
     assert f"At most {n} claims in a batch, each with at most {cites} cites." in first[-1]["content"]
+
+
+def test_judge_sees_the_cited_lines_wherever_they_are(elf_pair, tmp_path):
+    """M2.5: a quote past the old 3,000-character prefix still reaches the judge, with context."""
+    from maid.verify import cited_lines
+
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    text = "\n".join(f"0x{k:x}: \"line {k}\"" for k in range(2000))
+    ev = store.put("strings.find", "1", {"big": 1}, text, {})
+    claim = {"claim": "x", "cites": [{"ev": ev, "addr": "0x7cf", "quote": '0x7cf: "line 1999"'}]}
+    out = cited_lines(store, [claim])
+    assert len(out) == 1 and '0x7cf: "line 1999"' in out[0] and '0x7cc: "line 1996"' in out[0]
+    assert '0x0: "line 0"' not in out[0] and out[0].startswith(f"[{ev}]")
+
+
+def test_prompt_puts_what_changes_last(elf_pair, tmp_path):
+    """M2.3: the evidence comes before the tools and the feedback, so the prefix stays cacheable."""
+    from maid.agent import build_messages
+
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task, feedback="claim 1 failed")
+    body = build_messages(ctx)[-1]["content"]
+    assert body.index("EVIDENCE:") < body.index("FEEDBACK FROM REVIEW") < body.index("TOOLS you may call")
