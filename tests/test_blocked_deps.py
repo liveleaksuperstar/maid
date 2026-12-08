@@ -76,11 +76,11 @@ def test_ctrl_c_still_returns_a_result(elf_pair, tmp_path, monkeypatch):
     calls = {"n": 0}
     real = c.board.reap
 
-    def reap():
+    def reap(**kw):
         calls["n"] += 1
         if calls["n"] == 3:
             raise KeyboardInterrupt
-        return real()
+        return real(**kw)
     monkeypatch.setattr(c.board, "reap", reap)
     res = c.run()
     assert res.status == "interrupted"
