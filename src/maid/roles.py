@@ -15,6 +15,7 @@ from typing import Callable
 
 from . import bottomup, specialists
 from .agent import TaskContext
+from .authority import fence
 from .demangle import demangle
 from .tools import ToolError, Tools
 
@@ -83,9 +84,16 @@ def _decompiled(tools: Tools, t: dict) -> list[str]:
 
 
 
+def _by_addr(t) -> str:
+    """Cards name code by address. A symbol name is the sample's text, so it appears only inside
+    fenced evidence (the disassembly header shows it), never on the trusted TASK line (S3)."""
+    return f"sub_{t['lo']:x}"
+
+
 def _demangled(t) -> str:
     d = demangle(t["payload"].get("name") or "")
-    return f" (C++: {d}; cite it by its mangled name)" if d else ""
+    return (" (its C++ name is in the fence below; cite it by its mangled name)\n" + fence("demangled name", d)
+            + "\n") if d else ""
 
 
 def _data_gather(tools, t):
@@ -121,7 +129,7 @@ KINDS: dict[str, KindSpec] = {
         (),
     ),
     "func": KindSpec(
-        lambda t: (f"Explain function {t['payload'].get('name')}{_demangled(t)} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
+        lambda t: (f"Explain function {_by_addr(t)}{_demangled(t)} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
                    "calls, which strings and data it uses, who calls it, and what it most likely does. If the "
                    "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
                    "line: it already states each condition."),
@@ -131,13 +139,13 @@ KINDS: dict[str, KindSpec] = {
          "crypto.try"),
     ),
     "region": KindSpec(
-        lambda t: (f"Classify the non-function region {t['payload'].get('name')} at [{_hx(t['lo'])}, "
+        lambda t: (f"Classify the non-function region at [{_hx(t['lo'])}, "
                    f"{_hx(t['hi'])}): padding, import stubs, data, or unreached code."),
         lambda tools, t: tools.disasm_range(t["lo"], t["hi"]),
         ("disasm.range", "data.read"),
     ),
     "flow": KindSpec(
-        lambda t: (f"Follow the input that {t['payload'].get('source')} reads at {t['payload'].get('site')}: where it "
+        lambda t: (f"Follow the input that the call at {t['payload'].get('site')} reads: where it "
                    "goes, which functions receive it, and whether it reaches a dangerous call. The flow.trace record "
                    "lists the hops found by code; say what the chain means (command injection, overflow, "
                    "exfiltration, configuration), citing the hop lines."),
@@ -145,7 +153,7 @@ KINDS: dict[str, KindSpec] = {
         ("flow.trace", "disasm.range", "cfg.view", "data.read"),
     ),
     "vm": KindSpec(
-        lambda t: (f"{t['payload'].get('func')} looks like a bytecode interpreter dispatching at "
+        lambda t: (f"The function containing {t['payload'].get('dispatch')} looks like a bytecode interpreter dispatching at "
                    f"{t['payload'].get('dispatch')}. Label what each opcode's handler does to the machine state "
                    "(bytecode pointer, stack, registers, memory), citing the vm.handlers lines; name the opcodes."),
         lambda tools, t: [tools.vm_handlers(int(t["payload"]["dispatch"], 16))],
@@ -158,8 +166,8 @@ KINDS: dict[str, KindSpec] = {
         ("junk.view", "disasm.range", "xrefs.to"),
     ),
     "data": KindSpec(
-        lambda t: (f"Describe the data object {t['payload'].get('name')} at [{_hx(t['lo'])}, {_hx(t['hi'])}) in "
-                   f"{t['payload'].get('section')}: which functions read, write or take its address, and what "
+        lambda t: (f"Describe the data object data_{t['lo']:x} at [{_hx(t['lo'])}, {_hx(t['hi'])}): which functions "
+                   "read, write or take its address, and what "
                    "it holds (pointers to functions or strings, constants)."),
         lambda tools, t: _data_gather(tools, t),
         ("data.read", "xrefs.to"),

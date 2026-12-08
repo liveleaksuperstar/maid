@@ -74,10 +74,35 @@ def _blocked_lines(data: dict) -> list[str]:
     return out + [""]
 
 
-def _code(s: str) -> str:
-    """A name from the sample as a code span, so a viewer renders it as text."""
-    s = str(s).replace("`", "\\x60")
-    return f"`{s}`"
+def _code(s) -> str:
+    """Sample text as a code span: viewers show it as text, never as a link, image or HTML (S4).
+    The fence is one backtick longer than any run inside, as CommonMark specifies."""
+    s = str(s).replace("\n", " ")
+    run = max((len(m) for m in re.findall(r"`+", s)), default=0)
+    fence = "`" * (run + 1)
+    pad = " " if s.startswith("`") or s.endswith("`") or (s.startswith(" ") and s.endswith(" ") and s.strip()) else ""
+    return f"{fence}{pad}{s}{pad}{fence}"
+
+
+_MD_PUNCT = re.compile(r"([\\`*_\[\]()!#|~{}+])")
+
+
+def _md(text) -> str:
+    """Claim text with sample-derived parts made inert (S4). Backtick pairs the claim writes stay code
+    spans (names); everything else has Markdown punctuation backslash-escaped and <, >, & as
+    entities, so a string like ![x](https://attacker/beacon.png) or <img onerror=...> renders as text."""
+    text = str(text).replace("\n", " ")
+    parts = text.split("`")
+    if len(parts) % 2 == 0:  # an odd number of backticks: no code spans at all
+        parts = [text.replace("`", "\\`")]
+    out = []
+    for k, part in enumerate(parts):
+        if k % 2:
+            out.append(_code(part))
+        else:
+            part = part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            out.append(_MD_PUNCT.sub(r"\\\1", part))
+    return "".join(out)
 
 
 def _ev_file(ev: str) -> str:
@@ -86,7 +111,7 @@ def _ev_file(ev: str) -> str:
 
 def _cite(c: dict) -> str:
     a = f" @ {c['addr']}" if c.get("addr") else ""
-    return f"[`{c['ev']}`]({_ev_file(c['ev'])}){a}: “{c['quote']}”"
+    return f"[`{c['ev']}`]({_ev_file(c['ev'])}){a}: {_code(c['quote'])}"
 
 
 def _pin_lines(pins: dict | None) -> list[str]:
@@ -135,15 +160,15 @@ def markdown(data: dict) -> str:
             lines += ["", f"## {current}"]
         rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
         title = t["name"] or t["key"]
-        lines += ["", f"### {title}{rng} — {t['state']}"]
+        lines += ["", f"### {_md(title)}{rng} — {t['state']}"]
         if t["state"] != "done" and t["last_review"] and not t["last_review"].get("approved"):
-            lines.append(f"_Last review: {'; '.join(t['last_review'].get('reasons', []))}_")
+            lines.append(f"_Last review: {_md('; '.join(t['last_review'].get('reasons', [])))}_")
         for c in t["claims"]:
-            lines.append(f"- **{c['claim']}** _({c['kind']}, {c.get('confidence', 'medium')})_")
+            lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')})_")
             for ci in c["cites"]:
                 lines.append(f"  - {_cite(ci)}")
         for c in t.get("disputed", []):
-            lines.append(f"- ~~{c['claim']}~~ _(disputed by the entailment check; not verified)_")
+            lines.append(f"- ~~{_md(c['claim'])}~~ _(disputed by the entailment check; not verified)_")
     groups = structures(data)
     if groups:
         lines += ["", "## Shared structures", "",
@@ -297,8 +322,8 @@ def _behaviour(data: dict) -> list[str]:
                   "\"Depth\" counts calls from the entry point or main along verified call claims.", "",
                   "| function | depth | check | evidence |", "|---|---|---|---|"]
         for c in b["checks"]:
-            lines.append(f"| {c['function']} | {'-' if c['depth'] is None else c['depth']} | {c['what']} | "
-                         f"{c['detail']} |")
+            lines.append(f"| {_md(c['function'])} | {'-' if c['depth'] is None else c['depth']} | {_md(c['what'])} | "
+                         f"{_md(c['detail'])} |")
     if b["gated_exits"]:
         lines += ["", "### Checks that end the program", "",
                   "A function that runs or calls a check and, on a branch, ends the program (exit, ExitProcess,",
@@ -311,26 +336,26 @@ def _behaviour(data: dict) -> list[str]:
             if key in seen:
                 continue
             seen.add(key)
-            lines.append(f"| {g['function']} | {'-' if g['depth'] is None else g['depth']} | "
-                         f"{', '.join(g['checks'])} | {g['when']} (to {g['at']}) | {g['exit']} |")
+            lines.append(f"| {_md(g['function'])} | {'-' if g['depth'] is None else g['depth']} | "
+                         f"{_md(', '.join(g['checks']))} | {_md(g['when'])} (to {g['at']}) | {_md(g['exit'])} |")
     if b["sinks"]:
         lines += ["", "## Input reaching sensitive calls", "",
                   "From flow tasks: input read by a source call, followed by register and stack slot through calls.",
                   "Straight-line tracking: each row is a hypothesis backed by the cited hops above.", "",
                   "| source | reaches | in function | at | meaning |", "|---|---|---|---|---|"]
-        lines += [f"| {x['source']} | {x['sink']} | {x['function']} | {x['at']} | it {x['meaning']} |"
+        lines += [f"| {_md(x['source'])} | {_md(x['sink'])} | {_md(x['function'])} | {x['at']} | it {_md(x['meaning'])} |"
                   for x in b["sinks"]]
     if b["loops"]:
         lines += ["", "## Possible decode loops", "",
                   "Loops that XOR a buffer in place. Break right after the loop to read the decoded bytes.", "",
                   "| function | loop | breakpoint |", "|---|---|---|"]
-        lines += [f"| {x['function']} | {x['from']}–{x['to']} | {x['breakpoint']} |" for x in b["loops"]]
+        lines += [f"| {_md(x['function'])} | {x['from']}–{x['to']} | {x['breakpoint']} |" for x in b["loops"]]
     if b["most_called"]:
         lines += ["", "## Most-called functions", "",
                   "Functions in this binary by number of verified call sites. Helpers called from many places",
                   "(string decoders, API resolvers, allocators) are worth naming first.", "",
                   "| function | call sites | distinct callers |", "|---|---|---|"]
-        lines += [f"| {g} | {n} | {k} |" for g, n, k in b["most_called"]]
+        lines += [f"| {_md(g)} | {n} | {k} |" for g, n, k in b["most_called"]]
     return lines
 
 
@@ -344,19 +369,19 @@ def _ledger(data: dict) -> list[str]:
         lines += ["", "## Confirmed findings", "",
                   "Hypotheses that a different task confirmed with evidence of its own.", "",
                   "| id | finding | proposed by task | confirmed by task |", "|---|---|---|---|"]
-        lines += [f"| H{r['id']} | {r['text']} | {r['task_id']} | {r['resolved_by']} |" for r in confirmed]
+        lines += [f"| H{r['id']} | {_md(r['text'])} | {r['task_id']} | {r['resolved_by']} |" for r in confirmed]
     open_ = [r for r in hyps if r["status"] == "open"]
     if open_:
         lines += ["", "## Open hypotheses", "",
                   "Verified as consistent with their citations, but not confirmed by an independent task.", ""]
-        lines += [f"- H{r['id']} (task {r['task_id']}): {r['text']}" for r in open_[:200]]
+        lines += [f"- H{r['id']} (task {r['task_id']}): {_md(r['text'])}" for r in open_[:200]]
     gone = [r for r in hyps if r["status"] == "refuted"] + refuted
     if gone:
         lines += ["", "## Refuted claims", "",
                   "Claims that review showed wrong. Later tasks were shown these and could not restate them.", "",
                   "| claim | task | by | reason |", "|---|---|---|---|"]
-        lines += [f"| {r['text']} | {r['task_id']} | {r['by'] if r['kind'] == 'refuted' else 'task ' + str(r['resolved_by'])} "
-                  f"| {r.get('reason') or 'refuted by a later task'} |" for r in gone[:200]]
+        lines += [f"| {_md(r['text'])} | {r['task_id']} | {r['by'] if r['kind'] == 'refuted' else 'task ' + str(r['resolved_by'])} "
+                  f"| {_md(r.get('reason') or 'refuted by a later task')} |" for r in gone[:200]]
     return lines
 
 
