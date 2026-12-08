@@ -167,7 +167,7 @@ def lookup(con: sqlite3.Connection, desc, limit: int = 3) -> tuple[list[dict], d
             ids.update(r[0] for r in con.execute("SELECT entry FROM bands WHERE view=? AND band=? AND h=?", (v, k, h)))
     best = {"code": 0.0, "profile": 0.0}
     out = []
-    refused = {n for v in verdicts(con, desc) if v["verdict"] == "wrong" for n in v["names"]}
+    refused = refused_names(con, desc)
     for eid in ids:
         r = con.execute("SELECT * FROM entries WHERE id=?", (eid,)).fetchone()
         sc, sp = similarity(code, _unpack(r["code"])), similarity(prof, _unpack(r["profile"]))
@@ -225,7 +225,8 @@ def add_verdict(con: sqlite3.Connection, desc, verdict: str, text: str, why: str
     being offered as that function's identity. Only feedback.apply calls this, after the user
     confirmed the batch on the terminal."""
     code, prof, _, _ = desc
-    key = hashlib.sha256(_pack(code) + _pack(prof) + json.dumps([verdict, text]).encode()).hexdigest()
+    key = hashlib.sha256(_pack(code) + _pack(prof) + json.dumps([verdict, text, provenance], sort_keys=True)
+                         .encode()).hexdigest()  # a later verdict on the same claim is a new row
     cur = con.execute("INSERT OR IGNORE INTO analyst(verdict, text, why, names, provenance, code, profile, key, added)"
                       " VALUES(?,?,?,?,?,?,?,?,?)",
                       (verdict, text, why, json.dumps(sorted(set(names))), json.dumps(provenance), _pack(code),
@@ -238,8 +239,9 @@ def add_verdict(con: sqlite3.Connection, desc, verdict: str, text: str, why: str
     return True
 
 
-def verdicts(con: sqlite3.Connection, desc, limit: int = 8) -> list[dict]:
-    """The analyst's verdicts recorded on functions that match `desc` in both views (THRESHOLD)."""
+def verdicts(con: sqlite3.Connection, desc, limit: int | None = 8) -> list[dict]:
+    """The analyst's verdicts recorded on functions that match `desc` in both views (THRESHOLD),
+    oldest first; with a limit, only the newest `limit` of them."""
     code, prof, _, _ = desc
     ids: set[int] = set()
     for v, mh in ((0, code), (1, prof)):
@@ -252,4 +254,16 @@ def verdicts(con: sqlite3.Connection, desc, limit: int = 8) -> list[dict]:
         if similarity(code, _unpack(r["code"])) >= THRESHOLD and similarity(prof, _unpack(r["profile"])) >= THRESHOLD:
             out.append({"verdict": r["verdict"], "text": r["text"], "why": r["why"], "names": json.loads(r["names"]),
                         "provenance": json.loads(r["provenance"])})
-    return out[:limit]
+    return out if limit is None else out[-limit:]
+
+
+def refused_names(con: sqlite3.Connection, desc) -> set[str]:
+    """Names the analyst's latest word on a matching function says it is not: every verdict is
+    read in order, so a later "right" (or a name the analyst gave) lifts an earlier "wrong"."""
+    out: set[str] = set()
+    for v in verdicts(con, desc, None):
+        if v["verdict"] == "wrong":
+            out |= set(v["names"])
+        elif v["verdict"] == "right":
+            out -= set(v["names"])
+    return out

@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS verdicts(
   correction TEXT,
   name TEXT,
   source TEXT NOT NULL,
+  origin TEXT,
   status TEXT NOT NULL CHECK(status IN ('pending', 'applied', 'dropped')),
   ev_id TEXT,
   kb TEXT,
@@ -170,20 +171,21 @@ def propose(con: sqlite3.Connection, items: list[dict], source: str) -> list[int
     """Queue verdicts as pending. Nothing changes until apply(); a bad item refuses the whole batch."""
     ensure(con)
     cache = claims(con)
-    checked = [check(con, it, cache) for it in items]
+    checked = [(*check(con, it, cache), it.get("_line")) for it in items]
     ids = []
     with tx(con):
-        for c, v in checked:
-            same = con.execute(
-                "SELECT id FROM verdicts WHERE claim_id = ? AND verdict = ? AND why = ? AND correction IS ? "
-                "AND name IS ? AND status IN ('pending', 'applied')",
-                (c["id"], v["verdict"], v["why"], v["correction"], v["name"])).fetchone()
-            if same:  # the same verdict again (a file imported twice): nothing new
-                continue
+        for c, v, line in checked:
+            if line and con.execute("SELECT 1 FROM verdicts WHERE origin = ? AND status IN ('pending', 'applied')",
+                                    (line,)).fetchone():
+                continue  # this line of a verdict file was imported before
+            last = con.execute("SELECT verdict, why, correction, name FROM verdicts WHERE claim_id = ? AND status IN "
+                               "('pending', 'applied') ORDER BY id DESC LIMIT 1", (c["id"],)).fetchone()
+            if not line and last is not None and tuple(last) == (v["verdict"], v["why"], v["correction"], v["name"]):
+                continue  # the current verdict again (a file imported twice): nothing new
             cur = con.execute("INSERT INTO verdicts(claim_id, task_id, claim, verdict, why, correction, name, source, "
-                              "status, created) VALUES(?,?,?,?,?,?,?,?, 'pending', ?)",
+                              "origin, status, created) VALUES(?,?,?,?,?,?,?,?,?, 'pending', ?)",
                               (c["id"], c["task"], c["claim"]["claim"], v["verdict"], v["why"], v["correction"],
-                               v["name"], source, time.time()))
+                               v["name"], source, line, time.time()))
             ids.append(cur.lastrowid)
     return ids
 
@@ -269,8 +271,13 @@ def apply(con: sqlite3.Connection, ids: list[int], binary=None, kb_con: sqlite3.
                 desc = kb.describe(binary, c["lo"], c["hi"])
                 if desc is not None:
                     prov = {"sha256": sha, "addr": hex(c["lo"]), "claim": r["claim_id"], "verdict": ev}
-                    names = re.findall(r"`([^`]+)`", r["claim"])
-                    kb.add_verdict(kb_con, desc, r["verdict"], _kb_text(r["claim"], c["func"]), r["why"], names, prov)
+                    names = set(re.findall(r"`([^`]+)`", r["claim"]))
+                    if r["name"]:  # the name the analyst gave is never refused; with "right" it lifts a refusal
+                        names = names | {r["name"]} if r["verdict"] == "right" else names - {r["name"]}
+                    kb.add_verdict(kb_con, desc, r["verdict"], _kb_text(r["claim"], c["func"]), r["why"],
+                                   sorted(names), prov)
+                    if r["name"] and r["verdict"] == "wrong":  # lift an earlier refusal of the given name
+                        kb.add_verdict(kb_con, desc, "right", f"this function is `{r['name']}`", "", [r["name"]], prov)
                     if r["correction"]:
                         kb.add_verdict(kb_con, desc, "note", _kb_text(r["correction"], c["func"]), "", [], prov)
                     if r["name"]:
@@ -361,7 +368,8 @@ def read_file(path: str, sha: str) -> list[dict]:
                 raise BadVerdict(f"line {n}: not a verdict object")
             if str(it.get("sha256", "")).lower() != sha.lower():
                 raise BadVerdict(f"line {n}: the verdict is for another binary (sha256 differs from the run's)")
-            items.append(it)
+            import hashlib
+            items.append(dict(it, _line="file:" + hashlib.sha256(line.strip().encode()).hexdigest()[:24]))
     return items
 
 

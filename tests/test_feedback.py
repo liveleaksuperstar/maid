@@ -233,3 +233,41 @@ def test_list_shows_ids(run, capsys):
     assert re.match(r"c:[0-9a-f]{12}  task \d+ ", first)
     assert cli(["feedback", "pending", "--db", db]) == 0
     assert cli(["feedback", "drop", "--db", db]) == 0
+
+
+def test_a_later_verdict_supersedes_an_earlier_one(run, user, tmp_path):
+    db, binary, _ = run
+    c = _func_claim(db, binary)
+    for v in ("right", "wrong", "right"):
+        assert cli(["feedback", "mark", c["id"], v, "--db", db]) == 0
+    con = connect(db)
+    assert [r["verdict"] for r in feedback.rows(con, "applied")] == ["right", "wrong", "right"]
+    assert feedback.applied(con)[c["id"]]["verdict"] == "right"
+    # a Ghidra file with the same changes of mind, imported twice: each line once
+    sha = Binary(binary).sha256
+    f = tmp_path / "v.jsonl"
+    f.write_text("".join(json.dumps({"sha256": sha, "claim": c["id"], "verdict": v, "time": k}) + "\n"
+                         for k, v in enumerate(("wrong", "right", "wrong"))))
+    assert cli(["feedback", "import", str(f), "--db", db]) == 0
+    assert cli(["feedback", "import", str(f), "--db", db]) == 0
+    assert len(feedback.rows(con, "applied")) == 6 and feedback.applied(con)[c["id"]]["verdict"] == "wrong"
+
+
+def test_kb_refusal_follows_the_latest_verdict(run, user):
+    db, binary, _ = run
+    c = _func_claim(db, binary)
+    desc = kb.describe(Binary(binary), c["lo"], c["hi"])
+    k = kb.connect(create=True)
+    kb.add(k, "maybe_name", desc, "lib", None, "symbols", {})
+    for n in range(9):  # more history than a kb.match record shows
+        kb.add_verdict(k, desc, "right", f"old note {n}", "", [], {"n": n})
+    k.commit()
+    con = connect(db)
+    con.execute("UPDATE thread SET body = json_set(body, '$.claim.claim', ?) WHERE task_id = ? AND kind = 'claim' "
+                "AND json_extract(body, '$.claim.claim') = ?",
+                (f"{c['func']} matches `maybe_name` from lib.", c["task"], c["claim"]["claim"]))
+    cid = next(x["id"] for x in feedback.claims(con) if "maybe_name" in x["claim"]["claim"])
+    assert cli(["feedback", "mark", cid, "wrong", "--db", db]) == 0
+    assert kb.lookup(kb.connect(), desc)[0] == []  # refused, past the display limit
+    assert cli(["feedback", "mark", cid, "right", "--db", db]) == 0
+    assert [m["label"] for m in kb.lookup(kb.connect(), desc)[0]] == ["maybe_name"]  # the analyst changed their mind
