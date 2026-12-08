@@ -149,3 +149,37 @@ def test_interpretive_judge_blocks_disputed_findings(elf_pair, tmp_path):
     assert disputed and not disputed & rule_claims  # only the model's own claims go to the judge
     notes = {r["text"].split(" [kind=")[0] for r in c.con.execute("SELECT text FROM evidence WHERE tool='note.write'")}
     assert not disputed & notes  # a disputed claim never becomes citable evidence
+
+
+@pytest.mark.parametrize("fmt", ["elf", "pe", "macho"])
+def test_fuzzed_files_run_the_whole_pipeline(elf_pair, tmp_path, fmt):
+    """Mutants that load go through the full rules-only pipeline (coordinator, workers, report):
+    no worker may record an error and no task may end Blocked because a rule tripped on the
+    sample's bytes (docs/REVIEW.md S2)."""
+    from maid.coordinator import Coordinator
+    from maid.heuristic import HeuristicModel
+    from maid.report import collect, markdown
+
+    seed = _seeds(elf_pair)[fmt]
+    rng = random.Random(4321)
+    ran = 0
+    for n in range(25):
+        data = bytearray(seed)
+        for _ in range(rng.randint(1, 12)):
+            i = rng.randrange(len(data))
+            data[i] = rng.randrange(256)
+        p = tmp_path / f"m{n}"
+        p.write_bytes(bytes(data))
+        try:
+            b = Binary(str(p))
+        except UnsupportedBinary:
+            continue
+        ran += 1
+        c = Coordinator(str(tmp_path / f"m{n}.db"), b, HeuristicModel(), log=lambda *_: None, timeout=20)
+        res = c.run()
+        errors = {k: v["errors"] for k, v in res.workers.items() if v.get("errors")}
+        assert not errors, (n, errors)
+        if res.coverage.exec_bytes:
+            assert res.status == "complete", (n, res.status, res.coverage.blocked)
+        markdown(collect(c.con))  # the report renders
+    assert ran > 0

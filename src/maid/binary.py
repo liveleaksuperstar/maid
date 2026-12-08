@@ -9,6 +9,7 @@ The target is never executed. All reads are bounds-checked slices of an in-memor
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import hashlib
 import io
 import math
@@ -24,6 +25,8 @@ from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
 from elftools.elf.sections import SymbolTableSection
+
+from .names import safe_name
 
 MAX_FILE = 256 * 1024 * 1024
 MAX_SWEEP_INSNS = 2_000_000
@@ -169,6 +172,26 @@ class Binary:
         if self.bitness not in DECODERS:
             raise UnsupportedBinary(f"architecture {self.arch} has no decoder yet")
         self._go_names()
+        self._sanitize_names()
+
+    def _sanitize_names(self) -> None:
+        """Every name read from the file, made safe to render as evidence (docs/REVIEW.md S1).
+        Names the file defines get symbol=True, so a local `system@plt` cannot pass for an import."""
+        sym = lambda n: safe_name(n, symbol=True)  # noqa: E731
+        self.symbols = {a: (sym(n), sz) for a, (n, sz) in self.symbols.items()}
+        self.data_symbols = {a: (sym(n), sz) for a, (n, sz) in self.data_symbols.items()}
+        self.got_names = {a: safe_name(n) for a, n in self.got_names.items()}
+        self.stub_names = {a: safe_name(n) for a, n in self.stub_names.items()}
+        self.reloc_names = {a: safe_name(n) for a, n in self.reloc_names.items()}
+        self.imports = {safe_name(n) for n in self.imports}
+        self.exports = {sym(n) for n in self.exports}
+        renamed = {}
+        for i, sec in enumerate(self.sections):
+            new = safe_name(sec.name)
+            if new != sec.name:
+                renamed[sec.name] = new
+                self.sections[i] = dataclasses.replace(sec, name=new)
+        self.clipped = {renamed.get(k, k): v for k, v in self.clipped.items()}
 
     def _go_names(self) -> None:
         """Name a Go binary's functions from its pclntab, which survives stripping."""

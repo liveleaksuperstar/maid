@@ -66,3 +66,59 @@ def lookup(name: str | None, table: Mapping | set | frozenset | tuple, *, fold: 
             return c
     return None
 
+
+
+# ---------------------------------------------------------------- names read from the sample
+# Symbol, section, import and export names are written by the sample's author. They are rendered
+# into evidence text, and evidence lines are what claims are validated against, so a name that
+# contains a line break or the evidence grammar's own delimiters could forge a line of "tool
+# output" (docs/REVIEW.md S1). Every loader's names pass through safe_name once, at load time.
+
+MAX_NAME = 200
+_LINE_BREAKS = {"\x85", " ", " "}  # str.splitlines() breaks on these too
+_DELIMS = {"<": "\\x3c", ">": "\\x3e", '"': "\\x22", "`": "\\x60", ";": "\\x3b"}
+# Forms only maid itself produces: an import stub or slot, a placeholder name, a reloc note.
+_MAID_FORM = re.compile(r"@(?:plt|iat|got|stub|reloc)\b|^(?:sub|data|loc)_[0-9a-fA-F]|^sig:|^sym:")
+
+
+def _esc(ch: str) -> str:
+    o = ord(ch)
+    return f"\\x{o:02x}" if o < 0x100 else f"\\u{o:04x}"
+
+
+def safe_name(name: str | bytes | None, *, symbol: bool = False) -> str:
+    """A name from the file made safe to render as evidence: control characters, line separators
+    and the delimiters `< > " ` ;` escaped as \\xNN, the length capped. With symbol=True (a name the
+    file defines, not one maid derived from an import) a name that imitates maid's own annotations
+    (`x@plt`, `sub_401000`) is prefixed `sym:` so that only maid can produce those forms."""
+    if name is None:
+        return ""
+    if isinstance(name, bytes):
+        name = name.decode("utf-8", "backslashreplace")
+    out = []
+    for ch in name:
+        o = ord(ch)
+        if o < 0x20 or 0x7F <= o < 0xA0 or ch in _LINE_BREAKS or 0xD800 <= o < 0xE000:
+            out.append(_esc(ch))
+        elif ch in _DELIMS:
+            out.append(_DELIMS[ch])
+        else:
+            out.append(ch)
+    s = "".join(out)
+    if len(s) > MAX_NAME:
+        s = s[:MAX_NAME - 3] + "..."
+    if symbol and _MAID_FORM.search(s):
+        s = "sym:" + re.sub(r"@(?=(?:plt|iat|got|stub|reloc)\b)", r"\\x40", s)
+    return s
+
+
+def safe_text(text: str) -> str:
+    """Evidence text whose only line break is \\n: other characters that str.splitlines() treats as a
+    break (\\r, \\v, \\f, \\x1c-\\x1e, \\x85, U+2028, U+2029) are escaped, so a record's lines are
+    exactly the lines its tool wrote."""
+    if not any(c in text for c in _SPLITTERS):
+        return text
+    return "".join(_esc(c) if c in _SPLITTERS else c for c in text)
+
+
+_SPLITTERS = frozenset("\r\x0b\x0c\x1c\x1d\x1e") | _LINE_BREAKS

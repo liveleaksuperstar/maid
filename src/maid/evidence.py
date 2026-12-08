@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from .db import from_db, to_db
+from .names import safe_text
 
 
 def canon(obj: Any) -> str:
@@ -31,7 +32,10 @@ class EvidenceStore:
         hi: int | None = None,
         derived_from: list[str] | None = None,
     ) -> str:
-        """Store a record and return its ID. The same call on the same binary yields the same ID."""
+        """Store a record and return its ID. The same call on the same binary yields the same ID.
+        The text's only line break is \n: any other character str.splitlines() breaks on is escaped,
+        so the lines a claim can quote are exactly the lines the tool wrote (docs/REVIEW.md S1)."""
+        text = safe_text(text)
         digest = hashlib.sha256(canon([self.sha, tool, version, args, text]).encode()).hexdigest()
         ev_id = "ev:" + digest[:12]
         self.con.execute(
