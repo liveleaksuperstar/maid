@@ -214,6 +214,7 @@ class Func:
     hi: int
     calls: list[tuple[int, str]] = field(default_factory=list)  # (site, callee name or import)
     tail: set[int] = field(default_factory=set)  # sites of those that are tail jumps, not calls
+    indirect: set[int] = field(default_factory=set)  # call sites through a register or memory not resolved
 
 
 class Truth:
@@ -241,6 +242,8 @@ class Truth:
                 self.insn_at[ins.addr] = ins
                 callee = self.callee_of(ins)
                 caller = self.func_at(ins.addr)
+                if caller is not None and ins.flow == "icall" and callee is None:
+                    caller.indirect.add(ins.addr)
                 if caller is not None and callee and callee != caller.name:
                     caller.calls.append((ins.addr, callee))
                     if ins.flow in ("jump", "ijump"):
@@ -509,6 +512,8 @@ class Grader:
         out = []
         for cap, rx in INFLATION.items():
             m = rx.search(text)
+            if m and _negated(text, m.start()):
+                continue  # "is not malware": a denial, not an assertion
             if m and cap not in self.t.caps:
                 if cap == "c2" and "network" in self.t.roles({f.name for f in self.t.funcs}):
                     continue
@@ -668,6 +673,11 @@ class Grader:
         calls = {c for f in self.t.by_name.get(n, []) for a, c in f.calls if lo <= a < hi and a not in f.tail}
         if calls:
             return [Check("no_calls", False, f"{n} calls {', '.join(sorted(calls))}", m.span())]
+        ind = sorted(a for f in self.t.by_name.get(n, []) for a in f.indirect if lo <= a < hi)
+        if ind:
+            if re.search(r"(?i)\bdirect\b", m[0]):
+                return []  # "no direct calls" with an indirect one: true as worded, but not checked
+            return [Check("no_calls", False, f"{n} calls through a pointer at {ind[0]:#x}", m.span())]
         return [Check("no_calls", True, f"{n} makes no calls", m.span())]
 
     def _attributions(self, text: str, ms: list[Mention], subject: set[str], task) -> list[tuple[set[str], int, int]]:
@@ -716,6 +726,8 @@ class Grader:
                 for m in rx.finditer(seg):
                     if algo == "aes" and re.search(r"(?i)s-?box", seg[m.end(): m.end() + 25]):
                         continue
+                    if _negated(seg, m.start()):
+                        continue  # "does not implement AES": a denial is not checked
                     if algo == "sha" and m[0].lower() == "sha":
                         continue
                     ok = bool(ALGO_ALIASES.get(algo, {algo}) & have)

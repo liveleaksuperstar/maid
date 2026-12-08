@@ -93,6 +93,12 @@ def test_true_and_open_verdicts(combo):
     assert g.verdict is None
     # nothing checkable at all
     assert grade(combo, "The binary is not packed.").verdict is None
+    # denials are not assertions (review follow-up)
+    assert grade(combo, "sub_155f is not malware.").verdict is not False
+    assert grade(combo, "sub_155f does not implement AES encryption.").verdict is not False
+    # an unresolved indirect call: "makes no calls" is wrong, "no direct calls" is left open
+    assert grade(combo, "sub_1639 makes no calls.").verdict is False
+    assert grade(combo, "sub_1639 makes no direct calls.").verdict is None
 
 
 @pytest.mark.parametrize("name", ["combo-4b-20261208", "combo-4b-20261208-pr27"])
