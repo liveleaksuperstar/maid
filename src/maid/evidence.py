@@ -16,6 +16,14 @@ def canon(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+class EvidenceCollision(RuntimeError):
+    """Two different records hashed to one ID: never keep the first silently (docs/REVIEW.md V1.5)."""
+
+
+def ev_id_of(sha: str, tool: str, version: str, args: Any, text: str, digits: int = 12) -> str:
+    return "ev:" + hashlib.sha256(canon([sha, tool, version, args, text]).encode()).hexdigest()[:digits]
+
+
 class EvidenceStore:
     def __init__(self, con: sqlite3.Connection, sha: str):
         self.con = con
@@ -36,9 +44,8 @@ class EvidenceStore:
         The text's only line break is \n: any other character str.splitlines() breaks on is escaped,
         so the lines a claim can quote are exactly the lines the tool wrote (docs/REVIEW.md S1)."""
         text = safe_text(text)
-        digest = hashlib.sha256(canon([self.sha, tool, version, args, text]).encode()).hexdigest()
-        ev_id = "ev:" + digest[:12]
-        self.con.execute(
+        ev_id = ev_id_of(self.sha, tool, version, args, text)
+        cur = self.con.execute(
             "INSERT OR IGNORE INTO evidence(ev_id, sha, tool, version, args, lo, hi, text, result, derived_from, created)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (
@@ -55,7 +62,19 @@ class EvidenceStore:
                 time.time(),
             ),
         )
+        if cur.rowcount == 0:  # already stored: the same call, or a collision
+            row = self.con.execute("SELECT tool, version, args, text FROM evidence WHERE ev_id=? AND sha=?",
+                                   (ev_id, self.sha)).fetchone()
+            if row is not None and (row["tool"], row["version"], row["args"], row["text"]) != (
+                    tool, version, canon(args), text):
+                raise EvidenceCollision(f"{ev_id} already names a different record ({row['tool']})")
         return ev_id
+
+    def intact(self, rec: dict) -> bool:
+        """The record still hashes to its ID: its text, tool and arguments were not edited in the
+        database after it was stored (V1.4)."""
+        digits = len(rec["ev_id"]) - 3
+        return ev_id_of(rec["sha"], rec["tool"], rec["version"], rec["args"], rec["text"], digits) == rec["ev_id"]
 
     def get(self, ev_id: str) -> dict | None:
         row = self.con.execute("SELECT * FROM evidence WHERE ev_id=? AND sha=?", (ev_id, self.sha)).fetchone()

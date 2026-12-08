@@ -636,6 +636,20 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   "Local" means every resolved address is loopback (`x.localhost` is resolved, not trusted), a
   local model session ignores proxy variables, and model calls refuse redirects.
 
+- **V1.** Validator weak points. (1) Bare names: an identifier-shaped word that is a known
+  symbol or a capability API, or any known name after "calls"/"imports"/"via", must be in the
+  cited records ("calls system" citing a record without `system` is rejected; "the system
+  console" is not a name). (2) A quote under 12 characters must be a whole line or contain a
+  name or string; quotes made only of mnemonics, registers and numbers are refused. (3) A claim
+  that cites notes and no code is capped at the weakest note's confidence, and at hypothesis
+  when a note is one. (4) Every validation recomputes each cited record's ID from its stored
+  content, so review now catches an edited store; the report says what review checked and
+  whether a model judged. (5) IDs stay 48 bits: the hash covers the binary's own sha256, so a
+  sample cannot be built to collide with its own records, a run holds thousands of records
+  (collision odds near 1e-7), and every extra digit is one more thing a 4B model must copy
+  exactly. A collision is no longer ignored: `put` raises `EvidenceCollision` when an ID
+  already names different content.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

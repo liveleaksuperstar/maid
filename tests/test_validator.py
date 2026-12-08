@@ -130,3 +130,64 @@ def test_claim_on_decompiled_c_alone_is_a_hypothesis(tmp_path):
                 cites=[{"ev": c, "quote": "send(s,"}, {"ev": d, "quote": "0x1010: lea rsi, [0x2000]"}])
     r = v.check(good)
     assert r.ok and r.claim["kind"] == "behavior", r
+
+
+# docs/REVIEW.md V1: one test per weak point.
+
+def test_bare_api_names_must_be_in_the_evidence(env):
+    v, _, page, _, addr, insn, _ = env
+    cites = [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}]
+    for text in ("`main` calls system to run a command.", "`main` starts a thread with CreateRemoteThread."):
+        r = v.check(claim(text, cites, "behavior"))
+        assert not r.ok and any("not in the cited evidence" in e for e in r.errors), (text, r.errors)
+    # the same words as plain English, not as a call target, are not names
+    assert v.check(claim("`main` prints a line on the system console.", cites, "behavior")).ok
+    assert v.check(claim("`main` calls puts at " + addr + ".", cites)).ok  # puts is on the cited line
+
+
+def test_short_quotes_must_identify_a_line(env):
+    v, _, page, rec, addr, insn, _ = env
+    mov = next(ln for ln in rec["text"].splitlines() if ": mov " in ln)
+    for weak in ("mov", "0x1", "mov e"):
+        if weak in rec["text"]:
+            r = v.check(claim("`main` exfiltrates data.", [{"ev": page, "quote": weak}], "behavior"))
+            assert not r.ok and any("too short" in e for e in r.errors), weak
+    assert v.check(claim("`main` moves a value.", [{"ev": page, "quote": mov.split("  ;")[0][-14:]}], "behavior")).ok
+    assert v.check(claim("`main` calls puts.", [{"ev": page, "quote": "<puts@plt>"}])).ok  # a name
+
+
+def test_notes_do_not_raise_confidence(env):
+    v, store, page, _, addr, insn, _ = env
+    guess = claim("`main` probably prints a greeting.", [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}],
+                  "hypothesis") | {"confidence": "low"}
+    note = store.put("note.write", "1", {"task": 7, "claim": guess["claim"]},
+                     f"{guess['claim']} [kind=hypothesis; cites {page}]", guess, derived_from=[page])
+    r = v.check(claim("`main` prints a greeting.", [{"ev": note, "quote": "probably prints a greeting"}], "behavior"))
+    assert r.ok and r.claim["kind"] == "hypothesis" and r.claim["confidence"] == "low", r.claim
+    r = v.check(claim("`main` prints a greeting.", [{"ev": note, "quote": "probably prints a greeting"},
+                                                     {"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}],
+                      "behavior"))
+    assert r.ok and r.claim["kind"] == "behavior" and r.claim["confidence"] == "high"  # it cites the code too
+
+
+def test_review_notices_an_edited_store(env):
+    v, store, page, _, addr, insn, _ = env
+    good = claim(f"`main` calls puts@plt at {addr}.", [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}])
+    assert v.check(good).ok
+    store.con.execute("UPDATE evidence SET text = text || ?, tool = tool WHERE ev_id = ?", ("\n0x0: nop", page))
+    r = v.check(good)
+    assert not r.ok and any("changed after it was stored" in e for e in r.errors)
+
+
+def test_an_id_collision_is_an_error_not_a_silent_keep(env):
+    from maid import evidence
+    _, store, _, _, _, _, _ = env
+    first = store.put("strings.find", "1", {"a": 1}, "one", {})
+    assert store.put("strings.find", "1", {"a": 1}, "one", {}) == first  # the same call: the same record
+    real = evidence.ev_id_of
+    evidence.ev_id_of = lambda *a, **k: first  # force two different records onto one ID
+    try:
+        with pytest.raises(evidence.EvidenceCollision):
+            store.put("strings.find", "1", {"a": 2}, "two", {})
+    finally:
+        evidence.ev_id_of = real
