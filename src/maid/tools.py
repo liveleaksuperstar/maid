@@ -424,7 +424,8 @@ class Tools:
         if desc is None:
             return None
         found, _best = kb.lookup(con, desc)
-        if not found:
+        notes = kb.verdicts(con, desc)  # what the analyst said about a matching function (feedback.py)
+        if not found and not notes:
             return None
         n = con.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
         lines = [f"; knowledge base: {len(found)} match(es) for [{lo:#x}, {hi:#x}), both views >= {kb.THRESHOLD}"]
@@ -432,8 +433,15 @@ class Tools:
             lib = " ".join(x for x in (m["library"], m["version"]) if x)
             lines.append(f"match {m['label']}" + (f" from {lib}" if lib else "")
                          + f" code={m['code']:.2f} profile={m['profile']:.2f} source={m['source']}")
+        for v in notes:
+            why = f" (why: {v['why']})" if v["why"] else ""
+            sha = str(v["provenance"].get("sha256", ""))[:12]
+            where = f"a matching function in {sha or 'another binary'}"
+            lines.append(f"analyst wrote, about {where}: {v['text']}" if v["verdict"] == "note" else
+                         f"analyst marked {v['verdict'].upper()} on {where}: {v['text']}{why}")
         return self.store.put("kb.match", VERSION, {"start": f"{lo:#x}", "end": f"{hi:#x}", "kb_entries": n},
-                              "\n".join(lines), found, lo, hi)
+                              "\n".join(lines), found + [{"analyst": v["verdict"], "text": v["text"]} for v in notes],
+                              lo, hi)
 
     def data_read(self, addr: int, size: int) -> str:
         buf = self.b.read(addr, min(size, MAX_DATA))

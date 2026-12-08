@@ -40,6 +40,8 @@ earlier. Without it, the last binary opened is used.
 | `maid_thread` | `task` | one task's thread |
 | `maid_report` | | the cited Markdown report |
 | `maid_close` | | closes an opened binary and frees its memory; its workspace stays |
+| `maid_claims` | `task` | the run's claims with their IDs (`c:...`), whether the report keeps them, and the analyst's verdict if any |
+| `maid_propose_verdict` | `claim`, `verdict`, `why`, `correction`, `name` | queues a verdict on one claim (right or wrong; with wrong, a correction or the function's real name) as pending. It changes nothing: the user applies it on a terminal with `maid feedback accept` (see [USAGE.md](USAGE.md#maid-feedback)). At most 200 wait at once |
 
 A client model can work two ways. It can call `maid_dissect` and read `maid_report`. Or it can
 do the analysis itself with `maid_tool` and `maid_evidence`, and check each of its own

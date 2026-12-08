@@ -1,5 +1,6 @@
 # Import a maid report into Ghidra: verified claims become plate comments, proposed names
-# become function labels (marked as maid hypotheses), and each comment keeps its citations.
+# become function labels (marked as maid hypotheses), and each comment keeps its citations
+# and the claim's ID ({c:...}), which Tools > maid > Mark claim (maid_mark.py) uses.
 #
 # Run from Ghidra's Script Manager (Jython 2.7) or PyGhidra (Python 3). It asks for maid's
 # report.json. It only reads the report and writes comments/labels in the open program.
@@ -43,6 +44,8 @@ def main():
             return
     theirs = report["binary"].get("image_base")
     delta = currentProgram.getImageBase().getOffset() - int(theirs, 16) if theirs else 0
+    # Tools > maid > Mark claim reads the report again from here (the path only; never the comments)
+    currentProgram.getOptions("maid").setString("report", path)
     listing = currentProgram.getListing()
     fm = currentProgram.getFunctionManager()
     commented = renamed = 0
@@ -53,12 +56,16 @@ def main():
         lines = ["maid (verified claims):"]
         for c in task["claims"]:
             cites = ", ".join(ci["ev"] + ("@" + ci["addr"] if ci.get("addr") else "") for ci in c["cites"])
-            lines.append("- %s [%s; %s]" % (c["claim"], c["kind"], cites))
+            seen = "; confirmed by you" if c.get("analyst") == "right" else ""
+            lines.append("- %s [%s; %s%s] {%s}" % (c["claim"], c["kind"], cites, seen, c.get("id", "")))
             m = NAME_RE.search(c["claim"])
             f = fm.getFunctionAt(a)
             if m and f is not None and f.getName().startswith(("FUN_", "sub_")):
                 f.setName(m.group(1), SourceType.ANALYSIS)
                 renamed += 1
+        for c in task.get("disputed") or []:
+            if c.get("analyst") == "wrong":
+                lines.append("- (marked wrong by you) %s {%s}" % (c["claim"], c.get("id", "")))
         cu = listing.getCodeUnitAt(a)
         if cu is not None:
             cu.setComment(CodeUnit.PLATE_COMMENT, "\n".join(lines))

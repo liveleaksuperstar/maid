@@ -35,6 +35,10 @@ report keeps, how many are true, judged by hand against the program's source.
        --log-model "qwen3.5-4b Q4_K_M" --log-binary "combo (42 functions)"
    ```
 
+Claims you marked with `maid feedback` (in Ghidra or on the command line) are grades too:
+`sheet` fills them in with `"graded_from": "analyst"`, and `maid feedback export --db run/maid.db
+--out graded.jsonl` writes every analyst-graded model claim of a run as a bank to score or replay.
+
 A change to the gate alone (validator, judge prompt, what the judge is shown) can be measured
 on the claims already graded, in minutes and without grading anything new:
 

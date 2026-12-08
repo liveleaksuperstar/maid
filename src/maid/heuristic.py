@@ -460,6 +460,8 @@ class HeuristicModel:
                 m = re.match(r"match (.+?)(?: from (.+?))? code=([\d.]+) profile=([\d.]+) source=(\w+)$", line)
                 if m:
                     what = f"`{m[1]}`" + (f" from {m[2]}" if m[2] else "") if m[5] == "symbols" else m[1]
+                    if m[5] == "analyst":  # a name the analyst gave a matching function (feedback.py)
+                        what = f"`{m[1]}`, the name the analyst gave a matching function,"
                     out.insert(1, _claim(f"{disp} matches {what} in the knowledge base (code {m[3]}, profile "
                                          f"{m[4]}).", "identity", [_cite(r["ev_id"], line)], "medium"))
         out += _guard(self._branches, disp, recs)  # after calls and strings, so a cap never drops the call graph

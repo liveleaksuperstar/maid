@@ -782,6 +782,14 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   misreading `lea`, shifts and `setcc` or by arguing with facts the rules had proven. More notes
   (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
   facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
+- **Analyst verdicts.** Claims have IDs; the analyst marks them right or wrong, or corrects
+  them, from Ghidra (Tools > maid > Mark claim writes a verdict file), the command line, or MCP
+  (queued only). Applying is the user-only action `analyst-verdict`, confirmed on the terminal,
+  because a verdict changes the report, the ledger and what the knowledge base tells later runs.
+  Verdicts are evidence records, so a correction is a cited claim; wrong ones are refuted in the
+  ledger; on functions they are kept against the KB fingerprints, where a later run on a
+  matching function sees them and a wrong one stops the KB offering that name; and they are
+  accuracy grades (`maid feedback export`). Verdict text never comes from parsed comments.
 
 ## Open items
 
