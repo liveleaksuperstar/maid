@@ -182,7 +182,7 @@ today's judge, on a graded bank against its run's evidence, so a change to the g
 without a new run; it takes the model options, `--judge-votes` included. See [ACCURACY.md](ACCURACY.md).
 
 `--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
-each with the claims in another order, and strikes a claim only when every answer disputes it.
+each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.
 Default 1.
 
 ## maid serve

@@ -125,6 +125,10 @@ def test_rule_7_readings(tmp_path):
     assert not check("sub_1000 sleeps 0x258 (400 seconds).", sleep).ok
     assert check("sub_1000 sleeps 0x258 (600 seconds).", sleep).ok
     assert check("sub_1000 reads the table at 0x258 (10 cases).", sleep).ok  # another fact, not a conversion
+    assert check("sub_1000 reads the field at offset 0x258 (4 bytes).", sleep).ok  # a size, not a conversion
+    assert check("sub_1000 reads the field at offset 0x258 (600 bytes).", sleep).ok
+    assert not check("sub_1000 sleeps for 0x258 (400) seconds.", sleep).ok
+    assert not check("sub_1000 passes 400 (0x258) to sleep.", sleep).ok
     call = [{"ev": page, "addr": "0x1010", "quote": "0x1010: call 0x1080"}]
     assert not check("sub_1000 makes no calls and returns.", call).ok
     assert check("sub_1000 runs a shell command.", call).ok
@@ -183,3 +187,29 @@ def test_votes_strike_only_what_every_answer_disputes(tmp_path):
     verdicts, _ = judge_claims(store, j, claims, [proven])
     assert verdicts == [True, False, True]  # "b" was disputed only when listed first
     assert len(j.seen) == 2 and "sub_1000 returns." in j.seen[0][-1]
+
+
+def test_each_extra_vote_is_a_different_request(tmp_path):
+    from maid.verify import judge_claims
+    store = EvidenceStore(connect(str(tmp_path / "w.db")), "sha")
+    ev = _rec(store, "disasm.range", "0x1000: ret")
+
+    class J:
+        judge_votes, seed = 4, 1
+
+        def __init__(self):
+            self.asked = []
+
+        def judge_explained(self, claims, evidence):
+            self.asked.append(([c["claim"] for c in claims], self.seed))
+            return [(c["claim"] != "b", "", "") for c in claims]
+
+    j = J()
+    claims = [{"claim": x, "kind": "behavior", "cites": [{"ev": ev, "quote": "0x1000: ret"}]} for x in "abc"]
+    verdicts, _ = judge_claims(store, j, claims)
+    assert verdicts == [True, False, True]  # mapped back to the claims' own order every time
+    assert len(set(map(tuple, (a for a, _ in j.asked)))) == 4 and [s for _, s in j.asked] == [1, 2, 3, 4]
+    assert j.seed == 1
+    one = J()
+    judge_claims(store, one, claims[:1])
+    assert len({s for _, s in one.asked}) == 4  # one claim has one order, so the seed tells the votes apart

@@ -71,7 +71,11 @@ NO_CALLS_RE = re.compile(r"(?i)\b(?:makes|has|with|making) no (?:direct |other |
 
 
 # "0x258 (400 seconds)", "600 (0x258)": a hex number and the decimal the claim says it is
-HEX_DEC_RE = re.compile(r"\b(0x[0-9a-fA-F]+)\s*\(\s*(?:=\s*|i\.e\.\s*|about\s*)?(\d[\d,]*)(?![\d.x])")
+# a conversion is the bracket holding only the decimal, or the decimal and a time unit ("0x258 (600 seconds)");
+# a size or count in brackets is another fact ("the field at 0x10 (4 bytes)", "0x2004 (10 cases)")
+HEX_DEC_RE = re.compile(r"\b(0x[0-9a-fA-F]+)\s*\(\s*(?:=\s*|i\.e\.,?\s*|about\s*|decimal\s*)?(\d[\d,]*)"
+                        r"(?:\s*(?:in\s+decimal|decimal|dec|ms|milliseconds?|s|secs?|seconds?|mins?|minutes?|hours?"
+                        r"|days?|us|microseconds?|ns|nanoseconds?))?\s*\)")
 DEC_HEX_RE = re.compile(r"(?<![\w.])(\d[\d,]*)\s*\(\s*(0x[0-9a-fA-F]+)\s*\)")
 INDIRECT_CALL_RE = re.compile(r"^0x[0-9a-fA-F]+: call (?:(?:qword |dword )?(?:ptr )?\[|[re]?[a-z]{2}\b|r\d+\b)")
 

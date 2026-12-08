@@ -109,8 +109,9 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     context: evidence IDs shown after the cited lines though no claim cites them, such as the task's
     rules.proven record: the code-derived facts (a djb2 signature, a call) a 4B judge otherwise
     argued against ("shl 5 is * 32, not * 33").
-    judge.judge_votes > 1: the judge is asked again with the claims in reverse order, and a claim is
-    struck only when every answer disputes it; a single 4B verdict disputed 28 of 72 true claims."""
+    judge.judge_votes > 1: the judge is asked again, each time with the claims in another order and
+    another sampling seed (see _vote), and a claim is struck only when every answer disputes it; a
+    single 4B verdict disputed 28 of 72 true claims."""
     if not ask:
         return [], []
     texts = cited_lines(store, ask)  # the cited lines in context, never a prefix that cuts them off (M2.5)
@@ -122,8 +123,8 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     if hasattr(judge, "judge_explained"):  # one call, with a reason per verdict (M2.6)
         out = judge.judge_explained(ask, texts)
         verdicts, reasons = [v for v, _, _ in out], [(r, ln) for _, r, ln in out]
-        for _ in range(max(1, int(getattr(judge, "judge_votes", 1) or 1)) - 1):
-            again = list(reversed(judge.judge_explained(list(reversed(ask)), texts)))
+        for k in range(1, max(1, int(getattr(judge, "judge_votes", 1) or 1))):
+            again = _vote(judge, ask, texts, k)
             # a claim stays disputed only if this answer disputes it too; no answer is not a dispute
             verdicts = [False if (v is False and w is False) else (True if v is not None or w is not None else None)
                         for v, (w, _, _) in zip(verdicts, again)]
@@ -134,6 +135,29 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
         verdicts = [judge.judge(c, cited_lines(store, [c])) for c in ask]
     return verdicts, [("", "")] * len(ask)
 
+
+def _vote(judge: Any, ask: list[dict], texts: list[str], k: int) -> list:
+    """Vote k (from 1) of judge_claims, in the order of `ask`: the claims reversed on odd votes and
+    rotated by k // 2, and the judge's seed moved by k, so no extra vote repeats an earlier request
+    (a seeded endpoint answers an identical request identically, which would add latency, not a check)."""
+    n = len(ask)
+    order = list(range(n))
+    r = (k // 2) % n
+    order = order[r:] + order[:r]
+    if k % 2:
+        order.reverse()
+    seed = getattr(judge, "seed", None)
+    if isinstance(seed, int):
+        judge.seed = seed + k
+    try:
+        out = judge.judge_explained([ask[i] for i in order], texts)
+    finally:
+        if isinstance(seed, int):
+            judge.seed = seed
+    back = [None] * n
+    for pos, i in enumerate(order):
+        back[i] = out[pos] if pos < len(out) else (None, "", "")
+    return back
 
 def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit: int = 3000,
                 whole: int = WHOLE_LINES) -> list[str]:

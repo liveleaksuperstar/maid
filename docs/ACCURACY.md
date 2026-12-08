@@ -124,12 +124,14 @@ Changes:
 1. More notes: `lea r, [a+b]` as a sum with no memory read; `setcc` as 1 or 0 on its condition;
    the decimal value of an immediate moved into an argument register or compared
    (`{0x258 = 600}`); and the same notes inside `vm.handlers` lines.
-2. Validator: a hex number with a decimal in brackets must agree ("0x258 (400 seconds)" fails;
-   a far-off number such as "0x2004 (10 cases)" is another fact and passes).
+2. Validator: a hex number with only a decimal, or a decimal and a time unit, in brackets must
+   agree ("0x258 (400 seconds)" fails); a size or count in brackets, such as "0x10 (4 bytes)" or
+   "0x2004 (10 cases)", is another fact and passes.
 3. The judge sees the task's proven facts after the cited lines, and is told that proven facts,
    signatures and the notes are correct and that a claim is disputed for what it gets wrong, not
    for what it leaves out.
-4. `--judge-votes N`: the judge answers N times with the claims in other orders, and a claim is
+4. `--judge-votes N`: the judge answers N times, each with the claims in another order and another
+   seed, and a claim is
    struck only when every answer disputes it. Default 1 until the GPU replay shows whether 2 cuts
    true claims struck without letting many false ones back.
 
