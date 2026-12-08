@@ -1,5 +1,6 @@
 """Hostile input, slow models, and gaming the coverage rule."""
 
+import json
 import random
 import time
 
@@ -108,3 +109,28 @@ def test_padding_and_stub_regions_skip_the_model(elf_pair, tmp_path):
     c = Coordinator(str(tmp_path / "p.db"), Binary(elf_pair[1]), ExplodingModel(), log=lambda *_: None,
                     timeout=60)
     assert c.run().status == "complete"
+
+
+class SkepticalJudge(HeuristicModel):
+    """Disputes every interpretive claim; agrees with plain facts."""
+
+    def __init__(self):
+        self.judged = []
+
+    def judge(self, claim, evidence):
+        self.judged.append(claim["kind"])
+        return claim["kind"] not in ("behavior", "identity", "hypothesis")
+
+
+def test_interpretive_judge_blocks_disputed_findings(elf_pair, tmp_path):
+    m = SkepticalJudge()
+    c = Coordinator(str(tmp_path / "j.db"), Binary(elf_pair[1]), m, log=lambda *_: None, timeout=60,
+                    strict="interpretive")
+    res = c.run()
+    assert set(m.judged) <= {"behavior", "identity", "hypothesis"}  # data/relation never sent to the judge
+    assert res.status in ("complete", "stalled")
+    disputed = {json.loads(r["body"])["claim"]["claim"]
+                for r in c.con.execute("SELECT body FROM thread WHERE kind='disputed'")}
+    assert disputed
+    notes = {r["text"].split(" [kind=")[0] for r in c.con.execute("SELECT text FROM evidence WHERE tool='note.write'")}
+    assert not disputed & notes  # a disputed claim never becomes citable evidence

@@ -36,7 +36,7 @@ class RunResult:
 
 class Coordinator:
     def __init__(self, db_path: str, binary: Binary, model: Any, workers: dict[str, int] | None = None,
-                 lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool = False,
+                 lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool | str = False,
                  log=print):
         self.db_path = db_path
         self.binary = binary

@@ -6,7 +6,11 @@ A task passes only if, for the latest attempt:
   3. (func/region) at least one claim cites an address inside the task's range;
   4. (func/region) the disassembly evidence it gathered covers every byte of the range;
   4b. (func) at least one claim says what the code does or connects to, not only where it is;
-  5. (strict mode) the entailment judge does not say any claim is unsupported.
+  5. the entailment judge (if enabled) does not dispute it. Disputed claims are set aside for
+     human review (kept in the thread and listed in the report as unverified), not turned
+     into notes; the task can still pass on its remaining claims. Mode "interpretive" judges only
+     behavior, identity and hypothesis claims: data and relation claims are already checked
+     mechanically (quote + grounded entities). Mode "all" judges every claim.
 Passing claims are written back as derived evidence (note.write) that later tasks can cite.
 """
 
@@ -34,8 +38,11 @@ def covered(ranges: list[tuple[int, int]], lo: int, hi: int) -> bool:
     return cursor >= hi
 
 
+INTERPRETIVE = ("behavior", "identity", "hypothesis")
+
+
 def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Validator,
-           judge: Any = None) -> tuple[bool, list[str], list[dict]]:
+           judge: Any = None, judge_mode: str = "all") -> tuple[bool, list[str], list[dict], list[dict]]:
     attempt = task["attempts"]
     claims = [b["claim"] for b in latest(thread, "claim", attempt)]
     reasons: list[str] = []
@@ -48,6 +55,18 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
             reasons.append(f"claim failed re-validation: {c.get('claim', '')[:80]!r}: {'; '.join(v.errors)}")
         else:
             checked.append(v.claim)
+    disputed: list[dict] = []
+    if judge is not None and judge_mode != "off" and not reasons:
+        kept = []
+        for c in checked:
+            if judge_mode == "interpretive" and c["kind"] not in INTERPRETIVE:
+                kept.append(c)
+                continue
+            texts = [store.preview(ci["ev"], 3000) for ci in c["cites"]]
+            (disputed if judge.judge(c, texts) is False else kept).append(c)
+        checked = kept
+        if not checked:
+            reasons.append("the entailment check disputed every claim")
     if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked):
         reasons.append("a function needs at least one behavior, relation, identity or hypothesis claim, "
                        "not only layout facts")
@@ -69,12 +88,7 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
                 ranges.append((rec["lo"], rec["hi"]))
         if not covered(ranges, lo, hi):
             reasons.append(f"disassembly evidence does not cover all of [{lo:#x}, {hi:#x})")
-    if judge is not None and not reasons:
-        for c in checked:
-            texts = [store.preview(ci["ev"], 3000) for ci in c["cites"]]
-            if judge.judge(c, texts) is False:
-                reasons.append(f"entailment check disputes: {c['claim'][:80]!r}")
-    return (not reasons, reasons, checked)
+    return (not reasons, reasons, checked, disputed)
 
 
 def write_notes(task: dict, claims: list[dict], store: EvidenceStore) -> list[str]:

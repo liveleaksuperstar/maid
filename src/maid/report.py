@@ -24,9 +24,14 @@ def collect(con: sqlite3.Connection) -> dict:
         claims = [m["body"]["claim"] for m in th
                   if m["kind"] == "claim" and m["body"].get("attempt") == t["attempts"]] if t["state"] == "done" else []
         reviews = [m["body"] for m in th if m["kind"] == "review"]
+        disputed = [m["body"]["claim"] for m in th
+                    if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
+        if t["state"] == "done":
+            gone = {d["claim"] for d in disputed}
+            claims = [c for c in claims if c["claim"] not in gone]
         out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
-                    "rework": t["rework"], "claims": claims,
+                    "rework": t["rework"], "claims": claims, "disputed": disputed,
                     "last_review": reviews[-1] if reviews else None})
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256")},
             "model": get_meta(con, "model"), "coverage": compute(con).as_dict(), "tasks": out}
@@ -78,6 +83,8 @@ def markdown(data: dict) -> str:
             lines.append(f"- **{c['claim']}** _({c['kind']}, {c.get('confidence', 'medium')})_")
             for ci in c["cites"]:
                 lines.append(f"  - {_cite(ci)}")
+        for c in t.get("disputed", []):
+            lines.append(f"- ~~{c['claim']}~~ _(disputed by the entailment check; not verified)_")
     return "\n".join(lines) + "\n"
 
 

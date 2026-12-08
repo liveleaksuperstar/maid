@@ -36,7 +36,9 @@ def _sigs(tools: Tools, t: dict) -> list[str]:
 
 KINDS: dict[str, KindSpec] = {
     "triage": KindSpec(
-        lambda t: "Identify the file format, architecture and entry point, and say whether the code looks packed.",
+        lambda t: ("State the file format, architecture and entry point (kind data), and any signature "
+                   "matches. Judge packing from section entropy: ordinary code is about 5.0-6.8; above 7.2 "
+                   "suggests packed or encrypted code. Say not packed when entropy is ordinary."),
         lambda tools, t: [tools.bin_info(), tools.sig_match()],
         ("sig.match",),
     ),

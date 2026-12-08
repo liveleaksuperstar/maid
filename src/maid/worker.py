@@ -69,7 +69,7 @@ RULES = HeuristicModel()
 
 class Worker(threading.Thread):
     def __init__(self, name: str, role: str, db_path: str, binary: Binary, model: Any,
-                 stop: threading.Event, lease: float = 120.0, poll: float = 0.05, strict: bool = False):
+                 stop: threading.Event, lease: float = 120.0, poll: float = 0.05, strict: bool | str = False):
         super().__init__(name=name, daemon=True)
         if role not in ROLES:
             raise ValueError(f"unknown role {role!r}")
@@ -80,7 +80,7 @@ class Worker(threading.Thread):
         self.stop = stop
         self.lease = lease
         self.poll = poll
-        self.strict = strict
+        self.judge_mode = {True: "all", False: "off", None: "off"}.get(strict, strict)  # type: ignore[arg-type]
         self.done = 0
         self.errors: list[str] = []
 
@@ -156,8 +156,11 @@ class Worker(threading.Thread):
         return out[:cap]
 
     def _verify(self, board: Board, store: EvidenceStore, validator: Validator, task: dict) -> None:
-        judge = self.model if self.strict else None
-        ok, reasons, claims = review(task, board.thread(task["id"]), store, validator, judge)
+        judge = self.model if self.judge_mode != "off" else None
+        ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, judge,
+                                               self.judge_mode)
+        for c in disputed:
+            board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c})
         if ok:
             notes = write_notes(task, claims, store)
             board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": True,

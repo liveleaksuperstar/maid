@@ -26,6 +26,14 @@ def _model(args):
     return OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"))
 
 
+def _judge(args) -> str:
+    if args.strict:
+        return "all"
+    if args.judge:
+        return args.judge
+    return "interpretive" if args.model == "openai" else "off"
+
+
 def _workers(spec: str | None) -> dict[str, int]:
     out = {}
     for part in filter(None, (spec or "").split(",")):
@@ -49,7 +57,7 @@ def cmd_run(args) -> int:
             if os.path.exists(db + suffix):
                 os.remove(db + suffix)
     coord = Coordinator(db, binary, _model(args), _workers(args.workers), lease=args.lease,
-                        timeout=args.timeout, strict=args.strict, log=(lambda *_: None) if args.quiet else print)
+                        timeout=args.timeout, strict=_judge(args), log=(lambda *_: None) if args.quiet else print)
     res = coord.run()
     md, js = write(coord.con, args.out)
     cov = res.coverage
@@ -93,7 +101,7 @@ def cmd_worker(args) -> int:
     binary = Binary(args.binary)
     stop = threading.Event()
     w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
-               lease=args.lease, poll=0.5, strict=args.strict)
+               lease=args.lease, poll=0.5, strict=_judge(args))
     try:
         w.run()  # foreground; Ctrl-C to stop
     except KeyboardInterrupt:
@@ -142,7 +150,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="heuristic: offline, no LLM. openai: any OpenAI-compatible server (llama-server)")
         sp.add_argument("--endpoint", default=os.environ.get("MAID_ENDPOINT", "http://127.0.0.1:8080/v1"))
         sp.add_argument("--model-name", default=os.environ.get("MAID_MODEL", "qwen3.5-4b"))
-        sp.add_argument("--strict", action="store_true", help="also run the entailment judge during review")
+        sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
+        sp.add_argument("--judge", choices=["off", "interpretive", "all"],
+                        help="entailment check in review; default: interpretive with a real model, off otherwise")
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
 
     r = sub.add_parser("run", help="dissect a binary until the coverage rule is met")

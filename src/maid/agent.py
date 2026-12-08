@@ -31,8 +31,10 @@ SYSTEM = (
     '{"claim": "sub_401126 calls puts@plt at 0x401136.", "kind": "relation", "confidence": "high", '
     '"cites": [{"ev": "ev:0a1b2c3d4e5f", "addr": "0x401136", "quote": "0x401136: call 0x401030"}, '
     '{"ev": "ev:0a1b2c3d4e5f", "quote": "<puts@plt>"}]}\n'
-    "Kinds: identity (what it is, e.g. a known algorithm), behavior (what it does), data (layout, "
-    "strings, constants), relation (calls, references), hypothesis (a guess the evidence only suggests)."
+    "Kinds: data = facts read straight from the evidence (format, architecture, entry point, sizes, "
+    "strings, constants, layout); relation = calls and references; behavior = what code does; "
+    "identity = names a known algorithm, library or packer (needs a sig.match record); "
+    "hypothesis = an interpretation the evidence only suggests. Use confidence high only for direct reads."
 )
 PROMPT_BUDGET_CHARS = 16000  # roughly 4K tokens of working set, per the design doc
 MAX_STEPS = 6

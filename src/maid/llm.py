@@ -77,7 +77,9 @@ class OpenAICompatModel:
         schema = {"type": "object", "properties": {"supported": {"type": "boolean"}},
                   "required": ["supported"], "additionalProperties": False}
         msgs = [
-            {"role": "system", "content": "You check reverse-engineering claims. Answer only from the evidence."},
+            {"role": "system", "content": "You check reverse-engineering claims against tool output. Answer "
+             "supported=true only if the evidence shows what the claim says. If the claim goes beyond the "
+             "evidence, contradicts it, or draws a conclusion the numbers do not support, answer false."},
             {"role": "user", "content": "EVIDENCE:\n" + "\n\n".join(evidence)[:12000]
              + f"\n\nCLAIM: {claim['claim']}\n\nDoes the evidence support the claim?"},
         ]

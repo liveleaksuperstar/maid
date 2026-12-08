@@ -88,7 +88,9 @@ class Server:
                    {**bin_arg, "model": {"enum": ["heuristic", "openai"]},
                     "endpoint": {"type": "string"}, "model_name": {"type": "string"},
                     "workers": {"type": "object", "description": 'per-role counts, e.g. {"function": 4}'},
-                    "timeout": {"type": "number"}, "strict": {"type": "boolean"},
+                    "timeout": {"type": "number"},
+                    "judge": {"enum": ["off", "interpretive", "all"],
+                              "description": "entailment check; default interpretive with a real model"},
                     "resume": {"type": "boolean"}}, [], self.dissect)
         self._tool("maid_board", "Show the kanban board (tasks per state) and coverage.",
                    {**bin_arg, "limit": {"type": "integer"}}, [], self.board)
@@ -163,7 +165,8 @@ class Server:
             model = HeuristicModel()
         workers = {k: int(v) for k, v in (args.get("workers") or {}).items()}
         coord = Coordinator(s.db_path, s.binary, model, workers, timeout=args.get("timeout"),
-                            strict=bool(args.get("strict")), log=lambda *_: None)
+                            strict=args.get("judge") or ("interpretive" if args.get("model") == "openai" else "off"),
+                            log=lambda *_: None)
         res = coord.run()
         return {"status": res.status, "elapsed_s": round(res.elapsed, 2), "coverage": res.coverage.as_dict()}
 
