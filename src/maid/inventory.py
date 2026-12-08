@@ -58,8 +58,20 @@ def discover(b: Binary) -> list[Item]:
         if a not in starts and not inside_known(a):
             starts[a] = source
 
+    # A pointer is only a plausible function start where the code before it cannot fall through:
+    # after ret / jmp / padding, or at the start of a section. Values in data that happen to land
+    # mid-function (image tables, PIC offsets) are common, above all in small 32-bit images.
+    at_boundary: set[int] = set()
+    for s in b.code_sections:
+        prev = None
+        for ins in sweep.get(s.name, []):
+            if not ins.pad and (prev is None or prev.pad or prev.flow in ("ret", "jump", "ijump")
+                                or prev.mnemonic in ("hlt", "ud2")):
+                at_boundary.add(ins.addr)
+            prev = ins
+
     for a in b.data_pointers():
-        if a in boundaries:
+        if a in at_boundary:
             weak(a, "data-pointer")
     for s in b.code_sections:
         insns = sweep.get(s.name, [])
@@ -83,7 +95,7 @@ def discover(b: Binary) -> list[Item]:
             if ins.mnemonic in ("lea", "mov", "push"):
                 for r in ins.refs:
                     # small immediates (mov eax, 1) are constants, not code pointers
-                    if r in boundaries and (ins.mnemonic == "lea" or r >= 0x1000):
+                    if r in at_boundary and (ins.mnemonic == "lea" or r >= 0x1000):
                         weak(r, "pointer")
 
     items: list[Item] = []

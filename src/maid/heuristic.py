@@ -17,7 +17,7 @@ LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
 NAME_RE = re.compile(r"<([^>]+)>")
 LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 HEADER_RE = re.compile(r"^; (function|region) (.+?) \[(0x[0-9a-f]+), (0x[0-9a-f]+)\)")
-MAX_CLAIMS = 16
+MAX_CLAIMS = 24
 
 
 def _cite(ev: str, quote: str, addr: str | None = None) -> dict:
@@ -169,9 +169,14 @@ class HeuristicModel:
         disp = _fmt_name(name) if what == "function" else name
         if what == "function":
             out.append(_claim(f"Function {disp} occupies [{lo}, {hi}).", "data", [_cite(ev, hline)]))
-            for callee, (cev, q, a) in calls.items():
-                out.append(_claim(f"{disp} calls {_fmt_name(callee)} at {a}.", "relation",
-                                  [_cite(cev, q, a), _cite(cev, f"<{callee}>")]))
+            items = list(calls.items())
+            per = 1 if len(items) <= 6 else 3  # many callees: group them so the whole call graph fits
+            for k in range(0, len(items), per):
+                group = items[k:k + per]
+                parts = [f"{_fmt_name(c)} at {a}" for c, (_, _, a) in group]
+                text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+                cites = [x for c, (cev, q, a) in group for x in (_cite(cev, q, a), _cite(cev, f"<{c}>"))]
+                out.append(_claim(f"{disp} calls {text}.", "relation", cites))
             if not calls:
                 out.append(_claim(f"{disp} makes no direct calls in [{lo}, {hi}).", "behavior",
                                   [_cite(ev, hline)], "medium"))
@@ -180,7 +185,7 @@ class HeuristicModel:
                                   [_cite(lev, q, a), _cite(lev, f'"{lit}"')]))
             for r in recs:
                 if r["tool"] == "xrefs.to":
-                    for line in r["text"].splitlines()[1:]:
+                    for line in r["text"].splitlines()[1:4]:  # callers state their own calls; a few suffice
                         m = re.match(r"^(0x[0-9a-f]+): (.*) \(in (.+)\)$", line)
                         if m:
                             out.append(_claim(f"{disp} is referenced from {m[1]} in {_fmt_name(m[3])}.",
