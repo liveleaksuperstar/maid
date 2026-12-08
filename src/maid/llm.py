@@ -46,6 +46,16 @@ class OpenAICompatModel:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.session = requests.Session()
+
+    def slots(self) -> int | None:
+        """Parallel request slots the server offers (llama-server /props), or None if unknown."""
+        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+        try:
+            r = self.session.get(root + "/props", timeout=5)
+            n = r.json().get("total_slots") if r.ok else None
+        except (requests.RequestException, ValueError, AttributeError):
+            return None
+        return n if isinstance(n, int) and 0 < n <= 64 else None
         if api_key:
             self.session.headers["Authorization"] = f"Bearer {api_key}"
 

@@ -56,7 +56,14 @@ def cmd_run(args) -> int:
         for suffix in ("", "-wal", "-shm"):
             if os.path.exists(db + suffix):
                 os.remove(db + suffix)
-    coord = Coordinator(db, binary, _model(args), _workers(args.workers), lease=args.lease,
+    model = _model(args)
+    workers = _workers(args.workers)
+    slots = model.slots() if not args.workers and hasattr(model, "slots") else None
+    if slots:  # more model workers than server slots only queue requests and risk timeouts
+        workers = {"function": slots, "verify": max(1, slots // 2)}
+        if not args.quiet:
+            print(f"model server has {slots} slot(s): function workers {slots}, verify workers {workers['verify']}")
+    coord = Coordinator(db, binary, model, workers, lease=args.lease,
                         timeout=args.timeout, strict=_judge(args), log=(lambda *_: None) if args.quiet else print)
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
