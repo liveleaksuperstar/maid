@@ -71,3 +71,21 @@ def test_evidence_ids_are_deterministic(env, elf_pair, tmp_path):
     b = Binary(elf_pair[0])
     store2 = EvidenceStore(connect(str(tmp_path / "w.db")), b.sha256)
     assert Tools(b, store2).disasm_range(main.lo, main.hi)[0] == page
+
+
+def test_entities_must_be_paired_as_the_evidence_pairs_them(env):
+    """Every entity present, but the sentence binds them wrongly: rule 6 rejects it."""
+    v, _, page, rec, addr, insn, _ = env
+    lines = rec["text"].splitlines()
+    exit_line = next(ln for ln in lines if "<exit@plt>" in ln)
+    eaddr = exit_line.split(":")[0]
+    cites = [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}, {"ev": page, "quote": "<puts@plt>"},
+             {"ev": page, "addr": eaddr, "quote": exit_line.split("  ;")[0]}, {"ev": page, "quote": "<exit@plt>"}]
+    swapped = v.check(claim(f"`main` calls exit@plt at {addr} and puts@plt at {eaddr}.", cites))
+    assert not swapped.ok and any("not on the cited line" in e for e in swapped.errors)
+    right = v.check(claim(f"`main` calls puts@plt at {addr} and exit@plt at {eaddr}.", cites))
+    assert right.ok, right.errors
+    # "calls X" where X only appears in a string, never in a call
+    s_line = next(ln for ln in lines if '"Access denied"' in ln)
+    fake = v.check(claim('`main` calls `strcmp`.', [{"ev": page, "quote": s_line.split("  ;")[0]}], "behavior"))
+    assert not fake.ok

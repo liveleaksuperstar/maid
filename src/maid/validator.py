@@ -10,6 +10,9 @@ Rules, in order (from the design doc):
     written as `name` or name@plt in the claim text appears in at least one cited record.
  5. Kind fits evidence: an identity claim needs a sig.match record or two independent code
     records; otherwise it is downgraded to hypothesis (not dropped).
+ 6. Bindings hold: "X at 0xADDR" needs X on the cited line for 0xADDR (a real call to strcmp
+    cited for a claim about puts fails), and "calls X" needs a cited call or jump line naming X.
+    Every entity can be in the evidence while the sentence still pairs them wrongly.
 """
 
 from __future__ import annotations
@@ -30,6 +33,10 @@ SUB_RE = re.compile(r"\bsub_([0-9a-fA-F]+)\b")
 STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 TICK_RE = re.compile(r"`([^`]+)`")
 AT_RE = re.compile(r"\b([A-Za-z_][\w.]*@(?:plt|got|iat|stub|reloc))\b")
+_ENTITY = r'(`[^`]+`|"(?:[^"\\]|\\.)*"|\b[A-Za-z_][\w.]*@(?:plt|got|iat|stub|reloc)\b|\bsub_[0-9a-fA-F]+\b)'
+BIND_RE = re.compile(_ENTITY + r" at (0x[0-9a-fA-F]+)\b")
+CALLS_RE = re.compile(r"\bcalls " + _ENTITY)
+CALL_LINE_RE = re.compile(r"^(0x[0-9a-fA-F]+): (?:call|jmp|goto|if \()|\bcall\b|\bjmp\b")
 
 
 def norm(s: str) -> str:
@@ -97,6 +104,10 @@ class Validator:
         if errors:
             return Verdict(False, claim, errors)
 
+        errors += self._bindings(text, recs)  # rule 6
+        if errors:
+            return Verdict(False, claim, errors)
+
         notes = []
         if claim["kind"] == "identity":  # rule 5
             sig = any(r["tool"] == "sig.match" for r in recs)
@@ -105,6 +116,38 @@ class Validator:
                 claim["kind"] = "hypothesis"
                 notes.append("identity claim downgraded to hypothesis: needs sig.match or two code records")
         return Verdict(True, claim, [], notes)
+
+    @staticmethod
+    def _bindings(text: str, recs: list[dict]) -> list[str]:
+        def on_line(entity: str, line: str) -> bool:
+            if entity.startswith("`"):
+                return entity.strip("`") in line
+            if entity.startswith('"'):
+                return norm(entity[1:-1]) in norm(line)
+            if entity.startswith("sub_"):
+                return entity in line or f"{int(entity[4:], 16):#x}" in line
+            return entity in line
+
+        lines: dict[int, list[str]] = {}
+        code_lines: list[str] = []
+        for r in recs:
+            for ln in r["text"].splitlines():
+                m = re.match(r"^(0x[0-9a-fA-F]+):", ln)
+                if m:
+                    lines.setdefault(int(m[1], 16), []).append(ln)
+                    if r["tool"] in CODE_TOOLS:
+                        code_lines.append(ln)
+        errors = []
+        for ent, addr in BIND_RE.findall(text):
+            cand = lines.get(int(addr, 16))
+            if cand and not any(on_line(ent, ln) for ln in cand):
+                errors.append(f"{ent} is not on the cited line for {addr}")
+        for ent in CALLS_RE.findall(text):
+            if code_lines and (ent.startswith(("`", "sub_")) or "@" in ent):
+                calls = [ln for ln in code_lines if CALL_LINE_RE.search(ln)]
+                if not any(on_line(ent, ln) for ln in calls):
+                    errors.append(f"no cited call or jump names {ent}")
+        return errors
 
     @staticmethod
     def _shape(claim: object) -> list[str]:
