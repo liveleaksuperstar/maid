@@ -1,14 +1,15 @@
 """Follow-ups to the automated review of the REVIEW.md fix PRs."""
 
-import os
+import random
 
 from maid.tools import _readable_prefix
 
 
 def test_a_decrypted_config_is_kept_when_other_bytes_follow_it():
     """Codex on PR 20: a 32-byte URL followed by 224 other bytes fell below the text threshold."""
-    assert _readable_prefix(b"http://example.com/gate.php\0\0\0\0\0" + os.urandom(224)) == 32
-    assert _readable_prefix(os.urandom(256)) == 0
+    noise = bytes(random.Random(0).randrange(0x80, 0x100) for _ in range(256))  # never text, so never flaky
+    assert _readable_prefix(b"http://example.com/gate.php\0\0\0\0\0" + noise[:224]) == 32
+    assert _readable_prefix(noise) == 0
     assert _readable_prefix(b"\0" * 64) == 0
 
 

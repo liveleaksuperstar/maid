@@ -778,6 +778,10 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   sees whole short records, which record goes with which claim, and reasons before its
   verdict. `maid accuracy` keeps graded claims as a bank, replays the gate on them, and logs
   the truth rate per change in [ACCURACY.md](ACCURACY.md).
+- **Accuracy, iteration 2.** The 4B judge struck 28 of 72 true claims on the PR 27 run, mostly by
+  misreading `lea`, shifts and `setcc` or by arguing with facts the rules had proven. More notes
+  (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
+  facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
 
 ## Open items
 

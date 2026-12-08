@@ -499,7 +499,8 @@ class Tools:
             end = f.hi if f else t + 0x100
             body = []
             for ins in self.b.decode(t, end):
-                body.append(ins.text)
+                note = glosses.idiom_note(ins.text, ins.imms)
+                body.append(ins.text + (f" {note}" if note else ""))
                 if ins.flow in ("jump", "ijump", "ret") or len(body) >= vm.HANDLER_INSNS:
                     break
             opnames = ", ".join(f"{o:#04x}" for o in ops[:8]) + (" ..." if len(ops) > 8 else "")

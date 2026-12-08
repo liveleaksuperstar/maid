@@ -51,7 +51,9 @@ JUDGE_SYSTEM = ("You check reverse-engineering claims against tool output. Answe
                 "shown by its own code or a cited note, not guessed from its name or its caller. fs:[0x28] "
                 "is the compiler's stack canary: a claim that treats it as input, a threshold or data is "
                 "false. A fact or label stated in a cited note or proven-facts record counts as shown; it "
-                "need not be repeated word for word. Write the reason first, then the verdict. "
+                "need not be repeated word for word. Facts proven by code, signature matches and notes in "
+                "braces on a line are correct: do not argue against them. Dispute a claim for what its own "
+                "words get wrong, not for detail it leaves out. Write the reason first, then the verdict. "
                 + UNTRUSTED_NOTE)
 JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; the 4B's context is 16K tokens
 

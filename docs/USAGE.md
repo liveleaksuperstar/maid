@@ -179,7 +179,11 @@ fills in verdicts a `--known` bank already has. `score` prints the truth rate of
 claims, of the kept ones, and how many false and true claims the judge and critic struck;
 `--log` appends a row to the results log. `replay` runs today's validator, and with a model
 today's judge, on a graded bank against its run's evidence, so a change to the gate is measured
-without a new run. See [ACCURACY.md](ACCURACY.md).
+without a new run; it takes the model options, `--judge-votes` included. See [ACCURACY.md](ACCURACY.md).
+
+`--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
+each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.
+Default 1.
 
 ## maid serve
 
