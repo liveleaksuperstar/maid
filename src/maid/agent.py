@@ -29,6 +29,10 @@ SYSTEM = (
     "Never state anything the evidence does not show. Prefer several short claims over one long one. "
     "Do not narrate single instructions (\"pushes rbx\", \"compares edi to 1\"): say what the code does "
     "as a whole, what it calls with which strings or arguments, what it returns, and its likely purpose. "
+    "Notes in braces on a line are facts about that instruction: {stack-protector canary} marks compiler "
+    "code, never input, a threshold or program data; {runs a shell command: system(command)} says what an "
+    "import does and which argument is which. Say what a called function does only from its own code or "
+    "a cited note, never from its name or from where it is called. "
     'Set "next" to "done" when the task question is answered.\n'
     "Example. Evidence:\n"
     "[ev:0a1b2c3d4e5f] disasm.range ...\n"

@@ -8,3 +8,4 @@ maid-out/
 *.db-shm
 *.zip
 maid-bench/
+!bench/accuracy/*.db

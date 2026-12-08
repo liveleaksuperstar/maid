@@ -769,6 +769,16 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   reopen, and refuses a fifth binary when every open one is running instead of exceeding the
   cap. `maid bench --control` skips subfolders and gives same-named controls their own folders.
 
+- **Accuracy of kept claims.** A hand-graded sample of a 4B run found 37 of 52 kept claims true
+  (71%) while citation validity was near 100%. The judge struck true and false claims at nearly
+  the same rate; 10 of 40 false claims misread the stack canary, others guessed a callee's role
+  or misread an idiom, and one function called through a pointer table was "never called".
+  Disassembly lines now carry notes for the canary, imports and idioms (`glosses.py`),
+  `xrefs.to` counts pointers in data, validator rule 7 checks three readings, and the judge
+  sees whole short records, which record goes with which claim, and reasons before its
+  verdict. `maid accuracy` keeps graded claims as a bank, replays the gate on them, and logs
+  the truth rate per change in [ACCURACY.md](ACCURACY.md).
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

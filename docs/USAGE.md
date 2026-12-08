@@ -7,6 +7,7 @@ maid thread    show one task's thread
 maid worker    run one extra worker process against an existing board
 maid eval      dissect a stripped build and score it against the unstripped build
 maid judgebench  measure the judge: plant false claims with valid citations in a run
+maid accuracy  truth rate of kept claims: sample to grade, score, replay the gate
 maid evidence  print one evidence record (reopen a citation)
 maid report    regenerate report.md and report.json
 maid serve     start a local llama-server if it fits in memory, under a memory cap
@@ -163,6 +164,22 @@ about each, true and false. It prints the catch rate per kind of change and how 
 the judge disputed. The validator cannot see these errors, so this is the number that says
 whether the model half of verification works. Nothing leaves the machine unless an endpoint is
 remote, which needs a grant as usual.
+
+## maid accuracy
+
+```
+maid accuracy sheet --db run/maid.db --out claims.jsonl [--size 100] [--seed 1] [--known BANK.jsonl ...]
+maid accuracy score claims.jsonl [--label TEXT] [--json] [--log docs/ACCURACY.md --log-model M --log-binary B]
+maid accuracy replay BANK.jsonl --db RUN.db [--binary FILE] [--out FILE] [model options]
+```
+
+The number that says whether the report can be believed: of the claims it keeps, how many are
+true. `sheet` draws accepted model claims (kept and struck) as JSON lines to grade by hand, and
+fills in verdicts a `--known` bank already has. `score` prints the truth rate of all sampled
+claims, of the kept ones, and how many false and true claims the judge and critic struck;
+`--log` appends a row to the results log. `replay` runs today's validator, and with a model
+today's judge, on a graded bank against its run's evidence, so a change to the gate is measured
+without a new run. See [ACCURACY.md](ACCURACY.md).
 
 ## maid serve
 

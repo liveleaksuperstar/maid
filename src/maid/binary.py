@@ -63,6 +63,12 @@ class Section:
         return self.addr <= a < self.end
 
 
+# Sections that describe the file rather than hold the program's data: a value there that equals a
+# function's address is a relocation entry, a symbol or unwind data, not a pointer the program uses.
+_META_SECTIONS = (".rel", ".dyn", ".gnu", ".eh_frame", ".sframe", ".note", ".debug", ".symtab", ".strtab",
+                  ".interp", ".hash", ".gcc_except_table", ".pdata", ".xdata", ".reloc", "__LINKEDIT")
+
+
 @dataclass(slots=True)
 class Insn:
     addr: int
@@ -718,6 +724,25 @@ class Binary:
         width = self.bitness // 8
         raw = self.read(addr, width) if self.section_for(addr) is not None else b""
         return int.from_bytes(raw, "little") if len(raw) == width else None
+
+    def pointer_slots(self, target: int, limit: int = 16) -> list[int]:
+        """Aligned data slots (non-executable sections) that hold a pointer to target once loaded: an
+        address taken into a table of callbacks or a vtable, a function called indirectly."""
+        if target < 0x1000 or self.file_type in ("MH_OBJECT", "COFF_OBJ"):
+            return []
+        out = sorted(a for a, v in self.relative_slots.items() if v == target)[:limit]
+        width = self.bitness // 8
+        needle = target.to_bytes(width, "little")
+        for s in self.sections:
+            if s.exec or s.nobits or len(out) >= limit or s.name.startswith(_META_SECTIONS):
+                continue
+            buf = self.read(s.addr, s.size)
+            at = buf.find(needle)
+            while at != -1 and len(out) < limit:
+                if (s.addr + at) % width == 0:
+                    out.append(s.addr + at)
+                at = buf.find(needle, at + 1)
+        return sorted(set(out))[:limit]
 
     def got_pointer(self, slot: int) -> int | None:
         """The link-time value of an unnamed .got slot, if it points into code."""

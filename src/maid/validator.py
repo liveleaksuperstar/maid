@@ -26,6 +26,8 @@ Rules, in order (from the design doc):
  6. Bindings hold: "X at 0xADDR" needs X on the cited line for 0xADDR (a real call to strcmp
     cited for a claim about puts fails), and "calls X" needs a cited call or jump line naming X.
     Every entity can be in the evidence while the sentence still pairs them wrongly.
+ 7. Readings code can check: fs:[0x28] is named as the stack canary, not program data; "is not called"
+    cites an xrefs.to record with no references (data pointers count); "makes no calls" cites no call.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from dataclasses import dataclass, field
 from . import sigs
 from .capabilities import CAPABILITIES
 from .evidence import EvidenceStore
+from .glosses import CANARY_RE
 
 KINDS = ("identity", "behavior", "data", "relation", "hypothesis")
 CONFIDENCE = ("low", "medium", "high")
@@ -55,6 +58,18 @@ _ENTITY = r'(`[^`]+`|"(?:[^"\\]|\\.)*"|\b[A-Za-z_][\w.]*@(?:plt|got|iat|stub|rel
 BIND_RE = re.compile(_ENTITY + r" at (0x[0-9a-fA-F]+)\b")
 CALLS_RE = re.compile(r"\bcalls " + _ENTITY)
 CALL_LINE_RE = re.compile(r"^(0x[0-9a-fA-F]+): (?:call|jmp|goto|if \()|\bcall\b|\bjmp\b")
+
+
+CANARY_WORDS_RE = re.compile(r"(?i)canary|stack[- ]protector|stack[- ]smashing|stack[- ]cookie|security cookie")
+NOT_CALLED_RE = re.compile(r"(?i)\b(?:is|are|was) (?:not|never) (?:called|referenced|used|invoked)\b|"
+                           r"\bnot (?:called|referenced|invoked) by any\b|\bno (?:callers|references|xrefs)\b|"
+                           r"\bnothing (?:calls|references) (?:it|this)\b|\b(?:is )?dead code\b|\bunreferenced\b")
+NO_CALLS_RE = re.compile(r"(?i)\b(?:makes|has|with|making) no (?:direct |other |outside |external )?(?:function )?calls?\b|"
+                         r"\bwithout (?:making )?any (?:direct |other |outside |external )?(?:function )?calls?\b|"
+                         r"\bwithout calling\b|\bcalls nothing\b|\bdoes not call any\b")
+
+
+INDIRECT_CALL_RE = re.compile(r"^0x[0-9a-fA-F]+: call (?:(?:qword |dword )?(?:ptr )?\[|[re]?[a-z]{2}\b|r\d+\b)")
 
 
 MIN_QUOTE = 12  # shorter quotes ("mov", "0x1") are in almost every record: they must be a whole line (V1.2)
@@ -172,6 +187,7 @@ class Validator:
             return Verdict(False, claim, errors)
 
         errors += self._bindings(text, recs)  # rule 6
+        errors += self._readings(text, recs)  # rule 7
         if errors:
             return Verdict(False, claim, errors)
 
@@ -249,6 +265,28 @@ class Validator:
                 calls = [ln for ln in code_lines if CALL_LINE_RE.search(ln)]
                 if not any(on_line(ent, ln) for ln in calls):
                     errors.append(f"no cited call or jump names {ent}")
+        return errors
+
+    @staticmethod
+    def _readings(text: str, recs: list[dict]) -> list[str]:
+        """Rule 7: misreadings code can see (docs/ACCURACY.md): the stack canary as program data, a
+        function called through a pointer as never called, and a function with calls as calling nothing."""
+        errors = []
+        if CANARY_RE.search(text) and not CANARY_WORDS_RE.search(text):
+            errors.append("fs:[0x28] (gs:[0x14] on 32-bit) is the stack-protector canary the compiler inserts, not "
+                          "input, a threshold or program data: call it the stack canary or leave it out")
+        if NOT_CALLED_RE.search(text) and not any(
+                r["tool"] == "xrefs.to" and "total references=0" in r["text"] for r in recs):
+            errors.append("a claim that nothing calls or uses a function must cite its xrefs.to record showing "
+                          "total references=0 (a function can also be called through a pointer stored in data)")
+        if NO_CALLS_RE.search(text):
+            direct_only = "direct" in text.lower()
+            calls = [ln for r in recs if r["tool"] in ("disasm.range", "cfg.view") for ln in r["text"].splitlines()
+                     if re.match(r"^0x[0-9a-fA-F]+: call\b", ln)
+                     and not (direct_only and INDIRECT_CALL_RE.match(ln))]
+            if calls:
+                errors.append(f"the cited code does make calls ({calls[0].split(';')[0].strip()}): "
+                              f"say what it calls instead of that it calls nothing")
         return errors
 
     @staticmethod
