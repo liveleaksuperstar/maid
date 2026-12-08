@@ -209,6 +209,8 @@ class Coordinator:
         try:
             while True:
                 self.board.reap()
+                for tid, gone in self.board.release_blocked_deps():
+                    self.log(f"[coordinator] task {tid} goes on without blocked task(s) {', '.join(map(str, gone))}")
                 for t in self.board.unprocessed_done():
                     self.on_done(t)
                 cov = compute(self.con)
@@ -241,6 +243,8 @@ class Coordinator:
                     status = "timeout"
                     break
                 time.sleep(self.poll)
+        except KeyboardInterrupt:  # Ctrl-C: stop the workers and still return, so the report is written
+            status = "interrupted"
         finally:
             self.stop.set()
             for w in self.workers:

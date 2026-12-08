@@ -36,12 +36,38 @@ def collect(con: sqlite3.Connection) -> dict:
         out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
+                    "missing": t["payload"].get("missing") or [],
                     "last_review": reviews[-1] if reviews else None})
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256"),
                        "image_base": get_meta(con, "image_base")},
             "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
             "coverage": compute(con).as_dict(), "tasks": out,
             "ledger": ledger.rows(con)}
+
+
+def _blocked_lines(data: dict) -> list[str]:
+    """Which tasks were blocked, and which summaries went on without them (docs/REVIEW.md R1)."""
+    by_id = {t["id"]: t for t in data["tasks"]}
+    blocked = [t for t in data["tasks"] if t["state"] == "blocked"]
+    if not blocked:
+        return []
+    out = ["Blocked tasks (no verified claims after every attempt):", ""]
+    for t in blocked:
+        rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
+        out.append(f"- {t['kind']} {_code(t['name'] or t['key'])}{rng}")
+    went_on = [t for t in data["tasks"] if t["missing"] and t["state"] != "blocked"]
+    if went_on:
+        out += ["", "Summaries written without some members:", ""]
+        for t in went_on:
+            gone = ", ".join(_code(by_id[i]["name"] or by_id[i]["key"]) if i in by_id else str(i) for i in t["missing"])
+            out.append(f"- {t['kind']} {_code(t['name'] or t['key'])} without {gone}")
+    return out + [""]
+
+
+def _code(s: str) -> str:
+    """A name from the sample as a code span, so a viewer renders it as text."""
+    s = str(s).replace("`", "\\x60")
+    return f"`{s}`"
 
 
 def _ev_file(ev: str) -> str:
@@ -88,6 +114,7 @@ def markdown(data: dict) -> str:
         f"| rollup done | {cov['rollup_done']} |",
         f"| blocked tasks | {len(cov['blocked'])} |",
         "",
+        *_blocked_lines(data),
         "Every claim below passed the validator and an independent review. Each citation names the",
         "evidence record, the address, and the exact text quoted from the tool output.",
     ]

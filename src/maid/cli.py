@@ -148,6 +148,9 @@ def cmd_run(args) -> int:
     print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
           f"| bytes {cov.bytes_done}/{cov.exec_bytes} | blocked {len(cov.blocked)}")
     print(f"report: {md}\njson:   {js}")
+    if res.status == "interrupted":
+        print("interrupted: the report covers the work verified so far; --resume continues the run")
+        return 130
     return 0 if res.status == "complete" else 1
 
 

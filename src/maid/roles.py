@@ -167,7 +167,7 @@ KINDS: dict[str, KindSpec] = {
     "module": KindSpec(
         lambda t: (f"Summarise {t['payload'].get('name')}, the code at [{_hx(t['lo'])}, {_hx(t['hi'])}), from the "
                    "verified notes of its members: what this part of the program does as a whole, which members "
-                   "do the main work, and what it calls outside itself. Cite the notes."),
+                   "do the main work, and what it calls outside itself. Cite the notes." + _missing(t)),
         lambda tools, t: _module_gather(tools, t),
         (),
     ),
@@ -189,6 +189,13 @@ KINDS: dict[str, KindSpec] = {
 MODULE_NOTES = 30
 SPECIAL_NOTES = 32
 ROLLUP_NOTES = 48
+
+
+def _missing(t: dict) -> str:
+    """The card's note on members whose analysis was blocked (docs/REVIEW.md R1)."""
+    gone = t["payload"].get("missing") or []
+    return (f" {len(gone)} member task(s) ({', '.join(map(str, gone))}) were blocked and have no notes: say "
+            "the summary does not cover them." if gone else "")
 
 
 def _notes_of(tools: Tools, ids) -> list[list[str]]:
