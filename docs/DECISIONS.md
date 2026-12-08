@@ -583,6 +583,20 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   Blocked, and the release carries up through modules of modules. The report lists blocked tasks
   and the summaries written without them. Ctrl-C ends the run as `interrupted` and the report is
   still written.
+- **C1.** An ELF with no section headers for its code (sstrip, UPX, much Linux malware) is read
+  from its `PT_LOAD` segments (`seg0`, `seg1`, ...), imports and GOT slots from `PT_DYNAMIC`,
+  function ranges from `PT_GNU_EH_FRAME`'s table, and import stubs from `jmp [GOT slot]` after a
+  boundary. `bin.info` says so and the triage rule claims it. A file with no executable byte
+  ends `unreadable: no executable bytes found` instead of a Blocked task.
+- **C2.** `Insn` uses slots and interned mnemonics (360 to 214 bytes per instruction on
+  libLLVM-17). The 2M-instruction cap per section stays as a memory bound, but where it cuts,
+  `func.list` and a claim say so, coverage rule C8 fails, and the report status names the bytes
+  not reached. Open: a compact sweep (arrays plus text on demand) that removes the cap.
+- **C3.** Section names are made unique at load (`.text`, `.text#2`, ...), so the sweep keyed by
+  name keeps every section (COFF `/Gy`, `-ffunction-sections`).
+- **C4.** Strings in executable sections are kept where code references their start (six or
+  more characters, not a function start) or where the run is at least 24 characters. On python3,
+  gcc and git this adds no false strings.
 
 ## Open items
 

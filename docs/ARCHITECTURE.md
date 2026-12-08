@@ -278,6 +278,7 @@ ledger.py keeps two binary-wide tables next to the board.
 | C5 | the rollup is Done |
 | C6 | no task is Blocked |
 | C7 | every data object that code refers to is Done |
+| C8 | the sweep reached the end of every executable section (no instruction cap hit) |
 
 A run ends `complete` when all hold, `stalled` when only Blocked work remains (the report
 lists it), `timeout`, or `interrupted` (Ctrl-C; the report is still written). A task waiting on
