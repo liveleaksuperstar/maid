@@ -8,6 +8,10 @@ run samples, malware included, and learn from what they do, while assuming that 
 is trying to get out. The goal is not one strong wall. It is many independent nets, each one
 built so that it still catches the sample when the nets in front of it have failed.
 
+The main design uses a separate, cheap detonation machine. For when none is available, a
+weaker fallback that runs on Heather's main PC is described in
+[Single-host mode](#single-host-mode-when-there-is-no-spare-machine).
+
 ## Contents
 
 1. [Principles](#principles)
@@ -22,16 +26,17 @@ built so that it still catches the sample when the nets in front of it have fail
 10. [Layer 5: one-way data paths (diodes)](#layer-5-one-way-data-paths-diodes)
 11. [Layer 6: tripwires and out-of-band monitoring](#layer-6-tripwires-and-out-of-band-monitoring)
 12. [Layer 7: kill switches and assume-breach response](#layer-7-kill-switches-and-assume-breach-response)
-13. [Instrumentation: CAPE, DRAKVUF, Firecracker](#instrumentation-cape-drakvuf-firecracker)
-14. [Evasion handling](#evasion-handling)
-15. [How maid ingests traces as evidence](#how-maid-ingests-traces-as-evidence)
-16. [Keeping the model on a leash](#keeping-the-model-on-a-leash)
-17. [Patch cadence](#patch-cadence)
-18. [Escape drills: proving the nets work](#escape-drills-proving-the-nets-work)
-19. [Build order and gates](#build-order-and-gates)
-20. [Residual risks, stated honestly](#residual-risks-stated-honestly)
-21. [Hardware and cost](#hardware-and-cost)
-22. [Sources](#sources)
+13. [Single-host mode: when there is no spare machine](#single-host-mode-when-there-is-no-spare-machine)
+14. [Instrumentation: CAPE, DRAKVUF, Firecracker](#instrumentation-cape-drakvuf-firecracker)
+15. [Evasion handling](#evasion-handling)
+16. [How maid ingests traces as evidence](#how-maid-ingests-traces-as-evidence)
+17. [Keeping the model on a leash](#keeping-the-model-on-a-leash)
+18. [Patch cadence](#patch-cadence)
+19. [Escape drills: proving the nets work](#escape-drills-proving-the-nets-work)
+20. [Build order and gates](#build-order-and-gates)
+21. [Residual risks, stated honestly](#residual-risks-stated-honestly)
+22. [Hardware and cost](#hardware-and-cost)
+23. [Sources](#sources)
 
 ## Principles
 
@@ -132,6 +137,9 @@ default for that class.
 
 T3 needs a second cheap machine and slow reimaging, so it is the last tier to build. Until
 it exists, a sample that would be T3 is not run.
+
+In [single-host mode](#single-host-mode-when-there-is-no-spare-machine) only T1 and T2 exist,
+and maid sends every sample with escape indicators to static-only analysis.
 
 **Why not emulate x86 on the M2 MacBook?** QEMU's own security policy says only its
 virtualization use case (KVM and friends) is a security boundary. Pure emulation (TCG) is
@@ -377,6 +385,146 @@ itself dies or loses power, the detonation host loses power too.
 5. The host is also reimaged **on a schedule** (for example weekly) even with no alarm,
    because an escape that tripped nothing is exactly the one we cannot see.
 
+## Single-host mode: when there is no spare machine
+
+Everything above assumes a separate, cheap detonation machine. This section is the fallback
+when there is none, so samples have to run on Heather's main PC (the one with the RX 7600 XT).
+It keeps as many of the nets as one machine allows, but it is **meaningfully weaker** than the
+separate-machine design, and maid treats it that way: it is off by default, needs an explicit
+opt-in, and refuses the riskiest samples outright.
+
+### The core idea: a second OS that never sees the first
+
+Samples never run inside Heather's daily operating system, not even in a VM there. The PC
+gets a **second, dedicated analysis OS on its own drive**, and the two never run at the same
+time.
+
+```
+  boot A: daily OS (normal use)                 boot B: analysis OS (detonation only)
+  ─────────────────────────────                 ─────────────────────────────────────
+  maid, the model, sign-ins, personal files     KVM + Firecracker / hardened QEMU + CAPE
+  daily disk: LUKS, unlocked                    daily disk: present but LOCKED (no key here)
+  writes job → exchange partition ──reboot──►   reads job, runs batch, writes results
+  reads results ◄── exchange partition ◄──reboot── tripwire log, results, then powers off
+  (raw bytes, parsed as hostile)                Ethernet unplugged, Wi-Fi/Bluetooth blocked
+```
+
+A typical batch: maid (in the daily OS) writes job specs and samples to the exchange
+partition, Heather unplugs the network cable and reboots into the analysis OS, which checks
+its preconditions, runs the batch unattended and powers off. Heather plugs the cable back in,
+boots the daily OS, and maid ingests the results. Slow, but every escape lands in an OS that
+holds nothing and cannot reach anything.
+
+### What carries over from the full design, and what changes
+
+| Layer | Separate machine | Single-host mode |
+|---|---|---|
+| L0 physical | dedicated, disposable box, radios removed | same PC as daily use. A **dedicated SSD** for the analysis OS. Network cable **unplugged** during analysis boots; Wi-Fi and Bluetooth hard-blocked (`rfkill`, and disabled in firmware setup; removed if the card is an M.2 module and Heather is willing) |
+| L1 host OS | minimal Linux, nothing of value | minimal Linux on its own drive, nothing of value. **Root filesystem is read-only and verified (dm-verity)**, so nothing written by an escape survives a reboot; scratch space is encrypted with a random key made at boot and forgotten at power-off |
+| Daily data | on another machine | on the same machine, on a LUKS-encrypted daily disk whose key is **never** typed or stored in the analysis OS. The analysis OS does not mount it, and the pre-flight check refuses to run if it is unlocked |
+| L2 hypervisor | KVM + QEMU (seccomp, sVirt, own user, no devices) or Firecracker + jailer | identical. No GPU passthrough (the RX 7600 XT stays with the host and the guest gets a basic emulated display); minimal device model; no shared folders, clipboard or agents beyond CAPE's |
+| L3 guest | golden image, throwaway overlay | identical |
+| L4 network | three egress blocks incl. separate firewall box and no cable | VMs live in a **network namespace** with only the isolated bridge and the INetSim sinkhole; nftables default drop in the namespace and on the host; **no cable plugged in**. Two blocks (host firewall, absent cable) instead of three |
+| L5 diodes | fiber, one way by physics | **exchange partition** on the analysis SSD, written as a raw tar stream with no filesystem, so the daily OS reads bytes in user space and its kernel never parses attacker-written filesystem structures. One way by procedure, not by physics |
+| L6 tripwires | on the host and out of band (tap, heartbeat) | on the host only (eBPF, auditd, canaries, VMM health, egress counters). Logs are appended to the exchange partition as they happen, so an attacker who wins later cannot erase what was already written, though one who wins fast can stop new entries |
+| L7 kill switches | K1–K4 incl. external power relay | K1 run kill, K2 host power-off, K4 Heather's power switch. **No K3** unless an optional microcontroller watchdog (see below) is added |
+| Assume-breach | wipe and reimage the box | automatic per boot (verified read-only root, crypto-shredded scratch); after any alarm, also reflash the analysis SSD from a known-good image made in the daily OS, and check the daily OS's boot chain (below) before trusting it |
+
+### Protecting the daily OS from the analysis OS
+
+The dangerous path in this mode is not the network; it is the shared hardware. An escape that
+gets root in the analysis OS could try to tamper with what the daily OS boots from, or with
+firmware both OSes run on. The defences:
+
+- **Separate drives and separate EFI system partitions.** The analysis OS has its own ESP on
+  its own SSD and never mounts the daily one.
+- **Daily disk fully encrypted, including the kernel and initrd**, booted as a signed unified
+  kernel image under **Secure Boot with Heather's own keys**, and the LUKS key **sealed to the
+  TPM** against measured-boot PCRs (firmware, Secure Boot state, boot loader). If anything in
+  the daily boot chain changes, the TPM refuses to release the key and the daily OS asks for
+  the recovery passphrase instead. That is the alarm: **do not type the passphrase**; reflash
+  firmware and investigate first.
+- **Firmware settings locked** with an admin password, flash write protection on where the
+  board offers it, and firmware reflashed from the vendor image after any alarm.
+- **Nothing in the exchange partition is executed.** The daily OS reads it only with maid's
+  ingester, as raw bytes, under the caps in [Layer 5](#layer-5-one-way-data-paths-diodes).
+
+### Pre-flight checks (fail closed)
+
+The analysis OS runs these before each batch and refuses to start any VM if one fails:
+
+| Check | Why |
+|---|---|
+| No physical NIC has carrier; every radio is `rfkill` blocked | no route to the LAN or the internet |
+| The daily disk has no open dm-crypt mapping and is not mounted | daily data stays encrypted at rest |
+| dm-verity active on root; Secure Boot on | the analysis OS is the one we built |
+| Kernel, QEMU, Firecracker versions not on the "known escape" list maid carried in with the job | no running with a disclosed, unpatched escape |
+| Nested virtualization off, KSM off | smaller attack surface, fewer side channels |
+| Single-host opt-in token present and unexpired (below) | Heather chose this mode deliberately |
+
+### Optional: a $5 watchdog
+
+A microcontroller board (for example a Raspberry Pi Pico) on a USB serial line, wired to a
+relay in the PC's power lead, restores a crude K3: the analysis OS must send a heartbeat
+every second, and the board cuts power after three missed beats or on a "panic" message from
+a tripwire. It is not a second computer watching from outside (it sees no traffic), but it
+does not need the host's cooperation to cut power once the heartbeat stops. Recommended if
+single-host mode is used for anything beyond the old, well-known samples of phase 3.
+
+### How maid gates this mode
+
+maid will not run single-host mode by accident:
+
+1. **Off by default.** The sandbox mode is `separate` unless configured otherwise. Choosing
+   `single-host` needs an explicit opt-in: a config setting **and** a per-batch flag (for
+   example `--single-host-i-accept-the-risk`), which writes a signed, time-limited opt-in
+   token into the job. The analysis OS refuses a batch without a valid token. A token lasts
+   one batch.
+2. **Escape-capable samples go static-only.** Before writing any job, maid's static rules look
+   for signs that a sample may try to break out of a VM or reach below the OS. If any fires,
+   the sample is **refused in single-host mode**: maid analyses it statically only and the
+   report says why. The signs:
+   - hypervisor instructions or interfaces: `VMCALL`, `VMMCALL`, `VMXON`/`VMLAUNCH`,
+     hypervisor backdoor I/O ports (for example the VMware port `0x5658`), deep `CPUID`
+     hypervisor-leaf probing beyond the usual VM check;
+   - kernel or firmware reach: kernel drivers (PE native subsystem, `.sys`), loaders that
+     drop or load drivers, known vulnerable-driver loading, SPI flash, SMM or UEFI variable
+     writes;
+   - exploit indicators: shellcode-like heap sprays, known hypervisor or device-model CVE
+     strings or signatures;
+   - **anything maid cannot see into**: an unknown packer or encrypted payload whose
+     unpacked code maid has not analysed. Unknown is treated as dangerous here.
+3. **Tier limits.** In single-host mode only T1 (Firecracker, ELF) and T2 (CAPE, PE) run. T3
+   does not exist without a second machine, and every sample that would be T3 is static-only.
+4. **The report is marked.** Every `dyn.run` record carries `mode: single-host`, and the
+   report header says the dynamic evidence came from the weaker mode.
+
+### What single-host mode cannot protect, stated plainly
+
+- **A VM escape lands on the same hardware as Heather's daily life.** In the separate design
+  it lands on a $200 box with nothing on it. Here, the analysis OS is clean and empty, but the
+  firmware, the SSD controllers, the NIC and the GPU's own firmware are shared with the daily
+  OS. **Malware that escapes and then implants firmware can survive into the daily OS**, and
+  could capture the daily disk's passphrase the next time it is typed. TPM measured boot
+  detects many boot-chain changes, but not implants in devices it does not measure (SSD,
+  NIC or GPU firmware). There is no complete defence against this on one machine.
+- **No out-of-band view.** There is no tap and no second machine, so a fast, quiet escape that
+  disables the host tripwires before they fire is seen by nothing. The optional watchdog only
+  helps if the heartbeat stops.
+- **"One way" is a procedure.** The exchange partition is written by the analysis OS and read
+  by the daily OS. Raw tar reading in user space removes the filesystem attack surface, but
+  maid's ingester is now the only parser between attacker-written bytes and the daily OS.
+- **The air gap depends on Heather.** Booting the analysis OS with the cable plugged in, or
+  with Wi-Fi left on, removes a whole layer. The pre-flight check catches a live link, but a
+  compromised analysis OS could ignore its own check.
+- **Updates are harder.** The analysis OS must never be online, so its updates are built in
+  the daily OS and written to the analysis SSD as a fresh verified image, the same way it is
+  reimaged after an alarm.
+
+**Recommendation:** use single-host mode only for samples maid's static analysis does not flag,
+prefer old, well-documented malware families while learning the setup, and add the
+separate machine (about $150–300) before running unknown or targeted samples.
+
 ## Instrumentation: CAPE, DRAKVUF, Firecracker
 
 | | CAPE (v2) on KVM | DRAKVUF Sandbox | Firecracker |
@@ -580,6 +728,7 @@ The cage is built and tested before the animal arrives.
 | 3 | CAPE on QEMU/KVM T2, INetSim, golden images, evasion hardening | drills pass; al-khaser score recorded; first **known, old, well-documented** malware samples only |
 | 4 | decode-then-dump tasks; static evasion rules; multi-environment reruns | maid recovers a known XOR-encoded payload and cites the chain |
 | 5 | T3 bare-metal sacrificial machine with write-protected reimaging; optional DRAKVUF second view | drills adapted for bare metal pass |
+| 1S (instead of 1, if no spare machine) | analysis SSD with verified read-only analysis OS; Secure Boot with own keys and TPM-sealed daily disk; exchange partition and raw-tar ingester; pre-flight checks; host tripwires; maid's opt-in token and escape-indicator gate; optional watchdog | the drills that apply to one machine pass, including: pre-flight refuses with the cable plugged in, with Wi-Fi on, and with the daily disk unlocked; a changed daily boot chain makes the TPM refuse the key; maid refuses a flagged sample. Then phases 2 to 4 as above, single-host limits applying |
 
 ## Residual risks, stated honestly
 
@@ -624,6 +773,9 @@ the physical layers.
 11. **Legal and ethical.** Possessing and running malware is legal for research in most places,
     but spreading it is not, and some samples carry material that is illegal to hold. The
     no-uplink rule is also what keeps this side safe.
+12. **Single-host mode is weaker by design.** When samples run on the daily PC, an escape
+    plus a firmware implant can reach Heather's daily OS, and nothing watches from outside.
+    The limits are listed in [that section](#what-single-host-mode-cannot-protect-stated-plainly).
 
 ## Hardware and cost
 
@@ -639,6 +791,8 @@ Rough figures for used or cheap hardware; prices vary.
 | USB-to-serial adapter, wire cut on RX | heartbeat line | 10 |
 | Normally open relay module and a switched power strip | K3 and K4 | 20 |
 | Second cheap x86 machine | T3 bare-metal tier (phase 5) | 100 to 200 |
+| *Single-host mode only:* a second SSD for the analysis OS | keeps the analysis OS off the daily disk | 30 to 60 |
+| *Single-host mode, optional:* Raspberry Pi Pico and a relay module | heartbeat watchdog that cuts power | 10 to 15 |
 
 The daily PC with the RX 7600 XT keeps doing what it does now: running maid and the model. It
 only ever receives results through diode OUT.
