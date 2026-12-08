@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import bottomup, flow, pin, specialists, vm
+from . import bottomup, flow, pin, procs, specialists, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -46,8 +46,12 @@ class Coordinator:
     def __init__(self, db_path: str, binary: Binary, model: Any, workers: dict[str, int] | None = None,
                  lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool | str = False,
                  log=print, judge_model: Any = None, model_wait: float = 600.0,
-                 critic: str = "headline", synth_model: Any = None):
+                 critic: str = "headline", synth_model: Any = None, procs: list[list[str]] | None = None):
+        """procs: command lines of extra worker processes (`maid worker ...`), started after the sweep
+        and stopped with the run; the rules are CPU-bound Python, so threads share one core (R5)."""
         self.db_path = db_path
+        self.proc_argv = procs or []
+        self.procs: dict = {}  # name -> Popen
         self.outage = Outage(wait=model_wait)
         self.judge_model = judge_model
         self.critic = critic
@@ -93,6 +97,17 @@ class Coordinator:
                            critic=self.critic, synth_model=self.synth_model)
                 w.start()
                 self.workers.append(w)
+        for argv in self.proc_argv:
+            name = argv[argv.index("--name") + 1]
+            self.procs[name] = procs.start(argv)
+            self.log(f"[coordinator] started worker process {name} (pid {self.procs[name].pid})")
+
+    def _alive(self) -> set[str]:
+        return ({w.name for w in self.workers if w.is_alive()}
+                | {n for n, p in self.procs.items() if p.poll() is None})
+
+    def _stop_procs(self) -> None:
+        procs.stop(list(self.procs.values()))
 
     def on_done(self, task: dict) -> None:
         kind = task["kind"]
@@ -249,7 +264,7 @@ class Coordinator:
                     n = self.board.extend_leases(gap)
                     self.log(f"[coordinator] {gap:.0f} s passed between turns (sleep?): {n} lease(s) extended")
                 turn = time.monotonic()
-                self.board.reap(alive={w.name for w in self.workers if w.is_alive()})
+                self.board.reap(alive=self._alive())
                 for tid, gone in self.board.release_blocked_deps():
                     self.log(f"[coordinator] task {tid} goes on without blocked task(s) {', '.join(map(str, gone))}")
                 for t in self.board.unprocessed_done():
@@ -298,13 +313,15 @@ class Coordinator:
             status = "interrupted"
         finally:
             self.stop.set()
+            self._stop_procs()
             for w in self.workers:
                 w.join(timeout=10)
             with tx(self.con):
                 set_meta(self.con, "elapsed", f"{time.time() - start:.1f}")
                 set_meta(self.con, "status", status)
         return RunResult(status, compute(self.con), time.time() - start,
-                         {w.name: {"done": w.done, "errors": w.errors} for w in self.workers})
+                         {w.name: {"done": w.done, "errors": w.errors} for w in self.workers}
+                         | {n: {"process": p.pid, "exit": p.returncode} for n, p in self.procs.items()})
 
 
 def clusters_of(binary: Binary, items: list[dict]):

@@ -79,6 +79,34 @@ def _workers(spec: str | None) -> dict[str, int]:
     return out
 
 
+# model options a worker process takes over from `maid run --procs`; the big-model pass is not one
+# of them (it is the rollup's, run in this process, and needs the user's confirmation once)
+_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "judge_endpoint", "judge_model_name",
+              "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
+
+
+def _procs(args, db: str) -> list[list[str]]:
+    """Command lines for `--procs N` extra function workers, as separate processes (R5)."""
+    n = getattr(args, "procs", 0) or 0
+    if n <= 0:
+        return []
+    from .authority import is_local
+
+    urls = (args.judge_endpoint, args.fallback_endpoint) + ((args.endpoint,) if args.model != "heuristic" else ())
+    for url in urls:  # a judge or fallback is used even when the author is the rules
+        if url and not is_local(url):  # a child cannot ask the terminal for the grant
+            raise ValueError("--procs works with local model servers only")
+    argv = [sys.executable, "-m", "maid", "--max-memory", str(args.max_memory), "worker",
+            "--db", os.path.abspath(db), "--binary", os.path.abspath(args.binary), "--role", "function"]
+    for k in _PROC_OPTS:
+        v = getattr(args, k, None)
+        if v is not None:
+            argv += ["--" + k.replace("_", "-"), str(v)]
+    if args.strict:
+        argv.append("--strict")
+    return [argv + ["--name", f"function-p{i + 1}"] for i in range(n)]
+
+
 def cmd_run(args) -> int:
     try:
         binary = open_binary(args.binary)
@@ -115,7 +143,12 @@ def cmd_run(args) -> int:
         con.close()
         log(f"resumed: {back['in_progress']} claimed tasks and {back['review']} reviews given back"
             + (f", {back['blocked']} blocked tasks retried" if back["blocked"] else ""))
-    coord = Coordinator(db, binary, model, workers, lease=args.lease,
+    try:
+        procs = _procs(args, db)
+    except ValueError as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+    coord = Coordinator(db, binary, model, workers, lease=args.lease, procs=procs,
                         timeout=args.timeout, strict=_judge(args), log=log,
                         judge_model=_judge_model(args), model_wait=args.model_wait,
                         critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args))
@@ -264,10 +297,20 @@ def cmd_thread(args) -> int:
 
 def cmd_worker(args) -> int:
     binary = open_binary(args.binary)
+    from .db import get_meta
+
+    con = connect(args.db)
+    sha = get_meta(con, "sha256")
+    con.close()
+    if sha != binary.sha256:  # a worker on the wrong file would cite evidence the board's file lacks
+        print(f"maid: {args.db} is not a board for {args.binary}", file=sys.stderr)
+        return 2
     stop = threading.Event()
+    from .worker import Outage
+
     w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
                lease=args.lease, poll=0.5, strict=_judge(args), judge_model=_judge_model(args),
-               critic=args.critic)
+               critic=args.critic, outage=Outage(wait=args.model_wait))
     try:
         w.run()  # foreground; Ctrl-C to stop
     except KeyboardInterrupt:
@@ -377,6 +420,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--quiet", action="store_true")
     r.add_argument("--resume", action="store_true", help="continue an existing board instead of starting fresh")
     r.add_argument("--force", action="store_true", help="replace an earlier run in the same database")
+    r.add_argument("--procs", type=int, default=0,
+                   help="extra function workers as separate processes, to use more than one CPU core")
     model_opts(r)
     r.set_defaults(fn=cmd_run)
 

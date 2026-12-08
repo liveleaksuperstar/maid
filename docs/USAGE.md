@@ -25,7 +25,7 @@ symbols, and sweeps executable sections that overlap earlier code only once.
 
 ```bash
 maid run BINARY [--out DIR] [--db FILE] [model options] [--workers ROLE=N,...] [--timeout S]
-                [--resume [--retry-blocked]] [--decompiled FILE] [--quiet]
+                [--procs N] [--resume [--retry-blocked]] [--decompiled FILE] [--quiet]
 ```
 
 BINARY may be a password-protected sample ZIP (see `maid bench`): the sample is read into
@@ -41,6 +41,7 @@ Dissects BINARY and writes `DIR/maid.db`, `DIR/report.md`, `DIR/report.json` and
 | `--db FILE` | board database (default `DIR/maid.db`); an existing one is refused unless `--resume` or `--force` |
 | `--force` | replace an earlier run in the same database |
 | `--workers ROLE=N,...` | workers per role, e.g. `function=4,verify=2`. Roles: triage, disasm, strings, function, verify. Without it, maid matches the model server's slot count |
+| `--procs N` | start N extra function workers as separate processes (`maid worker`), so the rules use more than one CPU core. Each process loads and sweeps the file itself and runs under its own `--max-memory`; local model servers only, since a worker process cannot ask for the remote-endpoint grant. Stopped with the run |
 | `--timeout S` | stop after S seconds with status `timeout` |
 | `--resume` | continue an existing board: checks it belongs to the same binary, takes back every task and review a killed run held, keeps all done work |
 | `--retry-blocked` | with `--resume`: give blocked tasks a fresh set of attempts |
@@ -97,6 +98,9 @@ board through the SQLite file.
 ```bash
 maid worker --db out/maid.db --binary ./sample --role function [--name NAME] [model options]
 ```
+
+The worker refuses a board made for another file (the sha256 must match), and BINARY may be a
+sample ZIP as for `maid run`. `maid run --procs N` starts these for you.
 
 ## maid eval
 
