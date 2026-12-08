@@ -30,8 +30,12 @@ in system RAM, 8 GiB by default, and the kernel killed the desktop along with th
    `vm_stat`: the 9B at a 16K context needs about 8 GiB there, which a 16 GB MacBook with
    apps open usually cannot spare, so use the 4B or a smaller context on the M2;
 3. on Linux with an amdgpu card, reads free VRAM from sysfs and refuses a GPU plan whose
-   weights, KV cache and buffers do not fit beside 0.75 GiB for the desktop. On the 8 GB RX
-   7600 XT the 9B at 16K is refused; use `--ctx 8192` or the 4B;
+   weights, KV cache and buffers do not fit beside 0.75 GiB for the desktop. The KV cache and
+   the weights on the card are read from the GGUF header (gguf.py): Qwen3.5 keeps a KV cache
+   in one layer in four, and llama.cpp leaves the input embeddings in RAM when the model has a
+   separate output matrix. Measured on the 8 GB RX 7600 at 16K: the 4B uses 3.2 GiB (3.5
+   estimated), the 9B 5.4 GiB (5.7 estimated), so the 9B fits while the desktop uses up to
+   about 1.5 GiB of the card;
 4. refuses a second model in system RAM while one is already there, unless `--allow-second`
    (on macOS every llama-server counts, found with `ps`);
 5. caps the server: on Linux it runs in a systemd user scope (`maid-llama-PORT`) with

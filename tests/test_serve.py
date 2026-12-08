@@ -119,3 +119,71 @@ def test_template_and_flash_attention_flags_need_no_confirmation():
     assert plain_extra(None) and plain_extra(["--jinja"]) and plain_extra(["--jinja", "-fa", "on"])
     assert not plain_extra(["--host", "0.0.0.0"]) and not plain_extra(["--jinja", "--mlock"])
     assert not plain_extra(["-fa"])  # a flag without its value is not one of the known pairs
+
+
+def gguf_file(path, meta: dict, tensors: list[tuple[str, int]]):
+    """A GGUF v3 header with the given metadata (ints, strings, int lists) and tensor table; the
+    data area is sparse, so only the sizes are real."""
+    import struct
+
+    def s(x):
+        b = x.encode()
+        return struct.pack("<Q", len(b)) + b
+
+    out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(meta))
+    for k, v in meta.items():
+        out += s(k)
+        if isinstance(v, str):
+            out += struct.pack("<I", 8) + s(v)
+        elif isinstance(v, list):
+            out += struct.pack("<IIQ", 9, 4, len(v)) + b"".join(struct.pack("<I", x) for x in v)
+        else:
+            out += struct.pack("<II", 4, v)
+    off = 0
+    for name, n in tensors:
+        out += s(name) + struct.pack("<IQ", 1, n) + struct.pack("<IQ", 0, off)
+        off += n
+    data_start = (len(out) + 31) // 32 * 32
+    with open(path, "wb") as f:
+        f.write(out)
+        f.truncate(data_start + off)
+    return str(path)
+
+
+QWEN35_9B = {"general.architecture": "qwen35", "qwen35.block_count": 32, "qwen35.attention.head_count": 16,
+             "qwen35.attention.head_count_kv": 4, "qwen35.attention.key_length": 256,
+             "qwen35.attention.value_length": 256, "qwen35.full_attention_interval": 4,
+             "tokenizer.ggml.tokens": "skipped"}
+
+
+def test_hybrid_model_is_sized_from_its_header(tmp_path):
+    """Qwen3.5 keeps a KV cache in one layer in four, and llama.cpp leaves the input embeddings in
+    RAM when there is a separate output matrix: the 9B measured 5.4 GiB on an 8 GiB card, where
+    the file-size estimate (6.7 GiB) refused it beside a desktop using 1.3 GiB."""
+    from maid import gguf
+
+    p = gguf_file(tmp_path / "q.gguf", QWEN35_9B, [("token_embd.weight", int(0.53 * GiB)),
+                                                 ("output.weight", int(0.78 * GiB)),
+                                                 ("blk.0.attn_q.weight", int(3.92 * GiB))])
+    meta, sizes = gguf.read(p)
+    assert gguf.kv_per_token(meta) == 8 * 4 * 512 * 2  # 8 attention layers, K and V at f16: 32 KiB
+    assert abs(gguf.gpu_weights(sizes) - 4.70 * GiB) < 0.01 * GiB
+    card = {"total": 8 * GiB, "used": int(1.3 * GiB)}
+    ok = plan(p, 8081, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=card)
+    assert ok.ok, ok.reason
+    full = dict(QWEN35_9B)
+    del full["qwen35.full_attention_interval"]  # every layer attention: 128 KiB a token, 2 GiB at 16K
+    q = gguf_file(tmp_path / "f.gguf", full, [("token_embd.weight", int(0.53 * GiB)),
+                                              ("output.weight", int(0.78 * GiB)), ("blk.0.attn_q.weight", int(3.92 * GiB))])
+    assert not plan(q, 8081, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=card).ok
+
+
+def test_tied_embeddings_stay_on_the_card_and_bad_headers_fall_back(tmp_path):
+    from maid import gguf
+
+    p = gguf_file(tmp_path / "t.gguf", QWEN35_9B, [("token_embd.weight", 100), ("blk.0.w", 900)])
+    assert gguf.gpu_weights(gguf.read(p)[1]) == 1000  # no output.weight: the embeddings are the output layer
+    bad = tmp_path / "bad.gguf"
+    bad.write_bytes(b"GGUF" + b"\xff" * 40)
+    assert gguf.read(str(bad)) is None
+    assert gguf.read(model(tmp_path, 0.1)) is None  # not a GGUF at all: the size estimate is used
