@@ -72,7 +72,7 @@ class EvidenceStore:
 
     def notes_for_task(self, task_id: int) -> list[str]:
         rows = self.con.execute(
-            "SELECT ev_id FROM evidence WHERE sha=? AND tool='note.write' AND json_extract(args, '$.task')=?"
+            "SELECT ev_id FROM evidence WHERE sha=? AND json_extract(args, '$.task')=? AND tool = 'note.write'"
             " ORDER BY created, ev_id", (self.sha, task_id)).fetchall()
         return [r["ev_id"] for r in rows]
 

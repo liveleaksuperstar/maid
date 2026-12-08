@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS evidence(
   created REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS evidence_tool ON evidence(sha, tool);
+CREATE INDEX IF NOT EXISTS evidence_note_task ON evidence(sha, json_extract(args, '$.task')) WHERE tool = 'note.write';
 
 CREATE TABLE IF NOT EXISTS tasks(
   id INTEGER PRIMARY KEY,
