@@ -449,9 +449,9 @@ class Binary:
                 refs.append(ins.ip_rel_memory_address)
             for i in range(ins.op_count):
                 k = ins.op_kind(i)
-                if k == ix.OpKind.MEMORY and ins.memory_base == ix.Register.NONE \
-                        and ins.memory_index == ix.Register.NONE and ins.memory_displacement:
-                    refs.append(ins.memory_displacement)
+                if k == ix.OpKind.MEMORY and ins.memory_base == ix.Register.NONE and ins.memory_displacement \
+                        and (ins.memory_index == ix.Register.NONE or ins.memory_index_scale == self.bitness // 8):
+                    refs.append(ins.memory_displacement)  # a global, or the start of a pointer array
                 elif k in _ALL_IMM_KINDS:
                     v = ins.immediate(i)
                     imms.append(v & 0xFFFFFFFF if v >> 32 == 0xFFFFFFFF else v)
@@ -462,7 +462,7 @@ class Binary:
             if info is not None:  # the address uses the register's value before this instruction writes it
                 base = ins.memory_base
                 if ins.op_count and any(ins.op_kind(i) == ix.OpKind.MEMORY for i in range(ins.op_count)) \
-                        and ins.memory_index == ix.Register.NONE:
+                        and (ins.memory_index == ix.Register.NONE or ins.memory_index_scale == 4):
                     known = got_plt if plt_sec and base == ix.Register.EBX else pic.get(base)
                     if known is not None:
                         disp = ins.memory_displacement

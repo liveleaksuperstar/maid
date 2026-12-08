@@ -90,6 +90,13 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     the object it reads, and data symbols name globals in disassembly. Coverage rule C7: a run
     is complete only when every data task is done. sqlite3: 1025 objects, 38 s in all; stb_image
     corpus unchanged (16/16 complete).
+26. **Function-pointer tables** (critique item 2, callbacks): a data reference whose words point
+    to two or more function starts is shown as `{table: f, g, ...}` in disassembly, and indexed
+    addressing (`[reg*8 + table]`, i386 `[ebx + reg*4 - K]`) now counts as a reference to the
+    table's start. When a function uses such a table and then makes an indirect call, the rules
+    add a medium-confidence hypothesis naming the table's functions as likely callees; these are
+    not added to the call graph. sqlite3: 7 such dispatches. C++ vtables show as tables in
+    constructors; virtual calls through `[rax + K]` are not yet linked to them.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -142,6 +149,6 @@ Where it is still weak, most important first:
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
-- Indirect-call targets (vtables, callbacks); a second-model judge; structure layouts.
+- Virtual calls linked to vtables; a second-model judge; structure layouts.
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

@@ -300,6 +300,9 @@ class Tools:
             notes.append(f"<{rel}@reloc>")
         for t in ([ins.target] if ins.target is not None and not rel else []) + ins.refs:
             n = self.name(t)
+            table = self.fptr_table(t)
+            if table:  # a table of code pointers: callbacks, dispatch tables, vtables
+                notes.append(f"{{table: {', '.join(table)}}}")
             if n:
                 notes.append(f"<{n}>")
                 continue
@@ -319,6 +322,23 @@ class Tools:
         if notes:
             line += "  ; " + " ".join(dict.fromkeys(notes))
         return line
+
+    def fptr_table(self, addr: int, limit: int = 8) -> list[str]:
+        """Names of the functions a run of pointer words at addr points to (at least two), else []."""
+        cache = self.__dict__.setdefault("_fptr_cache", {})
+        if addr not in cache:
+            cache[addr] = [] if self.b.in_code(addr) else self._fptr_table(addr, limit)
+        return cache[addr]
+
+    def _fptr_table(self, addr: int, limit: int) -> list[str]:
+        width = self.b.bitness // 8
+        out = []
+        for k in range(limit):
+            p = self.b.pointer_at(addr + k * width)
+            if not p or not self.b.in_code(p) or function_starting(self.b, p) is None:
+                break
+            out.append(self.name(p))
+        return out if len(out) >= 2 else []
 
     def _label(self, start: int, end: int) -> str:
         for it in inventory(self.b):

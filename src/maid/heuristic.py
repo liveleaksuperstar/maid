@@ -16,6 +16,8 @@ from .capabilities import capability_of
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
 NAME_RE = re.compile(r"<([^>]+)>")
 LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+TABLE_RE = re.compile(r"\{table: ([^}]+)\}")
+CALL_TARGET_RE = re.compile(r"^call 0x[0-9a-f]+$")
 HEADER_RE = re.compile(r"^; (function|region) (.+?) \[(0x[0-9a-f]+), (0x[0-9a-f]+)\)")
 MAX_CLAIMS = 24
 
@@ -179,6 +181,7 @@ class HeuristicModel:
     def _code_claims(self, task, recs):
         """Shared by func and region tasks: read disassembly pages and xrefs."""
         out, calls, lits, mnemonics = [], {}, {}, []
+        tables, indirect = {}, []
         header = None
         for r in recs:
             if r["tool"] != "disasm.range":
@@ -193,11 +196,18 @@ class HeuristicModel:
                 addr, insn, note = m[1], m[2], m[3] or ""
                 mnemonics.append("nop" if "(padding)" in note else (insn.split()[0] if insn else ""))
                 quote = f"{addr}: {insn}"
+                tm = TABLE_RE.search(note)
+                through_table = bool(tm) and insn.startswith("call") and "[" in insn
                 for n in NAME_RE.findall(note):
-                    if insn.startswith("call"):
+                    if insn.startswith("call") and not through_table:
                         calls.setdefault(n, (r["ev_id"], quote, addr))
                 for lit in LIT_RE.findall(note):
                     lits.setdefault(lit, (r["ev_id"], quote, addr))
+                if tm:
+                    tables.setdefault(addr, (r["ev_id"], quote, tm[1].split(", ")))
+                if through_table or (insn.startswith("call") and not NAME_RE.search(note)
+                                     and not CALL_TARGET_RE.match(insn)):
+                    indirect.append((r["ev_id"], quote, addr))
         if header is None:
             return out, header, mnemonics
         ev, hline, what, name, lo, hi = header
@@ -212,6 +222,18 @@ class HeuristicModel:
                 text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
                 cites = [x for c, (cev, q, a) in group for x in (_cite(cev, q, a), _cite(cev, f"<{c}>"))]
                 out.append(_claim(f"{disp} calls {text}.", "relation", cites))
+            pairs = []  # each table with the first indirect call at or after the load
+            for ta, (tev, tq, names) in tables.items():
+                nxt = next((c for c in indirect if int(c[2], 16) >= int(ta, 16)), None)
+                if nxt and all(p[1] is not nxt for p in pairs):
+                    pairs.append(((ta, tev, tq, names), nxt))
+            for (ta, tev, tq, names), (iev, iq, ia) in pairs[:2]:
+                listed = ", ".join(_fmt_name(n) for n in names)
+                how = "calls through it" if ta == ia else f"makes an indirect call at {ia}"
+                out.append(_claim(f"{disp} uses a table of function pointers ({listed}) at {ta} and {how}, "
+                                  "so it probably calls one of them.",
+                                  "hypothesis", [_cite(tev, tq, ta)] + ([] if ta == ia else [_cite(iev, iq, ia)]),
+                                  "medium"))
             if not calls:
                 out.append(_claim(f"{disp} makes no direct calls in [{lo}, {hi}).", "behavior",
                                   [_cite(ev, hline)], "medium"))

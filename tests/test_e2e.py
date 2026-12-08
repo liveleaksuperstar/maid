@@ -246,3 +246,23 @@ def test_globals_are_dissected(tmp_path, strip):
     assert 'points to the string "alpha-command"' in text, text
     if not strip:
         assert "`calls`" in text and "`ops`" in text, text
+
+
+def test_function_pointer_table_dispatch(tmp_path):
+    """ops[i](a, b): the rules name the table's targets as the indirect call's likely callees."""
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    for bits in ("-m64", "-m32"):
+        exe = str(tmp_path / f"globals{bits}")
+        r = subprocess.run(["gcc", bits, "-O1", "-fno-inline", "-o", exe,
+                            os.path.join(HERE, "fixtures", "globals.c")], capture_output=True)
+        if r.returncode:
+            continue  # no multilib
+        sub = tmp_path / bits
+        sub.mkdir()
+        b, c, res = run(exe, sub, timeout=120)
+        assert res.status == "complete", res
+        claims = [r[0] for r in c.con.execute(
+            "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+        hit = [x for x in claims if "table of function pointers (`add`, `sub`)" in x]
+        assert hit and hit[0].startswith("`dispatch`"), (bits, [x for x in claims if "table" in x])
