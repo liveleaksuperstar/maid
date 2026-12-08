@@ -22,6 +22,9 @@ interprets; it never gets to invent a fact.
   address, and the most-called helpers.
 - **Models:** Qwen3.5-9B or 4B behind llama.cpp or any OpenAI-compatible server, with an
   optional second model as judge. Works fully offline without a model.
+- **Diff and story:** `maid diff` matches the functions of two builds or samples and reports only
+  what changed, cited on both sides; `story.md` tells the run as a cited timeline from the entry
+  point, tagged with what each step does.
 - **Interfaces:** CLI, MCP server and Claude Code plugin; Markdown and JSON reports with every
   citation linked to the tool output behind it.
 - **Safe by construction:** Python with no third-party native parser (pyelftools and pefile
@@ -51,6 +54,7 @@ PyPI cannot reach the analysis process without a change to this file.
 ```bash
 maid run ./some-binary --out out          # offline: the rules alone, no model needed
 less out/report.md                        # the cited report
+less out/story.md                         # the same claims told as a timeline from the entry point
 maid board --db out/maid.db               # the kanban board and coverage
 maid thread --db out/maid.db 7            # one task: evidence, claims, rejections, review
 maid evidence --db out/maid.db ev:1a2b3c4d5e6f   # the exact tool output behind a citation
