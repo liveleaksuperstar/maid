@@ -303,7 +303,8 @@ class Worker(threading.Thread):
                     board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "ledger": done})
             notes = write_notes(task, claims, store)
             board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": True,
-                                                         "notes": notes})
+                                                         "notes": notes, "judge": self.judge_mode
+                                                         if judge is not None else "off"})
             board.approve(task["id"], self.name)
         else:
             board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": False,
