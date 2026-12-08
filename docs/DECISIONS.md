@@ -667,6 +667,16 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   prompt's limits (claims per batch, cites per claim) are generated from the constants the
   schema uses; the fixed "At most 8 claims" left the system prompt.
 
+- **M2.3 to M2.6.** The prompt puts stable content first (card, limits, proven and refuted
+  claims, evidence in the task's order) and what changes between steps last (tools, feedback,
+  what was left out), and every request sends `cache_prompt: true`, so llama-server reuses the
+  KV cache for the unchanged prefix. No fixed slot per worker: llama-server already sends a
+  request to the slot whose cached prompt is most similar, and maid does not know the slot
+  count of every server. Every request sends a seed (default 1), recorded in the model pin.
+  The judge sees each cited line with three lines either side instead of record prefixes cut
+  at 3,000 characters, so a quote deep in a record is never cut off. The judge answers with a
+  short reason and the line it relied on; a disputed claim keeps both, in the thread, the
+  ledger and the report. The speed-up and the effect of reasons on verdicts need a model run.
 - **B1.** Benchmark definitions. (1, 2) `maid eval` splits citation validity: the model's own
   claims get `model_quote_validity`, since the rules' claims cannot fail by construction, and
   the docs say validity means "quote found", not "true". `--sample-claims` writes a random

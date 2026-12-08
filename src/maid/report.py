@@ -174,7 +174,9 @@ def markdown(data: dict) -> str:
             for ci in c["cites"]:
                 lines.append(f"  - {_cite(ci)}")
         for c in t.get("disputed", []):
-            lines.append(f"- ~~{_md(c['claim'])}~~ _(disputed by the entailment check; not verified)_")
+            why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
+            on = f" (relied on {_code(c['judge_line'])})" if c.get("judge_line") else ""
+            lines.append(f"- ~~{_md(c['claim'])}~~ _(disputed by the entailment check{why}{on}; not verified)_")
     groups = structures(data)
     if groups:
         lines += ["", "## Shared structures", "",

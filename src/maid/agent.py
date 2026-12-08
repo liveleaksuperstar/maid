@@ -138,17 +138,12 @@ def action_schema(allowed_tools: list[str], ev_ids: list[str], kinds: tuple[str,
 
 
 def build_messages(ctx: TaskContext) -> list[dict]:
+    """Stable content first (card, limits, proven and refuted claims, evidence in the task's order),
+    what changes between steps last (tools, feedback, what was left out), so a server that caches
+    the prompt's prefix re-reads only the tail on each step (docs/REVIEW.md M2.3)."""
     # The limits come from the same numbers the schema enforces, so the prompt never disagrees (M2.2)
     parts = [f"TASK: {ctx.card}",
              f"At most {ctx.max_claims} claims in a batch, each with at most {MODEL_CITES} cites."]
-    if ctx.tools_closed:
-        parts.append("Tool calls are closed for this task: everything you asked for is in EVIDENCE. "
-                     "Submit claims now.")
-    elif ctx.allowed_tools:
-        parts.append("TOOLS you may call: " + ", ".join(ctx.allowed_tools))
-    if ctx.feedback:
-        # review reasons quote model claims and tool errors, which can carry sample text (S3)
-        parts.append("FEEDBACK FROM REVIEW (fix these):\n" + fence("review feedback", ctx.feedback))
     if ctx.kinds != KINDS:
         parts.append(f"The mechanical facts are already proven below. Add only {', '.join(ctx.kinds)} claims, "
                      f"at most {ctx.max_claims}: what the code does as a whole and why. If there is nothing "
@@ -172,6 +167,14 @@ def build_messages(ctx: TaskContext) -> list[dict]:
         parts.append(f"NOT SHOWN, to fit the prompt: {len(left_out)} record(s) ({', '.join(left_out[:6])}"
                      f"{', ...' if len(left_out) > 6 else ''}). Cite only records shown above; call a tool "
                      "for a part of the code you need to see.")
+    if ctx.feedback:
+        # review reasons quote model claims and tool errors, which can carry sample text (S3)
+        parts.append("FEEDBACK FROM REVIEW (fix these):\n" + fence("review feedback", ctx.feedback))
+    if ctx.tools_closed:
+        parts.append("Tool calls are closed for this task: everything you asked for is in EVIDENCE. "
+                     "Submit claims now.")
+    elif ctx.allowed_tools:
+        parts.append("TOOLS you may call: " + ", ".join(ctx.allowed_tools))
     return [{"role": "system", "content": SYSTEM + "\n" + UNTRUSTED_NOTE},
             {"role": "user", "content": "\n\n".join(parts)}]
 
