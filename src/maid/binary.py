@@ -375,6 +375,7 @@ class Binary:
         from PT_GNU_EH_FRAME, for an ELF whose section headers are missing or name no code
         (docs/REVIEW.md C1). Section headers are optional at run time; the loader reads segments."""
         from elftools.elf.dynamic import DynamicSegment
+        from elftools.elf.relocation import RelrRelocationTable
 
         kept = [x for x in self.sections if not x.exec]
         self.sections = []
@@ -400,7 +401,9 @@ class Binary:
         for seg in elf.iter_segments():
             if isinstance(seg, DynamicSegment):
                 try:
-                    tables = [list(t.iter_relocations()) for t in seg.get_relocation_tables().values()]
+                    # RELR (packed relative relocations) entries carry only an offset, no symbol
+                    tables = [list(t.iter_relocations()) for t in seg.get_relocation_tables().values()
+                              if not isinstance(t, RelrRelocationTable)]
                     # pyelftools counts dynamic symbols from DT_GNU_HASH, which leaves out every symbol
                     # below symoffset when nothing is hashed (a PIE that exports nothing: count 1). The
                     # relocations name the indexes they need, so read at least that many.
