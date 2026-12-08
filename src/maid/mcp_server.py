@@ -153,19 +153,25 @@ class Server:
         except (UnsupportedBinary, OSError) as e:
             raise ToolError(str(e)) from e
         os.makedirs(_home(), exist_ok=True)
+        if b.sha256 not in self.sessions:
+            self._evict(room=1)
+            if len(self.sessions) >= MAX_SESSIONS:
+                raise ToolError(f"{MAX_SESSIONS} binaries are open and each is running a dissection; "
+                                "wait for one (maid_board) or close one (maid_close)")
         s = self.sessions.get(b.sha256) or Session(b, _workspace(b.sha256))
         s.used = time.monotonic()
         self.sessions[b.sha256] = s
         self.current = b.sha256
-        self._evict()
         return {"sha256": b.sha256, "format": b.format, "arch": b.arch, "type": b.file_type,
                 "entry": f"{b.entry:#x}", "sections": [x.name for x in b.sections],
                 "imports": len(b.imports), "workspace": s.db_path}
 
-    def _evict(self) -> None:
+    def _evict(self, room: int = 0) -> None:
+        """Close the least recently used idle sessions until `room` more fit under MAX_SESSIONS. A
+        session running a dissection is never closed, so the cap can refuse a new binary instead."""
         idle = sorted((s.used, k) for k, s in self.sessions.items()
-                      if k != self.current and not (s.run and s.run["thread"].is_alive()))
-        while len(self.sessions) > MAX_SESSIONS and idle:
+                      if not (s.run and s.run["thread"].is_alive()))
+        while len(self.sessions) + room > MAX_SESSIONS and idle:
             self._drop(idle.pop(0)[1])
 
     def _drop(self, key: str) -> None:
@@ -350,12 +356,13 @@ def _workspace(sha: str, fresh: bool = False) -> str:
     """The binary's workspace database. fresh: the next unused `<sha16>-<n>.db`, so a new run never
     overwrites an earlier one (docs/REVIEW.md S5)."""
     base = os.path.join(_home(), sha[:16])
-    if not fresh:
-        return base + ".db"
     n = 2
     while os.path.exists(f"{base}-{n}.db"):
         n += 1
-    return f"{base}-{n}.db"
+    if fresh:
+        return f"{base}-{n}.db"
+    # the latest run, so reopening a binary (after a restart or an eviction) can resume it
+    return f"{base}-{n - 1}.db" if n > 2 else base + ".db"
 
 
 def _workers(raw) -> dict[str, int]:

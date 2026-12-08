@@ -170,7 +170,32 @@ class Board:
                                       {"owner": None, "reviewer": None, "lease_until": None, "attempts": 0,
                                        "rework": 0}, "retried after restart")
                     out["blocked"] += 1
+                self._restore_released_deps()
         return out
+
+    def _restore_released_deps(self) -> None:
+        """A dependency dropped because it was Blocked is waited on again once it is retried, so
+        the dependent does not run on members that are about to be done (inside the caller's tx)."""
+        for row in self.con.execute("SELECT id, payload FROM tasks WHERE state='backlog' "
+                                    "AND json_extract(payload, '$.missing') IS NOT NULL").fetchall():
+            payload = json.loads(row["payload"] or "{}")
+            missing = [int(m) for m in payload.get("missing") or []]
+            if not missing:
+                continue
+            marks = ",".join("?" * len(missing))
+            back = {r[0] for r in self.con.execute(
+                f"SELECT id FROM tasks WHERE state='backlog' AND id IN ({marks})", missing)}
+            if not back:
+                continue
+            self.con.executemany("INSERT OR IGNORE INTO task_deps(task_id, dep_id) VALUES(?, ?)",
+                                 [(row["id"], d) for d in sorted(back)])
+            payload["missing"] = [m for m in missing if m not in back]
+            if not payload["missing"]:
+                del payload["missing"]
+            self.con.execute("UPDATE tasks SET payload=?, updated=? WHERE id=?",
+                             (json.dumps(payload), time.time(), row["id"]))
+            self._log(row["id"], BACKLOG, BACKLOG, "coordinator",
+                      f"waits again on retried dependencies {', '.join(map(str, sorted(back)))}")
 
     def release_blocked_deps(self) -> list[tuple[int, list[int]]]:
         """A Backlog task waiting on a Blocked dependency would wait forever (docs/REVIEW.md R1).

@@ -146,3 +146,17 @@ def test_a_partly_overlapping_code_section_keeps_its_own_bytes(tmp_path):
     assert ends == [(0x401000, 0x401010), (0x401010, 0x401028)], ends
     assert b.read(0x401010, 8) == CODE[:8]  # the trimmed section still maps to the right file bytes
     assert any("partly overlap" in n for n in b.notes)
+
+
+def test_a_data_section_inside_a_code_segment_gives_way_to_the_segment(tmp_path):
+    """Codex on PR 8: on the segment fallback, a non-code section over PT_LOAD kept answering for it."""
+    path = elf([(".data", 0x401000, CODE, AW, 1)], tmp_path / "seg")
+    body = bytearray(open(path, "rb").read())
+    ph = len(body)
+    body += struct.pack("<IIQQQQQQ", 1, 5, 64, 0x401000, 0x401000, len(CODE), len(CODE), 0x1000)
+    struct.pack_into("<Q", body, 32, ph)  # e_phoff
+    struct.pack_into("<H", body, 56, 1)  # e_phnum
+    open(path, "wb").write(bytes(body))
+    b = Binary(path)
+    assert b.from_segments and b.section_for(0x401004).name == "seg0"
+    assert [s.name for s in b.sections if s.contains(0x401004)] == ["seg0"]

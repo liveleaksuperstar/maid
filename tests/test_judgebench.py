@@ -63,3 +63,19 @@ def test_planted_claims_pass_the_validator_and_are_scored(finished_run):
     assert perfect["catch_rate"] == 1.0 and perfect["true_disputed"] == 0
     blind = score(cases, Agreeable(), store).as_dict()
     assert blind["catch_rate"] == 0.0 and blind["missed"] == len(planted)
+
+
+def test_disputed_claims_are_not_in_the_true_set(tmp_path):
+    """Codex on PR 16: a claim the judge disputed after it was posted still counted as true."""
+    from maid.board import Board
+    from maid.db import connect
+    from maid.judgebench import accepted_claims
+    con = connect(str(tmp_path / "j.db"))
+    b = Board(con)
+    tid = b.add("func", "0x10", 0x10, 0x20)
+    con.execute("UPDATE tasks SET state='done', attempts=1 WHERE id=?", (tid,))
+    con.commit()
+    keep, drop = {"claim": "`f` calls `g`."}, {"claim": "`f` calls `h`."}
+    for kind, c in (("claim", keep), ("claim", drop), ("disputed", drop)):
+        b.post(tid, "w", kind, {"attempt": 1, "claim": c})
+    assert accepted_claims(con) == [keep]

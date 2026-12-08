@@ -95,11 +95,15 @@ def mutations(text: str, rng: random.Random) -> list[tuple[str, str]]:
 
 
 def accepted_claims(con: sqlite3.Connection) -> list[dict]:
-    """The claims a finished run accepted, latest attempt of each Done task."""
+    """The claims a finished run accepted, latest attempt of each Done task, less those the judge
+    then disputed: the report strikes them, so they are not the "true" set either."""
     rows = con.execute(
-        "SELECT th.body FROM thread th JOIN tasks t ON t.id = th.task_id WHERE th.kind = 'claim' AND t.state = 'done' "
+        "SELECT th.task_id, th.kind, th.body FROM thread th JOIN tasks t ON t.id = th.task_id "
+        "WHERE th.kind IN ('claim', 'disputed') AND t.state = 'done' "
         "AND json_extract(th.body, '$.attempt') = t.attempts ORDER BY th.rowid").fetchall()
-    return [json.loads(r[0])["claim"] for r in rows]
+    gone = {(r[0], json.loads(r[2])["claim"].get("claim")) for r in rows if r[1] == "disputed"}
+    claims = [(r[0], json.loads(r[2])["claim"]) for r in rows if r[1] == "claim"]
+    return [c for tid, c in claims if (tid, c.get("claim")) not in gone]
 
 
 def build(con: sqlite3.Connection, sha: str, seed: int = 1, limit: int = 200) -> list[Case]:

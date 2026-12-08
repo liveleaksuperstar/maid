@@ -18,8 +18,9 @@ the user has run `maid grant remote-endpoint` (see [USAGE.md](USAGE.md#maid-gran
 
 Limits, because the client may have read the sample: `workers` is 1 to 16 per role, `timeout`
 at most a week and `model_wait` an hour; `disasm.range` and `junk.view` cover at most 64 KiB per
-call; at most four binaries stay open (the least recently used is closed); a dissection without
-`resume` never deletes an earlier run but starts a new workspace (`<sha>-2.db`, ...). Set
+call; at most four binaries stay open (the least recently used idle one is closed, and a fifth
+is refused while all four are running); a dissection without `resume` never deletes an earlier
+run but starts a new workspace (`<sha>-2.db`, ...), and reopening a binary picks its latest. Set
 `MAID_ROOTS` (folders separated by `:`) to let `maid_open` read only inside them. Large JSON
 results are cut inside their lists, so they always parse.
 
