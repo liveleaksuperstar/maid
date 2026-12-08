@@ -112,7 +112,7 @@ class Validator:
             if norm(lit) and norm(lit) not in corpus:
                 errors.append(f'string "{lit}" in claim text is not in the cited evidence')
         for name in set(TICK_RE.findall(text)) | set(AT_RE.findall(text)):
-            if name not in corpus:
+            if norm(name) not in corpus:
                 errors.append(f"name {name} in claim text is not in the cited evidence")
         if errors:
             return Verdict(False, claim, errors)

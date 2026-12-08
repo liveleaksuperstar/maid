@@ -307,6 +307,9 @@ class Tools:
             lo, hi = chunk[0][0], chunk[-1][0] + len(chunk[-1][2])
             ids.append(self.store.put("strings.find", VERSION, {"section": sec, "page": page}, "\n".join(text),
                                       [{"addr": a, "text": t} for a, _, t in chunk], lo, hi))
+        if not strs and section is None and page == 0:  # no strings at all is itself a finding (packed, encrypted)
+            ids.append(self.store.put("strings.find", VERSION, {"section": None, "page": 0},
+                                      "; strings: none found in data sections", [], None, None))
         return ids
 
     def disasm_range(self, start: int, end: int, label: str | None = None) -> list[str]:

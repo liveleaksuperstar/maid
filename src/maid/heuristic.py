@@ -7,6 +7,7 @@ and gives a floor to compare the small model against.
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -60,6 +61,18 @@ SYSV_ARGS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 WIN64_ARGS = ("rcx", "rdx", "r8", "r9")
 
 
+log = logging.getLogger("maid.heuristic")
+
+def _guard(rule, *args, **kw) -> list:
+    """Run one rule; if the sample's text trips it, drop that rule's claims and keep the others.
+    One odd byte in a name must not stop the analysis of the file (docs/REVIEW.md S2)."""
+    try:
+        return list(rule(*args, **kw) or [])
+    except Exception as e:  # noqa: BLE001 - a rule bug is logged, never fatal to the task
+        log.warning("rule %s failed: %s: %s", getattr(rule, "__name__", rule), type(e).__name__, e)
+        return []
+
+
 class HeuristicModel:
     name = "heuristic"
     _arg_regs = SYSV_ARGS
@@ -73,7 +86,7 @@ class HeuristicModel:
         recs = [ctx.store.get(e) for e in ctx.evidence]
         recs = [r for r in recs if r]
         fn = getattr(self, "_" + ctx.task["kind"], None)
-        claims = fn(ctx.task, recs) if fn else []
+        claims = _guard(fn, ctx.task, recs) if fn else []
         return {"claims": claims[:MAX_CLAIMS], "next": "done"}
 
     def judge(self, claim: dict, evidence: list[str]) -> bool | None:
@@ -98,7 +111,7 @@ class HeuristicModel:
             else:
                 out.append(_claim(f"The binary contains the {m[3]} ({m[1]}) at {m[4]} in {m[5]}.", "identity",
                                   [_cite(r["ev_id"], line)], "medium"))
-        out += self._layout(recs)
+        out += _guard(self._layout, recs)
         for r in recs:
             if r["tool"] != "bin.info":
                 continue
@@ -111,9 +124,15 @@ class HeuristicModel:
                 elif line.startswith("toolchain: "):
                     out.append(_claim(f"The binary was built with {line[11:].split(' (')[0]}.", "identity",
                                       [_cite(r["ev_id"], line)]))
-                elif line.startswith("section ") and "X" in line.split("flags=")[1].split()[0]:
-                    ent = float(line.rsplit("entropy=", 1)[1])
-                    name = line.split()[1]
+            # sections from the structured result, never by splitting the rendered line: a section name
+            # is the sample's text and may contain "flags=" or spaces (docs/REVIEW.md S2)
+            lines = r["text"].splitlines()
+            for sec in (r["result"] or {}).get("sections", []):
+                if "X" not in str(sec.get("flags", "")):
+                    continue
+                line = next((ln for ln in lines if ln.startswith(f"section {sec['name']} addr={sec['addr']:#x} ")), None)
+                if line is not None:
+                    ent, name = float(sec["entropy"]), sec["name"]
                     if ent > 7.2:
                         out.append(_claim(f"Executable section {name} has entropy {ent:.2f}, which suggests "
                                           "packed or encrypted code.", "hypothesis", [_cite(r["ev_id"], line)],
@@ -226,6 +245,11 @@ class HeuristicModel:
         recs = sorted((r for r in recs if r["tool"] == "strings.find"),
                       key=lambda r: rank.get(r["args"].get("section"), 2))
         for r in recs:
+            if r["text"] == "; strings: none found in data sections":
+                out.append(_claim("No strings of four or more printable characters were found in the data sections, which is "
+                                  "typical of packed or encrypted files.", "data", [_cite(r["ev_id"], r["text"])],
+                                  "medium"))
+                continue
             for line in r["text"].splitlines()[1:]:
                 m = re.match(r"^(0x[0-9a-f]+): (.*)$", line)
                 if m and len(m[2]) >= 6:
@@ -398,7 +422,7 @@ class HeuristicModel:
             else:  # the constant sits inside the function's own code: cite the function header
                 cites.append(_cite(header[0], header[1]))
             out.insert(1, _claim(f"{disp} uses the {m[3]} ({m[1]}) at {m[4]}.", "identity", cites, "medium"))
-        out[1:1] = self._runtime(header, disp, recs)
+        out[1:1] = _guard(self._runtime, header, disp, recs)
         for r in recs:  # a function the knowledge base knows, both views agreeing (kb.py)
             if r["tool"] == "kb.match":
                 line = r["text"].splitlines()[1]
@@ -407,10 +431,10 @@ class HeuristicModel:
                     what = f"`{m[1]}`" + (f" from {m[2]}" if m[2] else "") if m[5] == "symbols" else m[1]
                     out.insert(1, _claim(f"{disp} matches {what} in the knowledge base (code {m[3]}, profile "
                                          f"{m[4]}).", "identity", [_cite(r["ev_id"], line)], "medium"))
-        out += self._branches(disp, recs)  # after calls and strings, so a cap never drops the call graph
-        out += self._fields(disp, recs, arg_regs=self._arg_regs)
-        out += self._anti(disp, recs, GO_STD.match(header[3] or "") is not None)
-        out += self._keys(disp, recs)
+        out += _guard(self._branches, disp, recs)  # after calls and strings, so a cap never drops the call graph
+        out += _guard(self._fields, disp, recs, arg_regs=self._arg_regs)
+        out += _guard(self._anti, disp, recs, GO_STD.match(header[3] or "") is not None)
+        out += _guard(self._keys, disp, recs)
         return out
 
     @staticmethod

@@ -565,6 +565,17 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   idiom also matches gcc 13's `(h << 10) + h << 6 - h`; the jump-table bound check now finds a
   `cmp` with flag-neutral instructions between it and the `ja`. CI runs the build tests again
   with clang so a codegen-dependent rule fails by name.
+- **S1, S2.** Every name read from the file (symbols, sections, imports, exports, relocation and
+  stub names) passes through `names.safe_name` once, at load time: control characters, Unicode
+  line separators and the evidence delimiters `< > " ` ;` become `\xNN`, length is capped at 200,
+  and a defined symbol that imitates maid's own forms (`x@plt`, `sub_401000`) is shown as
+  `sym:…`. `EvidenceStore.put` escapes any character other than `\n` that `str.splitlines()`
+  breaks on, so a record's lines are the lines its tool wrote. The validator compares names with
+  whitespace normalised on both sides. Rules read section data from `bin.info`'s `result`, and
+  each enrichment rule runs under a guard so one rule tripping on odd bytes drops only its own
+  claims. A strings task with no strings now claims that (it used to go Blocked). Not done yet:
+  moving every rule off rendered text onto `result` (about 60 parse sites in heuristic.py); the
+  guard and the full-pipeline fuzz test bound the damage until then.
 
 ## Open items
 
