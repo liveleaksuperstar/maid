@@ -14,7 +14,7 @@ from typing import Any, Callable
 from .evidence import EvidenceStore
 from .llm import ModelError
 from .tools import TOOL_SPECS, ToolError, Tools
-from .validator import CONFIDENCE, KINDS, Validator
+from .validator import CONFIDENCE, KINDS, Validator, norm
 
 SYSTEM = (
     "You are a careful reverse-engineering analyst working on one small task.\n"
@@ -182,7 +182,10 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
             if gate:  # outside what this step may say: dropped without a repair round
                 res.dropped.append({"claim": claim, "errors": [gate]})
                 continue
+            claim, moved = _repoint(ctx, claim)
             v = validator.check(claim)
+            if v.ok and moved:
+                v.notes.extend(moved)
             if not v.ok:
                 v = _repair(ctx, model, validator, claim, v.errors)
             if v.ok:
@@ -193,6 +196,47 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         if out.get("next") == "done":
             break
     return res
+
+
+def _repoint(ctx: TaskContext, claim: Any) -> tuple[Any, list[str]]:
+    """Move a cite whose quote is verbatim in another record of the task's working set.
+
+    The 9B often copies a line correctly but names the wrong record (a disassembly line under the
+    cfg.view id, a proven claim under a note id): 120 of 158 failed quotes on stb_image. The quote
+    must still appear, after whitespace folding, in a record the model was shown; when the cite
+    has an address, the new record must cover it. Every other validator rule still applies.
+    """
+    if not isinstance(claim, dict) or not isinstance(claim.get("cites"), list):
+        return claim, []
+    cites, moved = [], []
+    for i, c in enumerate(claim["cites"]):
+        if not isinstance(c, dict) or not isinstance(c.get("quote"), str) or not isinstance(c.get("ev"), str):
+            cites.append(c)
+            continue
+        q = norm(c["quote"])
+        rec = ctx.store.get(c["ev"])
+        if not q or (rec is not None and q in norm(rec["text"])):
+            cites.append(c)
+            continue
+        try:
+            a = int(c["addr"], 16) if c.get("addr") else None
+        except (TypeError, ValueError):
+            a = None
+        new = None
+        for ev in ctx.evidence:
+            r = ctx.store.get(ev)
+            if r is None or ev == c["ev"] or q not in norm(r["text"]):
+                continue
+            if a is not None and r["lo"] is not None and r["hi"] is not None and not r["lo"] <= a < r["hi"]:
+                continue
+            new = ev
+            break
+        if new is None:
+            cites.append(c)
+        else:
+            cites.append(c | {"ev": new})
+            moved.append(f"cite {i} moved from {c['ev']} to {new}, where the quote is")
+    return (claim | {"cites": cites}, moved) if moved else (claim, [])
 
 
 def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, errors: list[str]):
@@ -210,7 +254,7 @@ def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, err
     fixed = (out.get("claims") or [None])[0]
     if fixed and _gate(ctx, fixed):
         fixed = None
-    return validator.check(fixed) if fixed else validator.check(claim)
+    return validator.check(_repoint(ctx, fixed)[0]) if fixed else validator.check(claim)
 
 
 _LINE = re.compile(r"^\s*(0x[0-9a-fA-F]+):")

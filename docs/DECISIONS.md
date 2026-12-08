@@ -165,6 +165,17 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     binary (1,141 functions) scores boundary precision and recall 0.998, call graph 1.0, every
     citation valid, in 12 s.
 
+36. **A quote under the wrong record is moved, not rejected.** The full 9B run on stb_image
+    (gcc -O2, 137 functions, all of revisions 25 to 35) completed in 44.7 min: boundary recall
+    1.0, precision 0.993, call graph 215/215, 1,808 claims accepted, 96 rejected, 66 dropped by
+    the gate, 8 disputed by the judge, citation validity 0.950. Every rejection was "quote not
+    found", and 120 of the 158 failing quotes were copied correctly but filed under the wrong
+    evidence ID (a disassembly line cited as the cfg.view record, a proven claim cited as a
+    note). Before validation, code now moves such a cite to the record in the task's working
+    set that holds the quote (whitespace folded; with an address, only to a record that covers
+    it) and notes the move on the claim. The validator's rules are unchanged. The rest were
+    real mistakes, mostly a wrong block address in a copied branch line, and stay rejected.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

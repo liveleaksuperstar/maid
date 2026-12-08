@@ -226,3 +226,23 @@ def test_model_can_cite_what_the_rules_proved(elf_pair, tmp_path):
         "SELECT body FROM thread WHERE kind = 'claim' AND json_extract(body, '$.by') = 'model'")]
     assert by_model
     assert not [r[0] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'rejected'")]
+
+
+def test_quote_under_the_wrong_record_is_moved_to_the_right_one(elf_pair, tmp_path):
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    page = ctx.evidence[0]
+    line = next(ln for ln in store.get(page)["text"].splitlines() if "<puts@plt>" in ln)
+    addr, insn = line.split("  ;")[0].split(": ", 1)
+    ctx.add(tools.call("data.read", {"addr": f"{main.lo:#x}", "size": 16}))
+    other = ctx.evidence[-1]
+    claim = {"claim": f"`main` calls puts@plt at {addr}.", "kind": "relation", "confidence": "high",
+             "cites": [{"ev": other, "quote": f"{addr}:  {insn}"}, {"ev": page, "quote": "<puts@plt>"}]}
+    # an address outside every other record keeps the cite where it was, and it fails
+    stray = dict(claim, claim="`main` calls puts@plt.",
+                 cites=[{"ev": other, "addr": "0x1", "quote": f"{addr}: {insn}"}])
+    model = Scripted([{"claims": [claim, stray], "next": "done"}, {"claims": [], "next": "done"}])
+    res = run_agent(ctx, model, Validator(store, b.known_names()))
+    assert [c["cites"][0]["ev"] for c in res.accepted] == [page]
+    assert "moved" in res.accepted[0]["validator_notes"][0]
+    assert len(res.rejected) == 1
