@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 
+from . import ledger
 from .board import Board
 from .coverage import compute
 from .demangle import demangle
@@ -37,7 +38,8 @@ def collect(con: sqlite3.Connection) -> dict:
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
                     "last_review": reviews[-1] if reviews else None})
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256")},
-            "model": get_meta(con, "model"), "coverage": compute(con).as_dict(), "tasks": out}
+            "model": get_meta(con, "model"), "coverage": compute(con).as_dict(), "tasks": out,
+            "ledger": ledger.rows(con)}
 
 
 def _ev_file(ev: str) -> str:
@@ -98,6 +100,7 @@ def markdown(data: dict) -> str:
             lines.append(f"| S{k} | {', '.join(f'{f} ({r})' for f, r in g['members'])} | "
                          f"{', '.join(g['reads']) or '-'} | {', '.join(g['writes']) or '-'} |")
     lines += _behaviour(data)
+    lines += _ledger(data)
     names = _cpp_names("\n".join(lines))
     if names:
         lines += ["", "## C++ names", "", "Mangled names as they appear above, with their demangled form.", "",
@@ -263,6 +266,32 @@ def _behaviour(data: dict) -> list[str]:
                   "(string decoders, API resolvers, allocators) are worth naming first.", "",
                   "| function | call sites | distinct callers |", "|---|---|---|"]
         lines += [f"| {g} | {n} | {k} |" for g, n, k in b["most_called"]]
+    return lines
+
+
+def _ledger(data: dict) -> list[str]:
+    rows = data.get("ledger") or []
+    hyps = [r for r in rows if r["kind"] == "hypothesis"]
+    refuted = [r for r in rows if r["kind"] == "refuted"]
+    lines = []
+    confirmed = [r for r in hyps if r["status"] == "confirmed"]
+    if confirmed:
+        lines += ["", "## Confirmed findings", "",
+                  "Hypotheses that a different task confirmed with evidence of its own.", "",
+                  "| id | finding | proposed by task | confirmed by task |", "|---|---|---|---|"]
+        lines += [f"| H{r['id']} | {r['text']} | {r['task_id']} | {r['resolved_by']} |" for r in confirmed]
+    open_ = [r for r in hyps if r["status"] == "open"]
+    if open_:
+        lines += ["", "## Open hypotheses", "",
+                  "Verified as consistent with their citations, but not confirmed by an independent task.", ""]
+        lines += [f"- H{r['id']} (task {r['task_id']}): {r['text']}" for r in open_[:200]]
+    gone = [r for r in hyps if r["status"] == "refuted"] + refuted
+    if gone:
+        lines += ["", "## Refuted claims", "",
+                  "Claims that review showed wrong. Later tasks were shown these and could not restate them.", "",
+                  "| claim | task | by | reason |", "|---|---|---|---|"]
+        lines += [f"| {r['text']} | {r['task_id']} | {r['by'] if r['kind'] == 'refuted' else 'task ' + str(r['resolved_by'])} "
+                  f"| {r.get('reason') or 'refuted by a later task'} |" for r in gone[:200]]
     return lines
 
 

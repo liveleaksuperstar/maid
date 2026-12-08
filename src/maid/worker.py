@@ -6,11 +6,13 @@ both share the board through the same SQLite file, so the locking story is ident
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 import traceback
 from typing import Any
 
+from . import ledger
 from .agent import AgentResult, run_agent
 from .binary import Binary
 from .board import Board, Conflict
@@ -187,6 +189,8 @@ class Worker(threading.Thread):
         ctx = make_context(tools, task, feedback)
         if task["kind"] == "func":  # the callees' verified notes, so the model builds on proven facts
             ctx.evidence = self._callee_notes(board, tools, task) + ctx.evidence
+        ctx.refuted, ctx.hypotheses = ledger.for_task(board.con, task, _names(task, tools, ctx),
+                                                      everything=task["kind"] == "rollup")
         model = RULES if task["kind"] in RULES_ONLY or trivial_region(self.binary, task) else self.model
         board.post(task["id"], self.name, "comment", {"attempt": attempt, "text": f"claimed by {self.name}",
                                                       "model": getattr(model, "name", "?")})
@@ -222,6 +226,8 @@ class Worker(threading.Thread):
                                                         "by": "rules" if c["claim"] in by_rules else "model"})
         for r in res.rejected:
             board.post(task["id"], self.name, "rejected", {"attempt": attempt, **r})
+            if ledger.refutable(r["errors"]):
+                ledger.refute(board.con, task, r["claim"], "; ".join(r["errors"]), "validator")
         for r in res.dropped:
             board.post(task["id"], self.name, "dropped", {"attempt": attempt, **r})
         for e in res.tool_errors:
@@ -280,7 +286,14 @@ class Worker(threading.Thread):
                                                           "text": "reviewed without the entailment check"})
         for c in disputed:
             board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c})
+            ledger.refute(board.con, task, c, "disputed by the entailment check", self.name)
         if ok:
+            for c in claims:
+                if c.get("kind") == "hypothesis":
+                    ledger.hypothesis(board.con, task, c, self.name)
+                done = ledger.resolve(board.con, task, c)
+                if done:
+                    board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "ledger": done})
             notes = write_notes(task, claims, store)
             board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": True,
                                                          "notes": notes})
@@ -289,6 +302,20 @@ class Worker(threading.Thread):
             board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": False,
                                                          "reasons": reasons})
             board.reject(task["id"], self.name, reasons)
+
+
+def _names(task: dict, tools: Tools, ctx) -> set[str]:
+    """The function names a task reads about: its own, and those its evidence mentions."""
+    names = {task["payload"].get("name") or ""}
+    if task.get("lo") is not None:
+        names.add(f"sub_{task['lo']:x}")
+    for ev in ctx.evidence:
+        rec = tools.store.get(ev)
+        if rec and rec["tool"] in ("disasm.range", "cfg.view", "rules.proven", "notes"):
+            names.update(re.findall(r"<([\w.$?@]+?)>", rec["text"]))
+            names.update(re.findall(r"\bsub_[0-9a-f]+\b", rec["text"]))
+    names.discard("")
+    return names
 
 
 def _inventory(tools: Tools, ctx) -> dict | None:

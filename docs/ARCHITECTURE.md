@@ -169,6 +169,20 @@ a note.
 Approved claims become `note.write` evidence. Callers cite their callees' notes, and the
 rollup cites everything, so understanding builds from the leaves up.
 
+## The ledger
+
+ledger.py keeps two binary-wide tables next to the board.
+
+- **Refuted claims.** A claim the judge disputed, or one the validator rejected because its
+  sentence pairs entities the cited lines contradict, is recorded with the reason. Every later
+  task whose range or names it touches sees it under "ALREADY REFUTED" (the rollup sees all of
+  them), and a model claim that restates it is dropped. A wrong reading stays dead.
+- **Hypotheses.** Every hypothesis that passes review gets an ID and the status open. Later
+  tasks see the open hypotheses about the code they read, and a claim may carry `"confirms": ID`
+  or `"refutes": ID` (the schema offers only the IDs shown). The status changes only when the
+  claim's task passes review, is not the hypothesis's author, and cites evidence the hypothesis
+  did not. The report separates confirmed findings, open hypotheses and refuted claims.
+
 ## Coverage: when is the binary fully dissected?
 
 | # | Condition |
@@ -290,6 +304,7 @@ tests/test_memory_safety.py enforces all of this.
 | llm.py | model backends, retries, fallback |
 | validator.py | citation rules |
 | board.py | the kanban board |
+| ledger.py | refuted claims and the hypothesis lifecycle |
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |

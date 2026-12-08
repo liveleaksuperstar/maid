@@ -10,7 +10,7 @@ import sqlite3
 from contextlib import contextmanager
 from typing import Iterator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS evidence(
   ev_id TEXT PRIMARY KEY,
@@ -87,6 +87,26 @@ CREATE TABLE IF NOT EXISTS inventory(
 );
 
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ledger(
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('refuted', 'hypothesis')),
+    task_id INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    addrs TEXT NOT NULL,
+    cites TEXT NOT NULL,
+    reason TEXT,
+    by TEXT NOT NULL,
+    status TEXT NOT NULL,
+    resolved_by INTEGER,
+    resolved_cites TEXT,
+    created REAL NOT NULL,
+    UNIQUE(kind, task_id, text)
+);
+CREATE TABLE IF NOT EXISTS ledger_addr(id INTEGER NOT NULL, addr INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS ledger_addr_i ON ledger_addr(addr);
+CREATE TABLE IF NOT EXISTS ledger_name(id INTEGER NOT NULL, name TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ledger_name_i ON ledger_name(name);
 """
 
 

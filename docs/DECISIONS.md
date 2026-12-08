@@ -337,6 +337,19 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     the AES case, `crypto.keys` lists both the key and the ciphertext, and `crypto.try` recovers
     the plaintext.
 
+53. **Ledger of refuted claims and hypothesis lifecycle (related work P3, P4).** Rejections used to
+    live only in each task's thread, so a rework or a caller could say the same wrong thing again,
+    and hypotheses were never revisited. The ledger records disputed claims and validator
+    rejections of the "says something the line contradicts" kind (rule 6 binding errors only:
+    a bad quote is a citing slip, and recording it would suppress true facts). Refuted rows are
+    shown to tasks that touch their addresses or names, and model claims restating them (same
+    70% word-overlap test as for proven claims) are dropped; rule claims are exempt, being read
+    off the code. Hypotheses get IDs; a different task confirms or refutes one only with new
+    evidence and only once that task passes review. This also answers weakness 7 (rule
+    hypotheses unchecked): they are now open items that later tasks can settle. Lookups go
+    through address and name indexes: a full scan per task took sqlite3 (2,795 functions, 2,688
+    rule hypotheses) from 53 s to 190 s; with the indexes it is back to 53 s.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

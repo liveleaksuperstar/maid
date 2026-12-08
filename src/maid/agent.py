@@ -63,6 +63,8 @@ class TaskContext:
     kinds: tuple[str, ...] = KINDS  # claim kinds this step may emit
     max_claims: int = 8
     tools_closed: bool = False  # set by the stall breaker: the model must submit claims now
+    refuted: list[str] = field(default_factory=list)  # ledger: claims about this code that were refuted
+    hypotheses: list[tuple[int, str]] = field(default_factory=list)  # ledger: open hypotheses (id, text)
 
     def add(self, ids: list[str]) -> None:
         for i in ids:
@@ -70,7 +72,15 @@ class TaskContext:
                 self.evidence.append(i)
 
 
-def claim_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS) -> dict:
+def claim_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, hyp_ids: list[int] | None = None) -> dict:
+    s = _claim_schema(ev_ids, kinds)
+    if hyp_ids:  # a claim may confirm or refute an open hypothesis by its ID
+        s["properties"]["confirms"] = {"enum": hyp_ids}
+        s["properties"]["refutes"] = {"enum": hyp_ids}
+    return s
+
+
+def _claim_schema(ev_ids: list[str], kinds: tuple[str, ...]) -> dict:
     return {
         "type": "object",
         "properties": {
@@ -98,11 +108,12 @@ def claim_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS) -> dict:
     }
 
 
-def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: int = 8) -> dict:
+def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: int = 8,
+                 hyp_ids: list[int] | None = None) -> dict:
     return {
         "type": "object",
         "properties": {
-            "claims": {"type": "array", "maxItems": max_claims, "items": claim_schema(ev_ids, kinds)},
+            "claims": {"type": "array", "maxItems": max_claims, "items": claim_schema(ev_ids, kinds, hyp_ids)},
             "next": {"enum": ["continue", "done"]},
         },
         "required": ["claims", "next"],
@@ -111,8 +122,8 @@ def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: 
 
 
 def action_schema(allowed_tools: list[str], ev_ids: list[str], kinds: tuple[str, ...] = KINDS,
-                  max_claims: int = 8) -> dict:
-    variants = [batch_schema(ev_ids, kinds, max_claims)]
+                  max_claims: int = 8, hyp_ids: list[int] | None = None) -> dict:
+    variants = [batch_schema(ev_ids, kinds, max_claims, hyp_ids)]
     for t in allowed_tools:
         variants.append({
             "type": "object",
@@ -142,6 +153,13 @@ def build_messages(ctx: TaskContext) -> list[dict]:
     elif ctx.notes:
         parts.append("ALREADY PROVEN (calls, references and layout are covered; do not repeat them, build on "
                      "them):\n" + fence("rules.proven", "\n".join(ctx.notes)[:6000]))
+    if ctx.refuted:
+        parts.append("ALREADY REFUTED (an earlier task said this and review showed it wrong; do not restate "
+                      "it):\n" + fence("refuted", "\n".join(f"- {t}" for t in ctx.refuted)))
+    if ctx.hypotheses:
+        parts.append("OPEN HYPOTHESES from other tasks about this code. If your evidence settles one, add a "
+                     'claim with "confirms": ID or "refutes": ID that cites evidence the hypothesis did not:\n'
+                     + fence("hypotheses", "\n".join(f"H{i}: {t}" for i, t in ctx.hypotheses)))
     budget = PROMPT_BUDGET_CHARS
     previews = []
     for ev in reversed(ctx.evidence):  # newest first gets the budget
@@ -173,7 +191,7 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         res.steps += 1
         heartbeat()
         tools = [] if ctx.tools_closed else ctx.allowed_tools
-        schema = action_schema(tools, list(ctx.evidence), ctx.kinds, ctx.max_claims)
+        schema = action_schema(tools, list(ctx.evidence), ctx.kinds, ctx.max_claims, [h for h, _ in ctx.hypotheses])
         try:
             out = model.act(build_messages(ctx), schema, ctx)
         except ModelUnavailable:
@@ -188,7 +206,7 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         if getattr(model, "name", "") != "heuristic":  # the cap is for models; rules may write more
             claims = claims[:ctx.max_claims]
         for claim in claims:
-            gate = _gate(ctx, claim)
+            gate = _gate(ctx, claim, getattr(model, "name", "") == "heuristic")
             if gate:  # outside what this step may say: dropped without a repair round
                 res.dropped.append({"claim": claim, "errors": [gate]})
                 continue
@@ -334,12 +352,15 @@ VERDICT_RE = re.compile(r"(?i)\b(is|are|looks|appears|seems)( to be)? (benign|ha
                         r"legitimate software)\b|\bno (malicious|suspicious) (behaviou?r|code|activity)\b")
 
 
-def _gate(ctx: TaskContext, claim: Any) -> str:
+def _gate(ctx: TaskContext, claim: Any, rules: bool = False) -> str:
     """Code-side limits the schema may not enforce (test doubles, servers without strict mode)."""
     if not isinstance(claim, dict):
         return ""
     if ctx.kinds != KINDS and claim.get("kind") not in ctx.kinds:
         return f"kind {claim.get('kind')!r} not allowed here: the facts are already proven; add {'/'.join(ctx.kinds)}"
+    if ctx.refuted and not rules and isinstance(claim.get("claim"), str) and (
+            claim["claim"] in ctx.refuted or _restates(claim["claim"], ctx.refuted)):
+        return "restates a claim that was already refuted"
     if ctx.kinds != KINDS and claim.get("claim") in ctx.notes:
         return "repeats a proven claim"
     if ctx.kinds != KINDS and isinstance(claim.get("claim"), str) and _restates(claim["claim"], ctx.notes):
