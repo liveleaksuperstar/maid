@@ -184,6 +184,45 @@ def cmd_bench(args) -> int:
     return 0
 
 
+def cmd_kb(args) -> int:
+    """The knowledge base: only the user adds to it (this command), never a model or MCP."""
+    from . import kb
+
+    con = kb.connect(args.kb, create=args.action != "stats")
+    if con is None:
+        print(f"no knowledge base at {args.kb or kb.path()}")
+        return 0
+    if args.action == "stats":
+        for r in con.execute("SELECT source, library, version, COUNT(*) n FROM entries GROUP BY 1, 2, 3"):
+            print(f"{r['n']:6}  {r['source']:<9} {r['library'] or '-'} {r['version'] or ''}")
+        return 0
+    if not args.binary:
+        print("maid: kb add and kb learn need a binary", file=sys.stderr)
+        return 2
+    try:
+        b = open_binary(args.binary)
+    except UnsupportedBinary as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+    if args.action == "add":
+        if not args.library:
+            print("maid: kb add needs --library", file=sys.stderr)
+            return 2
+        added, skipped = kb.add_binary(con, b, args.library, args.lib_version)
+        print(f"added {added} functions of {args.library}; {skipped} too small, unnamed in profile, or known")
+        return 0
+    if not args.run:
+        print("maid: kb learn needs --run (the maid.db of a finished run of this binary)", file=sys.stderr)
+        return 2
+    try:
+        n = kb.learn(con, connect(args.run), b)
+    except ValueError as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+    print(f"learned {n} verified identities")
+    return 0
+
+
 def cmd_board(args) -> int:
     con = connect(args.db)
     board = Board(con)
@@ -307,6 +346,15 @@ def main(argv: list[str] | None = None) -> int:
     be.add_argument("--timeout", type=float, default=1800.0)
     model_opts(be)
     be.set_defaults(fn=cmd_bench)
+
+    k = sub.add_parser("kb", help="the local knowledge base of known functions (add, learn, stats)")
+    k.add_argument("action", choices=["add", "learn", "stats"])
+    k.add_argument("binary", nargs="?", help="a build with symbols (add) or the binary a run analysed (learn)")
+    k.add_argument("--library", help="add: the library's name, e.g. zlib")
+    k.add_argument("--lib-version", help="add: the library's version")
+    k.add_argument("--run", help="learn: the maid.db of a finished run")
+    k.add_argument("--kb", help="the knowledge base file (default ~/.local/share/maid/kb.sqlite or $MAID_KB)")
+    k.set_defaults(fn=cmd_kb)
 
     b = sub.add_parser("board", help="show the kanban board and coverage")
     b.add_argument("--db", required=True)

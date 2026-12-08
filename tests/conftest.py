@@ -35,3 +35,4 @@ def pe_path(tmp_path_factory):
 def _state_dir(tmp_path, monkeypatch):
     """Grants and the audit log go to a per-test folder, never the user's own."""
     monkeypatch.setenv("MAID_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("MAID_KB", str(tmp_path / "kb.sqlite"))  # never the user's knowledge base

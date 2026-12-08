@@ -150,6 +150,24 @@ larger `--cache-ram`, another `--server` binary or extra arguments go beyond the
 maid asks you on the terminal first (see `maid grant`), and exits with status 3 if you do not
 confirm.
 
+## maid kb
+
+The local knowledge base of functions maid has seen before:
+
+```bash
+maid kb add /usr/lib/libz.so.1 --library zlib --lib-version 1.3.1   # every named function
+maid kb learn SAMPLE --run maid-out/maid.db                         # a finished run's verified identities
+maid kb stats
+maid kb add ... --kb FILE                                           # another KB file
+```
+
+The KB lives at `~/.local/share/maid/kb.sqlite` (or `$MAID_KB`). Every func task looks its
+function up; a match needs two independent views to agree (the normalised code and what the
+function touches: imports, constants, strings), each at 0.75 or more. Then the rules state
+"`sub_x` matches `crc32_z` from zlib" as an identity, citing the `kb.match` record. Anything
+weaker is an abstention, and the model sees nothing. Only this command adds entries: not a
+model, not MCP, not a run on its own, so a sample cannot plant entries for the next one.
+
 ## maid grant, maid audit
 
 ```bash

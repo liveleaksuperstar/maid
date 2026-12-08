@@ -379,6 +379,30 @@ class Tools:
                               [{"rule": r.name, "category": r.category, "addr": a, "section": sec}
                                for r, a, sec in hits])
 
+    def kb_match(self, lo: int, hi: int) -> str | None:
+        """Knowledge-base matches for the function at [lo, hi): only those where both views agree
+        (kb.py). An abstention returns None, so the model never sees a weak match."""
+        from . import kb
+        con = getattr(self, "_kb", None)
+        if con is None:
+            con = self._kb = kb.connect() or False
+        if not con:
+            return None
+        desc = kb.describe(self.b, lo, hi)
+        if desc is None:
+            return None
+        found, _best = kb.lookup(con, desc)
+        if not found:
+            return None
+        n = con.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        lines = [f"; knowledge base: {len(found)} match(es) for [{lo:#x}, {hi:#x}), both views >= {kb.THRESHOLD}"]
+        for m in found:
+            lib = " ".join(x for x in (m["library"], m["version"]) if x)
+            lines.append(f"match {m['label']}" + (f" from {lib}" if lib else "")
+                         + f" code={m['code']:.2f} profile={m['profile']:.2f} source={m['source']}")
+        return self.store.put("kb.match", VERSION, {"start": f"{lo:#x}", "end": f"{hi:#x}", "kb_entries": n},
+                              "\n".join(lines), found, lo, hi)
+
     def data_read(self, addr: int, size: int) -> str:
         buf = self.b.read(addr, min(size, MAX_DATA))
         if not buf:

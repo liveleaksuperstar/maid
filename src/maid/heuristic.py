@@ -399,6 +399,14 @@ class HeuristicModel:
                 cites.append(_cite(header[0], header[1]))
             out.insert(1, _claim(f"{disp} uses the {m[3]} ({m[1]}) at {m[4]}.", "identity", cites, "medium"))
         out[1:1] = self._runtime(header, disp, recs)
+        for r in recs:  # a function the knowledge base knows, both views agreeing (kb.py)
+            if r["tool"] == "kb.match":
+                line = r["text"].splitlines()[1]
+                m = re.match(r"match (.+?)(?: from (.+?))? code=([\d.]+) profile=([\d.]+) source=(\w+)$", line)
+                if m:
+                    what = f"`{m[1]}`" + (f" from {m[2]}" if m[2] else "") if m[5] == "symbols" else m[1]
+                    out.insert(1, _claim(f"{disp} matches {what} in the knowledge base (code {m[3]}, profile "
+                                         f"{m[4]}).", "identity", [_cite(r["ev_id"], line)], "medium"))
         out += self._branches(disp, recs)  # after calls and strings, so a cap never drops the call graph
         out += self._fields(disp, recs, arg_regs=self._arg_regs)
         out += self._anti(disp, recs, GO_STD.match(header[3] or "") is not None)

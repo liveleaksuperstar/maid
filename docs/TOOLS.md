@@ -30,6 +30,7 @@ Records written by maid itself, not callable by a model:
 | `rules.proven` | worker | the claims the rules proved for a task, so the model can cite what it builds on |
 | `note.write` | verifier | a task's approved claims, cited by callers and the rollup |
 | `func.decompile` | `--decompiled` | a decompiler's C for one function (Ghidra export) |
+| `kb.match` | func gather, when a knowledge base exists | knowledge-base entries this function matches, with both similarity scores; written only when both views reach 0.75 (an abstention writes nothing) |
 
 ## Magic values in file.layout
 

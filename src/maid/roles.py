@@ -36,6 +36,11 @@ def _sigs(tools: Tools, t: dict) -> list[str]:
     return [ev] if rec and rec["result"] else []
 
 
+def _kb(tools: Tools, t: dict) -> list[str]:
+    ev = tools.kb_match(t["lo"], t["hi"])
+    return [ev] if ev else []
+
+
 def _keys(tools: Tools, t: dict) -> list[str]:
     """Key and ciphertext candidates, for a function that uses a cipher's constants."""
     rec = tools.store.get(tools.sig_match(t["lo"], t["hi"]))
@@ -120,7 +125,7 @@ KINDS: dict[str, KindSpec] = {
                    "calls, which strings and data it uses, who calls it, and what it most likely does. If the "
                    "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
                    "line: it already states each condition."),
-        lambda tools, t: (tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
+        lambda tools, t: (tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t)
                           + _keys(tools, t) + _cfg(tools, t) + _decompiled(tools, t)),
         ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match", "crypto.keys",
          "crypto.try"),

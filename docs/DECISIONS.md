@@ -442,6 +442,22 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     watch: a critic that only invents exotic alternatives adds cost, not checks. Off when the
     judge is off; `--critic off` turns it off alone.
 
+60. **Local knowledge base with an abstain path (deep upgrade #5, related work P7).** BinRex
+    found retrieval worth 25 points but only with two views agreeing above 0.75 and an
+    abstention otherwise, so: two MinHash views (normalised 3-instruction shingles; imports,
+    constants and string text), banded for lookup, accepted only when both reach 0.75 and the
+    function has at least 8 instructions and a non-empty profile. Weak matches are not shown at
+    all, rather than shown with a low score, because a small model treats any named candidate
+    as an answer. Byte-level FLIRT patterns were not used: they break across compilers and need
+    relocation info maid does not keep; the normalised view is FLIRT's idea at instruction level.
+    Entries come only from the user's `maid kb` (a library with symbols, or a finished run's
+    verified identities): writing the KB from a run automatically would let one sample poison
+    the analysis of the next. Check: a KB of zlib, bzip2, xz and libcrypto (1,930 functions)
+    names crc32_z, adler32_z and inflateEnd inside upx, avr-strip and djpeg (which embed zlib)
+    and matches nothing in sqlite3 or curl (which do not); 1,377 sqlite3 lookups take 3.3 s.
+    Recall is modest (inflate itself is missed: its build differs), precision is what matters
+    for an identity claim.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

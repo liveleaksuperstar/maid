@@ -148,7 +148,7 @@ class Validator:
                 notes.append(f"names {alg} on a table other algorithms share; downgraded to hypothesis: cite a "
                              f"cue only {alg} has, or name the family")
         if claim["kind"] == "identity":  # rule 5
-            sig = any(r["tool"] == "sig.match" for r in recs)
+            sig = any(r["tool"] in ("sig.match", "kb.match") for r in recs)
             code = {r["ev_id"] for r in recs if r["tool"] in CODE_TOOLS}
             if not sig and len(code) < 2:
                 claim["kind"] = "hypothesis"
