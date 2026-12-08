@@ -111,6 +111,7 @@ def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit
     side; a record with no located quote falls back to its preview. Smaller than whole records, and
     it always holds the quote, wherever it is in the record (docs/REVIEW.md M2.5)."""
     want: dict[str, set[int]] = {}
+    quotes: dict[str, list[str]] = {}
     for c in claims:
         for ci in c.get("cites", []):
             rec = store.get(ci["ev"])
@@ -122,6 +123,8 @@ def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit
             if ci.get("addr"):
                 hits = {k for k in hits if lines[k].startswith(f"{int(ci['addr'], 16):#x}:")} or hits
             want.setdefault(ci["ev"], set()).update(hits or {-1})
+            if ci.get("quote"):
+                quotes.setdefault(ci["ev"], []).append(ci["quote"])
     out = []
     for ev, hits in want.items():
         if -1 in hits:
@@ -131,11 +134,24 @@ def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit
         lines = rec["text"].splitlines()
         body = _window(lines, hits, around)
         if len("\n".join(body)) > limit:  # too long with context: the quoted lines alone, each its share
-            share = max(40, limit // max(1, len(hits)) - 1)
-            body = [ln[:share] for ln in _window(lines, hits, 0)]
+            share = max(40, limit // max(1, len(hits) + 1) - 2)  # the header line and newlines take a share too
+            body = [_excerpt(ln, quotes.get(ev, []), share) for ln in _window(lines, hits, 0)]
         head = store.preview(ev, 0).split("\n", 1)[0]
         out.append(head + "\n" + "\n".join(body)[:limit])
     return out
+
+
+def _excerpt(line: str, quotes: list[str], width: int) -> str:
+    """`width` characters of the line, around the first quote found in it, so a cut keeps it."""
+    if len(line) <= width:
+        return line
+    at = [(line.find(q), len(q)) for q in quotes if q and q in line]
+    if not at:
+        return line[:width]
+    p, n = min(at)
+    width -= 3  # room for the "..." that marks the cut
+    start = max(0, min(p - max(0, width - n) // 2, len(line) - width))
+    return ("..." if start else "") + line[start:start + width]
 
 
 def _window(lines: list[str], hits: set[int], around: int) -> list[str]:

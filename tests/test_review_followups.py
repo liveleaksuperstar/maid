@@ -40,3 +40,17 @@ def test_secure_crt_variants_are_described_by_what_they_take():
     assert _meaning("strcpy_s", "strcpy") == "copies it with the destination size it is given"
     assert _meaning("strcpy", "strcpy") == "copies it without a bound"
     assert SOURCES[lookup("_getenv_s", SOURCES)] == 1 and SOURCES[lookup("getenv", SOURCES)] == "ret"
+    assert SOURCES["GetCommandLineA"] == SOURCES["GetCommandLineW"] == "ret"  # Codex on PR 23
+
+
+def test_a_shortened_line_keeps_its_quote(tmp_path):
+    """Codex on PR 23: cutting long cited lines from their start dropped quotes at their end."""
+    from maid.db import connect
+    from maid.evidence import EvidenceStore
+    from maid.verify import cited_lines
+    store = EvidenceStore(connect(str(tmp_path / "q.db")), "0" * 64)
+    text = "\n".join(f"{0x401000 + k:#x}: " + "f" * 1550 + f" quoted text {k}" for k in range(2))
+    ev = store.put("func.disasm", "1", {"a": 2}, text, {})
+    claim = {"cites": [{"ev": ev, "quote": f"quoted text {k}"} for k in range(2)]}
+    out = "\n".join(cited_lines(store, [claim]))
+    assert "quoted text 0" in out and "quoted text 1" in out, out[-400:]

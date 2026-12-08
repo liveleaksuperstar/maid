@@ -26,6 +26,8 @@ for _k in range(8, 16):
 _FRAME = {"esp": "rsp", "ebp": "rbp"}
 _FRAME_REGS = {"rsp", "rbp", "esp", "ebp", "sp", "bp", "spl", "bpl"}
 _MOVES_FRAME = {"push", "pop", "leave", "enter", "pushfq", "popfq", "pushfd", "popfd", "pushal", "popal"}
+_READS_ONLY = {"cmp", "test", "bt", "comiss", "comisd", "ucomiss", "ucomisd", "vcomiss", "vcomisd", "vucomiss",
+               "vucomisd", "ptest", "vptest", "nop", "prefetcht0", "prefetcht1", "prefetcht2", "prefetchnta"}
 _FRAME_MEM = re.compile(r"\[(?:rsp|rbp|esp|ebp)\b")
 
 
@@ -107,8 +109,10 @@ def find(insns) -> dict[int, list[str]]:
             if v is not None:
                 regs[_REG64[m[1]][0]] = v
             continue
-        m = _STORE.match(t)
         mnem = t.split(" ", 1)[0]
+        if mnem in _READS_ONLY:  # compares and tests write no operand: the frame and registers stand
+            continue
+        m = _STORE.match(t)
         dst = t.split(" ", 1)[1].split(",", 1)[0] if " " in t else ""
         if mnem in _MOVES_FRAME or dst in _FRAME_REGS or (not m and _FRAME_MEM.search(dst)):
             # the frame register moved (offsets no longer line up), or the frame was written some

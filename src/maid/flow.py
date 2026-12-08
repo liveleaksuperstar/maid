@@ -30,8 +30,8 @@ SOURCES: dict[str, int | str] = {
     "ReadFile": 1, "InternetReadFile": 1, "WinHttpReadData": 1, "WSARecv": 1, "ReadConsoleA": 1,
     "ReadConsoleW": 1, "RegQueryValueExA": 4, "RegQueryValueExW": 4, "GetEnvironmentVariableA": 1,
     "GetEnvironmentVariableW": 1, "getenv": "ret", "secure_getenv": "ret",
-    "getenv_s": 1,  # getenv_s(&len, buf, size, name) fills buf; without this entry it would read as getenv "GetCommandLineA": "ret",
-    "GetCommandLineW": "ret", "CommandLineToArgvW": "ret",
+    "getenv_s": 1,  # getenv_s(&len, buf, size, name) fills buf; without this entry it would read as getenv
+    "GetCommandLineA": "ret", "GetCommandLineW": "ret", "CommandLineToArgvW": "ret",
 }
 # sink: what it means when input reaches it
 SINKS: dict[str, str] = {
