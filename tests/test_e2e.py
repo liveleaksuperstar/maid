@@ -169,6 +169,9 @@ def test_eval_against_answer_key(elf_pair, tmp_path, capsys):
     assert s["boundary_precision"] >= 0.9
     assert s["call_graph_recall"] == 1.0  # main->check_password, main->greet, greet->checksum, ...
     assert s["citation_validity"] == 1.0
+    assert s["model_claims_accepted"] == 0 and s["model_quote_validity"] is None  # rules only (B1.1)
+    from maid.evaluate import claim_sample
+    assert "0 of 0" in claim_sample(connect(os.path.join(out, "maid.db")))
 
 
 @pytest.mark.parametrize("flags", [["-O0"], ["-O2", "-fno-inline"], ["-O2", "-fno-inline", "-m32"]])

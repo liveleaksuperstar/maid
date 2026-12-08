@@ -105,18 +105,25 @@ maid eval prog.stripped prog --db DIR/maid.db       # score an existing run
 It prints function-boundary precision and recall, exact ranges, call-graph recall, accepted,
 rejected and dropped claims, citation validity, model steps and reworked tasks.
 
+Citation validity means the quotes were found and the names and addresses grounded, not that
+the claims are true. The rules build their claims from the lines they cite, so in a rules-only
+run it is 1.0 by construction; `model_quote_validity` counts the model's claims alone. To
+measure truth, `--sample-claims FILE [--sample-size 100]` writes a random sample of accepted
+model claims with their cited lines, as a checklist to mark by hand or with a larger model and
+the source.
+
 ## maid bench
 
 A static malware benchmark. Put the sample ZIPs, as malware repositories serve them
 (password-protected, password `infected`, WinZip AES or ZipCrypto), unopened in a folder:
 
 ```bash
-maid bench ~/maid-samples --family lumma [--families FILE] [--out DIR] [--timeout S] [--workers ROLE=N,...] [model options]
+maid bench ~/maid-samples --family lumma [--families FILE] [--control PATH] [--out DIR] [--timeout S] [--workers ROLE=N,...] [model options]
 ```
 
 Each sample is read out of its ZIP into memory and dissected like any binary; it is never
 written to disk and never run. `maid run sample.zip` works the same way for one sample. The
-report is scored against what public write-ups say the family does (`bench/families.json`:
+report is scored against what public write-ups say the family does (`src/maid/data/families.json`, shipped with the package:
 one pattern per trait, each with its source); `--family` names the family when the file names
 (usually sha256 hashes) do not. `DIR/bench.md` has one row per sample: status, time,
 functions, whether maid found it packed or carrying an encrypted payload (a loader), traits
@@ -125,6 +132,11 @@ found, and rejected claims; then each trait, found or missed, with the claim tha
 Write-ups describe the stealer itself, and samples are often its loader. When the "packed or
 loader" column says True, the stealer's own traits (C2 encryption, browser theft) are expected
 misses: they are in the payload, which static analysis cannot read without running it.
+
+`--control PATH` (repeatable; a file or a folder) adds clean programs that use the same APIs,
+such as curl or a browser helper. They are scored against every family's traits, and
+`bench.md` lists each match under "Clean controls": every one is a false positive of the
+pattern scoring, so read the trait counts with that number beside them.
 
 Keep samples outside the repository (`.gitignore` refuses `*.zip`, and `maid-bench/`).
 

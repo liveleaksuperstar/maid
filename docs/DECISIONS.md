@@ -667,6 +667,15 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   prompt's limits (claims per batch, cites per claim) are generated from the constants the
   schema uses; the fixed "At most 8 claims" left the system prompt.
 
+- **B1.** Benchmark definitions. (1, 2) `maid eval` splits citation validity: the model's own
+  claims get `model_quote_validity`, since the rules' claims cannot fail by construction, and
+  the docs say validity means "quote found", not "true". `--sample-claims` writes a random
+  sample of accepted model claims with their cited lines to mark by hand: the truth rate needs
+  a person or a larger model with the source. (3) `maid bench --control` scores clean programs
+  against every family's traits and reports each match as a false positive. (4) Unpacked
+  samples of several families are a data task for a machine with samples. (5) is
+  `maid judgebench`. (6) families.json ships as package data.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).
