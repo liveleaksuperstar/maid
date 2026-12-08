@@ -134,6 +134,7 @@ class Binary:
         # section symbols included: how an object file reaches its own strings and static functions
         self.reloc_ptrs: dict[int, tuple[int, bool]] = {}
         self.fat_slice: tuple[int, int] | None = None
+        self.image_base: int | None = None  # where other tools put RVA 0 (ELF lowest PT_LOAD, PE ImageBase)
         self.imports: set[str] = set()
         self.exports: set[str] = set()
         self.func_ranges: dict[int, int] = {}  # start -> size, from unwind / function-start metadata
@@ -178,6 +179,8 @@ class Binary:
         self.file_type = elf["e_type"]
         self.entry = elf["e_entry"]
         relocatable = self.file_type == "ET_REL"
+        loads = [seg["p_vaddr"] for seg in elf.iter_segments() if seg["p_type"] == "PT_LOAD"]
+        self.image_base = min(loads) & ~0xFFF if loads and not relocatable else None
         # Object files put every section at address 0; lay them out like a linker would so
         # addresses are unique. base[i] is section i's address.
         base: dict[int, int] = {}
@@ -305,6 +308,7 @@ class Binary:
         self.slot_suffix = "@iat"
         self.stub_suffix = "@stub"  # import thunks: jmp [__imp_name]
         base = pe.OPTIONAL_HEADER.ImageBase
+        self.image_base = base
         self.entry = base + pe.OPTIONAL_HEADER.AddressOfEntryPoint
         for sec in pe.sections:
             name = sec.Name.rstrip(b"\0").decode("ascii", "replace") or f"sect_{sec.VirtualAddress:x}"

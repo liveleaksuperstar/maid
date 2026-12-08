@@ -44,6 +44,13 @@ def _cfg(tools: Tools, t: dict) -> list[str]:
         return []
 
 
+def _decompiled(tools: Tools, t: dict) -> list[str]:
+    from .decompiled import find
+
+    ev = find(tools.store, t["lo"])
+    return [ev] if ev else []
+
+
 KINDS: dict[str, KindSpec] = {
     "triage": KindSpec(
         lambda t: ("State the file format, architecture and entry point (kind data), and any signature "
@@ -73,7 +80,7 @@ KINDS: dict[str, KindSpec] = {
                    "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
                    "line: it already states each condition."),
         lambda tools, t: (tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
-                          + _cfg(tools, t)),
+                          + _cfg(tools, t) + _decompiled(tools, t)),
         ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match"),
     ),
     "region": KindSpec(

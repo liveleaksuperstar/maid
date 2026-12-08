@@ -58,6 +58,17 @@ def cmd_run(args) -> int:
                 os.remove(db + suffix)
     coord = Coordinator(db, binary, _model(args), _workers(args.workers), lease=args.lease,
                         timeout=args.timeout, strict=_judge(args), log=(lambda *_: None) if args.quiet else print)
+    if getattr(args, "decompiled", None):
+        from .decompiled import DecompiledError, import_file
+        from .evidence import EvidenceStore
+
+        try:
+            n = import_file(EvidenceStore(coord.con, binary.sha256), binary, args.decompiled)
+        except (OSError, DecompiledError) as e:
+            print(f"maid: {e}", file=sys.stderr)
+            return 2
+        if not args.quiet:
+            print(f"decompiled functions imported: {n}")
     res = coord.run()
     md, js = write(coord.con, args.out)
     cov = res.coverage
@@ -154,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--judge", choices=["off", "interpretive", "all"],
                         help="entailment check in review; default: interpretive with a real model, off otherwise")
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
+        sp.add_argument("--decompiled", help="decompiler export (JSON from integrations/ghidra/"
+                                             "maid_export_decompiled.py) to use as evidence")
 
     r = sub.add_parser("run", help="dissect a binary until the coverage rule is met")
     r.add_argument("binary")

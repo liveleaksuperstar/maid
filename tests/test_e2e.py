@@ -188,3 +188,34 @@ def test_hash_idioms_found_in_their_functions(tmp_path, flags):
     assert where.get("DJB2_HASH") == {"djb2"}
     assert where.get("FNV1_PRIME_32") == {"fnv1a"}
     assert where.get("SDBM_HASH") == {"sdbm"}
+
+
+def test_decompiler_export_becomes_evidence(elf_pair, tmp_path):
+    """maid reads a decompiler's JSON export; quotes of the C are validated like any evidence."""
+    import json as js
+
+    from maid.db import connect
+    from maid.decompiled import DecompiledError, find, import_file
+    from maid.evidence import EvidenceStore
+    from maid.inventory import inventory
+
+    b = Binary(elf_pair[1])
+    main_fn = next(i for i in inventory(Binary(elf_pair[0])) if i.name == "main")
+    export = tmp_path / "d.json"
+    c = 'int FUN_main(int argc, char **argv) {\n  if (argc < 2) { puts("usage: sample <password>"); return 1; }\n}'
+    export.write_text(js.dumps({"tool": "Ghidra 11.0.3", "sha256": b.sha256,
+                                "functions": [{"rva": f"{main_fn.lo - b.image_base:#x}", "name": "FUN_main", "c": c},
+                                              {"rva": "0x7", "c": "junk"}, {"rva": "zz", "c": "bad"}, 5]}))
+    store = EvidenceStore(connect(str(tmp_path / "x.db")), b.sha256)
+    assert import_file(store, b, str(export)) == 1
+    ev = find(store, main_fn.lo)
+    assert ev and "if (argc < 2)" in store.get(ev)["text"]
+    other = tmp_path / "o.json"
+    other.write_text(js.dumps({"sha256": "00" * 32, "functions": []}))
+    with pytest.raises(DecompiledError):
+        import_file(store, b, str(other))
+    out = str(tmp_path / "run")
+    assert cli(["run", elf_pair[1], "--out", out, "--quiet", "--decompiled", str(export)]) == 0
+    con = connect(f"{out}/maid.db")
+    used = con.execute("SELECT body FROM thread WHERE kind='evidence'").fetchall()
+    assert any(ev in r["body"] for r in used)

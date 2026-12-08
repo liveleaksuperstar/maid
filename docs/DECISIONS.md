@@ -68,6 +68,11 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     linker, relocations resolved; object disassembly now shows linked addresses, not the
     placeholders in the unrelocated fields.
 18. **A per-callee JSON scan** made sqlite3 take 86 s; a partial expression index brings it to 26 s.
+19. **Decompiler as an export, not a subprocess.** A Ghidra script writes decompiled C to JSON
+    (RVAs, sha256); `--decompiled` turns each function into `func.decompile` evidence. maid stays
+    subprocess-free and memory safe, and works the same with or without Ghidra installed.
+20. **Linked PE and Mach-O corpus** (lld-link, ld64.lld) scored against symbol tables; PE COFF
+    symbol tables and jmp [IAT] thunks are read.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -94,6 +99,6 @@ where it fits (RX 7600 XT), 4B on the M2 or when the GPU is shared; both are usa
 
 ## Open items
 
-- A decompiler adapter (Ghidra headless) for richer function claims.
+- Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

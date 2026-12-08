@@ -30,6 +30,7 @@ With a local model behind llama.cpp (any OpenAI-compatible server works):
 llama-server -m Qwen3.5-4B-Q4_K_M.gguf --port 8080 --jinja
 maid run ./some-binary --model openai --endpoint http://127.0.0.1:8080/v1 --model-name qwen3.5-4b
 maid run ./some-binary --model openai --judge all  # judge every claim, not only interpretations
+maid run ./some-binary --decompiled prog.decomp.json  # Ghidra's C as extra evidence (integrations/ghidra)
 ```
 
 ## Evaluation

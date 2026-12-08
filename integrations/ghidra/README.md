@@ -12,4 +12,20 @@ Copy the script into a Ghidra script directory (or add this folder in Script Man
 the same binary, run **Tools → maid → Import report**, and pick `report.json`. The script
 warns if the report's sha256 does not match the program.
 
-Status: written against the Ghidra 11 scripting API, not yet run inside Ghidra.
+## Decompiled C as evidence
+
+`maid_export_decompiled.py` goes the other way: it writes Ghidra's decompiled C for every
+function to JSON, and `maid run BINARY --decompiled export.json` stores each function's C as a
+`func.decompile` evidence record. Function tasks then see the C next to the disassembly and the
+control-flow view, and a claim may quote it; the validator checks those quotes like any other.
+maid never starts Ghidra itself (no subprocesses in maid), so the decompiler stays optional.
+
+```
+analyzeHeadless /tmp/ghproj p -import ./prog -scriptPath integrations/ghidra \
+    -postScript maid_export_decompiled.py /tmp/prog.decomp.json
+maid run ./prog --decompiled /tmp/prog.decomp.json
+```
+
+Status: both scripts are written against the Ghidra 11 scripting API (Jython) and have not
+yet been run inside Ghidra. maid's side of the export (import, address mapping, sha256 check)
+is tested.

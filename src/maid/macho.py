@@ -100,6 +100,7 @@ def load(b: "Binary") -> None:
             if seg == "__TEXT" and text_vmaddr is None:
                 text_vmaddr = vmaddr - fileoff
                 text_seg_vmaddr = vmaddr
+                b.image_base = vmaddr
             for i in range(nsects):
                 f = _u(data, sfmt, sp + i * ssize)
                 sect = f[0].rstrip(b"\0").decode("ascii", "replace")
