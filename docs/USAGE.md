@@ -1,0 +1,125 @@
+# Command-line reference
+
+```
+maid run       dissect a binary until the coverage rule is met
+maid board     show the kanban board and coverage
+maid thread    show one task's thread
+maid worker    run one extra worker process against an existing board
+maid eval      dissect a stripped build and score it against the unstripped build
+maid evidence  print one evidence record (reopen a citation)
+maid report    regenerate report.md and report.json
+maid serve     start a local llama-server if it fits in memory, under a memory cap
+maid mcp       serve maid's tools over MCP (stdio)
+```
+
+`maid <command> --help` prints the same options.
+
+## maid run
+
+```bash
+maid run BINARY [--out DIR] [--db FILE] [model options] [--workers ROLE=N,...] [--timeout S]
+                [--resume [--retry-blocked]] [--decompiled FILE] [--quiet]
+```
+
+Dissects BINARY and writes `DIR/maid.db`, `DIR/report.md`, `DIR/report.json` and
+`DIR/evidence/`. The exit status is 0 when the run is `complete`, 1 when it is `stalled` or
+`timeout`, and 2 when the file cannot be read.
+
+| Option | Meaning |
+|---|---|
+| `--out DIR` | output directory (default `maid-out`) |
+| `--db FILE` | board database (default `DIR/maid.db`); deleted first unless `--resume` |
+| `--workers ROLE=N,...` | workers per role, e.g. `function=4,verify=2`. Roles: triage, disasm, strings, function, verify. Without it, maid matches the model server's slot count |
+| `--timeout S` | stop after S seconds with status `timeout` |
+| `--resume` | continue an existing board: checks it belongs to the same binary, takes back every task and review a killed run held, keeps all done work |
+| `--retry-blocked` | with `--resume`: give blocked tasks a fresh set of attempts |
+| `--decompiled FILE` | a decompiler export (integrations/ghidra/maid_export_decompiled.py) used as extra evidence |
+| `--lease S` | seconds before a silent worker's task is taken back (default 120) |
+| `--quiet` | only the final status lines |
+
+### Model options
+
+These apply to `run`, `eval` and `worker`.
+
+| Option | Meaning |
+|---|---|
+| `--model heuristic` | the default: rules only, no model needed |
+| `--model openai` | use an OpenAI-compatible server (llama-server, vLLM, SGLang) |
+| `--endpoint URL` | the server (default `$MAID_ENDPOINT` or `http://127.0.0.1:8080/v1`) |
+| `--model-name NAME` | model name sent to the server (default `$MAID_MODEL` or `qwen3.5-4b`) |
+| `--judge off\|interpretive\|all` | the entailment check in review. Default: `interpretive` (the model's own interpretive claims) with a real model, `off` without |
+| `--strict` | same as `--judge all` |
+| `--judge-endpoint URL`, `--judge-model-name NAME` | a second model that judges, so the author never grades itself |
+| `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
+| `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
+
+Environment: `MAID_API_KEY`, `MAID_JUDGE_API_KEY` and `MAID_FALLBACK_API_KEY` are sent as
+bearer tokens; `MAID_JUDGE_ENDPOINT`, `MAID_JUDGE_MODEL`, `MAID_FALLBACK_ENDPOINT` and
+`MAID_FALLBACK_MODEL` set the matching options.
+
+### Examples
+
+```bash
+maid run ./sample --out out                                   # offline
+maid run ./sample --model openai --endpoint http://127.0.0.1:8080/v1 --model-name qwen3.5-9b
+maid run ./sample --model openai --judge-endpoint http://127.0.0.1:8081/v1 --judge-model-name qwen3.5-4b
+maid run ./sample --model openai --fallback-endpoint http://127.0.0.1:8081/v1 --fallback-model-name qwen3.5-4b
+maid run ./sample --db out/maid.db --out out --resume         # after a crash or reboot
+```
+
+## maid board, maid thread, maid evidence, maid report
+
+```bash
+maid board --db out/maid.db [--limit N]     # tasks per state, then coverage as JSON
+maid thread --db out/maid.db 42             # task 42: evidence, claims, rejections, reviews, errors
+maid evidence --db out/maid.db ev:1a2b3c4d5e6f
+maid report --db out/maid.db --out out      # rewrite report.md and report.json
+```
+
+## maid worker
+
+Adds a worker process to a board that a `maid run` is already working on. Workers share the
+board through the SQLite file.
+
+```bash
+maid worker --db out/maid.db --binary ./sample --role function [--name NAME] [model options]
+```
+
+## maid eval
+
+Runs maid on a stripped build and scores it against the same build with symbols:
+
+```bash
+gcc -O2 -o prog prog.c && cp prog prog.stripped && strip prog.stripped
+maid eval prog.stripped prog [--out DIR] [model options]
+maid eval prog.stripped prog --db DIR/maid.db       # score an existing run
+```
+
+It prints function-boundary precision and recall, exact ranges, call-graph recall, accepted,
+rejected and dropped claims, citation validity, model steps and reworked tasks.
+
+## maid serve
+
+Starts llama-server only if it fits in memory, and caps it so a runaway server is the only
+process the kernel can kill. See [MODELS.md](MODELS.md).
+
+```bash
+maid serve MODEL.gguf [--port 8080] [--gpu | --cpu] [--ctx 16384] [--cache-ram 512]
+                      [--server PATH] [--allow-second] [--dry-run] [-- extra llama-server args]
+```
+
+| Option | Meaning |
+|---|---|
+| `--gpu` (default) | all layers on the GPU (`-ngl 99`) |
+| `--cpu` | weights in system RAM (`-ngl 0`), counted against the budget |
+| `--ctx N` | context size (default 16384; maid's prompts are about 8K tokens) |
+| `--cache-ram MiB` | llama-server's host prompt cache (default 512; llama-server's own default is 8192) |
+| `--server PATH` | the llama-server binary (or `$MAID_LLAMA_SERVER`, or the one on PATH) |
+| `--allow-second` | allow a CPU model while another llama-server holds one in RAM |
+| `--dry-run` | print the plan and the command, start nothing |
+
+It exits with status 2 and a reason when the server would not fit.
+
+## maid mcp
+
+Serves maid over MCP on stdio. See [MCP.md](MCP.md).

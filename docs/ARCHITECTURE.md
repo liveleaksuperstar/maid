@@ -1,0 +1,245 @@
+# Architecture
+
+maid dissects one binary at a time. A coordinator splits the binary into small tasks on a
+kanban board, workers with fixed roles do the tasks, a verifier checks every result, and the
+run stops only when a coverage rule written in code says everything has been explained. Each
+claim in the report cites tool output that code has checked.
+
+Three ideas shape the design:
+
+1. **Tools think, the model interprets.** Disassembly, call graphs, branch conditions,
+   strings, structure fields and signatures are computed by code. The rules write every
+   mechanical fact first. The model only adds interpretation (what a function is for, what a
+   branch means), and is shown the proven facts as evidence it can cite.
+2. **Citations are data.** A claim is a JSON object with evidence IDs and exact quotes. Code
+   checks every quote against the stored tool output before the claim is accepted.
+3. **Small context by construction.** Each task carries about 4K tokens of evidence, so a
+   4B or 9B model on a laptop or an 8 GB GPU is enough.
+
+```
+                 binary file
+                     │
+                     ▼
+   ┌───────────── Binary (binary.py, macho.py, coff.py, inflate.py) ─────────────┐
+   │ load PE/ELF/Mach-O/COFF, cut padding, sections, symbols, imports, decoding  │
+   └──────────────────────────────────────────────────────────────────────────────┘
+                     │
+                     ▼
+   Tools (tools.py) ──every call──► EvidenceStore (evidence.py, SQLite, ev:IDs)
+                     │                         ▲
+                     ▼                         │ quotes checked against
+   Coordinator ──► Board (board.py) ◄──► Workers (worker.py) ──► Validator (validator.py)
+   (coordinator.py)    kanban states          │  rules (heuristic.py)
+                     │                        │  model (llm.py, agent.py)
+                     ▼                        ▼
+               Coverage (coverage.py)    Verifier (verify.py) + judge model
+                     │
+                     ▼
+               Report (report.py): report.md, report.json, evidence/
+```
+
+## The binary
+
+`Binary` (binary.py) loads the file and offers sections, symbols, imports, exports, address
+reads and x86 decoding with iced-x86. Loaders: ELF (pyelftools), PE (pefile), Mach-O
+(macho.py, thin and fat) and COFF objects (coff.py). Function starts come from symbols, unwind
+and function-start tables (`.eh_frame`, `.pdata`, `LC_FUNCTION_STARTS`), call targets, code
+and data pointers, relocations and Go's pclntab (gopclntab.py).
+
+Files larger than the 256 MiB limit are read in blocks by inflate.py. Runs of one repeated
+byte of 8 MiB or more are padding; the file is loaded up to the padding, and any content after
+it (up to 32 MiB) is kept as "islands". The sha256 is always of the whole file. See
+[FORMATS.md](FORMATS.md).
+
+## Evidence
+
+Every tool call writes an append-only, content-addressed record: tool name, version,
+arguments, the address range it covers, the text shown to the model, and a structured result.
+Records are identified as `ev:` followed by 12 hex digits. The same call with the same inputs
+gives the same ID. `maid evidence --db DB ev:...` prints a record. The report writes each
+cited record to `evidence/` and links every citation to it. The tools are listed in
+[TOOLS.md](TOOLS.md).
+
+## The board
+
+All state lives in one SQLite file: tasks, transitions, threads, evidence, inventory and
+metadata.
+
+```
+ Backlog ──claim──► In progress ──submit──► Review ──approve──► Done
+    ▲                   │                     │
+    └── release / give back / lease expired ◄─┴── reject (with reasons, rework)
+                        └──► Blocked (out of attempts or rework rounds)
+```
+
+- Every transition is a compare-and-set inside `BEGIN IMMEDIATE`, on the expected state and
+  holder. A stale worker's write fails with `Conflict` instead of overwriting someone else's.
+- `UNIQUE(kind, key)`: functions and regions are keyed by start address, so the same code is
+  never two tasks.
+- Leases: a worker heartbeats while it works. If it dies, the task returns to the Backlog when
+  the lease expires.
+- Four-eyes rule: a reviewer never reviews its own task.
+- Dependencies: a task can be claimed only when its dependencies are Done.
+- Bounded retries: 3 attempts or 2 rejected reviews, then Blocked.
+- Recovery: `giveback` returns a task without using an attempt (model server down);
+  `unreview` returns a review; `recover` returns everything a dead process held (`--resume`).
+
+Tests race 16 threads and 4 processes for the same tasks.
+
+## The task graph
+
+```
+triage ──► sweep ──► func (one per function)  ─┐
+       ├─► strings                              ├─► rollup
+       ├─► imports                              │
+       └─► (sweep) region (one per non-function byte range), data (one per global) ─┘
+```
+
+| Role | Task kinds | Default instances |
+|---|---|---|
+| triage | triage, rollup | 1 |
+| disasm | sweep, region | 1 |
+| strings | strings, imports, data | 1 |
+| function | func | 3 |
+| verify | any task in Review | 2 |
+
+The coordinator is the only component that creates tasks. It seeds the triage task, reacts
+when tasks reach Done (the sweep's inventory becomes func, region and data tasks), reaps
+expired leases, adds the rollup when everything else is done, and checks coverage. When the
+model server reports one slot, maid runs one function worker so requests do not queue.
+
+## A worker's step
+
+For each task the worker:
+
+1. gathers the evidence its kind needs (roles.py): for a function, the disassembly of its
+   range, its control-flow view, references to it, signature hits, and its callees' verified
+   notes;
+2. runs the rules (heuristic.py). They write the facts: calls, references, strings, branch
+   conditions, switch tables, structure fields, pointer hand-offs between functions, likely
+   indirect callees, packing and padding signals;
+3. if a model is configured and the kind is not rules-only (sweep, strings, imports and data
+   are), it records the rules' claims as one citable `rules.proven` record and asks the model
+   for up to 4 interpretive claims (behavior, identity, hypothesis);
+4. validates every claim and gives a rejected one a single repair round;
+5. posts evidence, claims, rejections and errors to the task's thread and submits it.
+
+The model's reply must match a JSON schema built from live state: either a tool call from a
+fixed list, or a batch of claims whose `ev` fields are restricted to the evidence IDs the task
+holds. Before validation, code drops claims that repeat or paraphrase a proven claim, or that
+only narrate a single instruction, and moves a cite whose quote sits in a different record of
+the task's working set to that record.
+
+## The validator
+
+validator.py checks each claim:
+
+| Rule | Check |
+|---|---|
+| 0 | shape: kind, confidence, 1 to 8 cites |
+| 1 | every cited record exists |
+| 2 | a cited address is inside the record's range |
+| 3 | the quote is in the record, and on the line for that address |
+| 4 | every address, `sub_XXXX`, quoted string, `name` and `name@plt` in the claim text appears in the cited records |
+| 5 | an `identity` claim needs a signature hit or two code records, or it becomes a `hypothesis` |
+| 6 | bindings: "X at 0xADDR" needs X on the cited line for 0xADDR, and "calls X" needs a cited call or jump line naming X |
+
+## Verification and the judge
+
+A task moves from Review to Done only if, for its latest attempt, it has an accepted claim;
+every claim passes the validator again against a fresh read of the store; a func or region
+task cites evidence inside its range and its disassembly covers every byte of it; and the
+judge does not dispute it.
+
+The judge is an entailment check: given a claim and its cited evidence, does the evidence
+support it? By default (`--judge interpretive`) it reads only the model's interpretive claims,
+since the rules' claims are derived by code from the lines they cite. All of a task's claims
+go to the judge in one call. With `--judge-endpoint` a second model judges, so the author
+never grades itself. A disputed claim is shown struck through in the report and never becomes
+a note.
+
+Approved claims become `note.write` evidence. Callers cite their callees' notes, and the
+rollup cites everything, so understanding builds from the leaves up.
+
+## Coverage: when is the binary fully dissected?
+
+| # | Condition |
+|---|---|
+| C1 | triage, sweep, strings and imports are Done |
+| C2 | the inventory partitions every executable byte |
+| C3 | every function in the inventory is Done |
+| C4 | every executable byte lies in a Done func or region task |
+| C5 | the rollup is Done |
+| C6 | no task is Blocked |
+| C7 | every data object that code refers to is Done |
+
+A run ends `complete` when all hold, `stalled` when only Blocked work remains (the report
+lists it), or `timeout`.
+
+## Models and memory
+
+llm.py talks to any OpenAI-compatible server with JSON-schema constrained output and thinking
+turned off. Transient failures (connection refused, timeout, 5xx such as a server still
+loading) are retried, then reported as `ModelUnavailable`. `FallbackModel` tries a second
+server while the first is down. `maid serve` (serve.py) starts llama-server only inside a
+memory budget, under a hard cap. See [MODELS.md](MODELS.md).
+
+## Error recovery
+
+| Failure | What happens |
+|---|---|
+| Model server down or restarting | Retried for about 15 s, then the task is given back without using an attempt, and workers wait. A fallback server answers if configured. After `--model-wait` seconds the run goes on with the rules alone, marks those tasks as degraded, and probes the model every 30 s. |
+| Judge unreachable | The review goes back to the queue. It is never approved unjudged while the outage is young. Once degraded, it is reviewed without the judge and marked. |
+| Bad model reply (invalid JSON, cut off) | A cut-off reply is asked again with twice the token budget. Otherwise the step counts as a tool error and the task goes on. |
+| Worker exception | The task is given back (attempts apply) and the error goes into its thread. A verifier gives its review back at once. |
+| Worker dies silently | Its lease expires and the coordinator returns the task. |
+| Whole run killed (crash, reboot, OOM) | `maid run --resume` checks the board belongs to the same binary, returns every claim and review the dead process held, and continues. Done work stays done. `--retry-blocked` gives blocked tasks another try. |
+| Model server out of memory | Prevented by `maid serve`: a memory budget, a 512 MiB prompt cache and a per-server `MemoryMax`, so only the server can be killed. |
+
+## The report
+
+`report.md` and `report.json` list coverage, then every task's verified claims with their
+citations, disputed claims struck through, a table of shared structures (field offsets pooled
+across functions that hand the same pointer on), and a table of demangled C++ names.
+
+## Memory safety
+
+maid is Python, and every dependency that reads the untrusted file is pure Python (pyelftools,
+pefile, maid's own Mach-O, COFF, demangler and pclntab parsers) or Rust (iced-x86). There is
+no ctypes, cffi, mmap, pickle, eval or C disassembler, and the target is never executed. The
+only process maid starts is the user's own llama-server, from `maid serve`.
+tests/test_memory_safety.py enforces all of this.
+
+## Source layout
+
+| Module | Purpose |
+|---|---|
+| binary.py | loaders, sections, symbols, decoding, function starts |
+| inflate.py | padding runs, cutting inflated files |
+| macho.py, coff.py | Mach-O and COFF object loaders |
+| gopclntab.py | Go function names from pclntab |
+| cfg.py, jumptables.py | basic blocks, branch conditions, switch tables |
+| demangle.py, msvc_demangle.py | Itanium and MSVC demanglers |
+| sigs.py, capabilities.py, runtime.py | constant signatures, import capabilities, C runtime stubs |
+| tools.py | evidence tools |
+| evidence.py | the evidence store |
+| db.py | SQLite schema, transactions, metadata |
+| decompiled.py | import of a decompiler's export as `func.decompile` evidence |
+| inventory.py | functions, regions and data objects that partition the binary |
+| heuristic.py | the rules |
+| agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
+| llm.py | model backends, retries, fallback |
+| validator.py | citation rules |
+| board.py | the kanban board |
+| roles.py | roles, task kinds, evidence per kind |
+| worker.py | workers, outage handling |
+| verify.py | review and judging |
+| coordinator.py | the task graph and main loop |
+| coverage.py | the stopping rule |
+| report.py | Markdown and JSON report, shared structures |
+| evaluate.py, fieldcheck.py | scoring against answer keys and DWARF |
+| serve.py | memory-safe llama-server launcher |
+| mcp_server.py | MCP server |
+| cli.py | command line |
+
+Every design decision and the measurements behind it are in [DECISIONS.md](DECISIONS.md).

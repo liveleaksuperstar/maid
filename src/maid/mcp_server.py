@@ -25,7 +25,7 @@ from .coverage import compute
 from .db import connect
 from .evidence import EvidenceStore
 from .heuristic import HeuristicModel
-from .llm import OpenAICompatModel
+from .llm import FallbackModel, OpenAICompatModel
 from .report import collect, markdown
 from .tools import TOOL_SPECS, ToolError, Tools
 from .validator import Validator
@@ -67,7 +67,8 @@ class Server:
     def _register(self) -> None:
         bin_arg = {"binary": {"type": "string", "description": "sha256 prefix of an opened binary; "
                                                                 "defaults to the last one opened"}}
-        self._tool("maid_open", "Open a PE, ELF or Mach-O (x86/x86-64) file for analysis. Read-only; never executed.",
+        self._tool("maid_open", "Open a PE, ELF, Mach-O or COFF object (x86/x86-64) for analysis. Read-only; never executed. "
+                   "Files inflated with padding past the size limit are cut at the padding.",
                    {"path": {"type": "string", "description": "path to the binary"}}, ["path"], self.open)
         self._tool("maid_tool",
                    "Run one evidence tool. Returns evidence IDs with previews; cite these IDs in claims. Tools: "
@@ -93,7 +94,14 @@ class Server:
                               "description": "entailment check; default interpretive with a real model"},
                     "judge_endpoint": {"type": "string", "description": "a second model that judges claims"},
                     "judge_model_name": {"type": "string"},
-                    "resume": {"type": "boolean"}}, [], self.dissect)
+                    "fallback_endpoint": {"type": "string",
+                                          "description": "a second server used while the first is unavailable"},
+                    "fallback_model_name": {"type": "string"},
+                    "model_wait": {"type": "number",
+                                   "description": "seconds to wait for an unavailable model before going on "
+                                                  "with the rules alone (default 600)"},
+                    "resume": {"type": "boolean", "description": "continue the existing board"},
+                    "retry_blocked": {"type": "boolean"}}, [], self.dissect)
         self._tool("maid_board", "Show the kanban board (tasks per state) and coverage.",
                    {**bin_arg, "limit": {"type": "integer"}}, [], self.board)
         self._tool("maid_thread", "Show one task's thread: evidence, claims, rejections, reviews.",
@@ -163,8 +171,15 @@ class Server:
                                                                              "http://127.0.0.1:8080/v1"),
                                       args.get("model_name") or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
                                       os.environ.get("MAID_API_KEY"))
+            if args.get("fallback_endpoint"):
+                model = FallbackModel([model, OpenAICompatModel(
+                    args["fallback_endpoint"], args.get("fallback_model_name") or args.get("model_name")
+                    or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
+                    os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"))])
         else:
             model = HeuristicModel()
+        if args.get("resume") and os.path.exists(s.db_path):
+            Board(s.con).recover(retry_blocked=bool(args.get("retry_blocked")))
         judge_model = None
         if args.get("judge_endpoint") or args.get("judge_model_name"):
             judge_model = OpenAICompatModel(
@@ -175,7 +190,8 @@ class Server:
         workers = {k: int(v) for k, v in (args.get("workers") or {}).items()}
         coord = Coordinator(s.db_path, s.binary, model, workers, timeout=args.get("timeout"),
                             strict=args.get("judge") or ("interpretive" if args.get("model") == "openai" else "off"),
-                            log=lambda *_: None, judge_model=judge_model)
+                            log=lambda *_: None, judge_model=judge_model,
+                            model_wait=float(args.get("model_wait") or 600))
         res = coord.run()
         return {"status": res.status, "elapsed_s": round(res.elapsed, 2), "coverage": res.coverage.as_dict()}
 

@@ -1,0 +1,32 @@
+# Evidence tools
+
+Every claim cites the output of these tools. Each call is stored as an evidence record
+(`ev:` + 12 hex digits) with the text shown to the model and a structured result. Workers
+call them through roles.py, a model calls them by name with arguments checked against a
+schema, and MCP clients call them with `maid_tool`. Addresses are `0x` hex strings.
+
+| Tool | Arguments | Output |
+|---|---|---|
+| `bin.info` | none | format, architecture, file type, sha256, entry point, size, and every section with address, size, flags and entropy |
+| `file.layout` | none | size on disk and bytes loaded, runs of padding, islands of content after the padding (entropy, magic), sections cut at the padding, the PE overlay, and every PE resource (type/name/language, offset, size, entropy, magic) |
+| `imports.list` | none | imported functions with their PLT stub or import slot, and exports, with totals |
+| `func.list` | none | the inventory: every function (start, end, size, section, how it was found) and every non-function region, with totals |
+| `strings.find` | `section`, `page` | printable strings with addresses, paged |
+| `disasm.range` | `start`, `end` | disassembly, paged. Calls, references and jumps are annotated with names (`<sub_401000>`, `<strcmp@plt>`, `<sig:AES_SBOX>`), strings, function-pointer tables and virtual-call candidates |
+| `cfg.view` | `addr` | the function containing addr as basic blocks, each ending in its branch condition ("if (eax != 0) goto B3 at 0x... else B2 at 0x..."), switch tables included |
+| `xrefs.to` | `addr` | every instruction that calls, jumps to or references addr, with the function it is in |
+| `sig.match` | `start`, `end` (optional) | known-algorithm constants found in the file or the range: AES S-boxes and T-tables, SHA-1/256/512, MD5, CRC-32, Blowfish, ChaCha/Salsa, TEA, Base64, FNV, UPX |
+| `data.read` | `addr`, `size` (1 to 256) | a hex and ASCII dump, headed with the object's name, and the names of any pointers in it |
+
+Records written by maid itself, not callable by a model:
+
+| Record | Written by | Content |
+|---|---|---|
+| `rules.proven` | worker | the claims the rules proved for a task, so the model can cite what it builds on |
+| `note.write` | verifier | a task's approved claims, cited by callers and the rollup |
+| `func.decompile` | `--decompiled` | a decompiler's C for one function (Ghidra export) |
+
+## Magic values in file.layout
+
+`MZ+PE` (an MZ header whose `e_lfanew` points to a PE signature), `MZ`, `ELF`, `ZIP`, `GZIP`,
+`7Z`, `RAR`, `CAB`, `PNG`, or `-` for none of these.
