@@ -101,6 +101,18 @@ def cmd_worker(args) -> int:
     return 0
 
 
+def cmd_eval(args) -> int:
+    from .evaluate import score
+
+    rc = 0
+    if not args.db:
+        rc = cmd_run(argparse.Namespace(**{**vars(args), "binary": args.stripped, "db": None}))
+    db = args.db or os.path.join(args.out, "maid.db")
+    s = score(connect(db), args.truth)
+    print(json.dumps(s.as_dict(), indent=2))
+    return rc
+
+
 def cmd_evidence(args) -> int:
     con = connect(args.db)
     sha = con.execute("SELECT v FROM meta WHERE k='sha256'").fetchone()
@@ -161,6 +173,18 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--name")
     model_opts(w)
     w.set_defaults(fn=cmd_worker)
+
+    ev = sub.add_parser("eval", help="dissect a stripped build and score it against the unstripped build")
+    ev.add_argument("stripped")
+    ev.add_argument("truth", help="the same program built with symbols")
+    ev.add_argument("--out", default="maid-eval")
+    ev.add_argument("--db", help="score an existing run instead of running again")
+    ev.add_argument("--workers")
+    ev.add_argument("--timeout", type=float)
+    ev.add_argument("--quiet", action="store_true", default=True)
+    ev.add_argument("--resume", action="store_true")
+    model_opts(ev)
+    ev.set_defaults(fn=cmd_eval)
 
     e = sub.add_parser("evidence", help="print one evidence record (reopen a citation)")
     e.add_argument("--db", required=True)

@@ -148,3 +148,17 @@ def test_signatures_back_identity_claims(tmp_path):
     identity = [cl for t in data["tasks"] if t["kind"] == "func" for cl in t["claims"] if cl["kind"] == "identity"]
     assert any("AES_SBOX" in cl["claim"] for cl in identity)
     assert any("TEA_DELTA" in cl["claim"] for cl in identity)
+
+
+def test_eval_against_answer_key(elf_pair, tmp_path, capsys):
+    out = str(tmp_path / "ev")
+    assert cli(["eval", elf_pair[1], elf_pair[0], "--out", out]) == 0
+    assert '"boundary_recall"' in capsys.readouterr().out
+    from maid.db import connect
+    from maid.evaluate import score
+
+    s = score(connect(os.path.join(out, "maid.db")), elf_pair[0]).as_dict()
+    assert s["boundary_recall"] == 1.0
+    assert s["boundary_precision"] >= 0.9
+    assert s["call_graph_recall"] == 1.0  # main->check_password, main->greet, greet->checksum, ...
+    assert s["citation_validity"] == 1.0

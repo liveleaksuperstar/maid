@@ -32,6 +32,26 @@ maid run ./some-binary --model openai --endpoint http://127.0.0.1:8080/v1 --mode
 maid run ./some-binary --model openai --strict     # also run the yes/no entailment judge in review
 ```
 
+## Evaluation
+
+Score maid against an answer key: a stripped build and the same build with symbols.
+
+```bash
+gcc -O2 -o prog prog.c && cp prog prog.stripped && strip prog.stripped
+maid eval prog.stripped prog                       # heuristic baseline
+maid eval prog.stripped prog --model openai        # the local model on the same tools
+```
+
+It reports function-boundary precision and recall, exact-range rate, call-graph recall
+from verified claims, citation validity (accepted / emitted claims), model steps and
+reworked tasks. On `tests/fixtures/sample.c` the offline baseline gets recall 1.0,
+precision 0.92, exact ranges 1.0, call-graph recall 1.0 and citation validity 1.0.
+
+## Ghidra
+
+`integrations/ghidra/maid_import.py` imports a report into Ghidra as plate comments with
+citations, and applies proposed names to auto-named functions. See its README.
+
 ## MCP server and plugin
 
 `maid mcp` serves maid over MCP (stdio). Tools: `maid_open`, `maid_tool` (the evidence
@@ -213,7 +233,8 @@ src/maid/
   verify.py      independent review
   coordinator.py task graph and the main loop
   coverage.py    the stopping rule
-  report.py      Markdown and JSON report
+  report.py      Markdown and JSON report, linked evidence files
+  evaluate.py    scoring against an unstripped answer key
   cli.py         command line
 ```
 

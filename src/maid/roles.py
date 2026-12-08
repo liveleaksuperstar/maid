@@ -57,7 +57,8 @@ KINDS: dict[str, KindSpec] = {
     ),
     "func": KindSpec(
         lambda t: (f"Explain function {t['payload'].get('name')} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
-                   "calls, which strings and data it uses, who calls it, and what it most likely does."),
+                   "calls, which strings and data it uses, who calls it, and what it most likely does. If the "
+                   "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim."),
         lambda tools, t: tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t),
         ("disasm.range", "xrefs.to", "data.read", "strings.find", "sig.match"),
     ),
