@@ -42,19 +42,22 @@ def test_a_pipe_is_not_a_terminal(tmp_path):
     assert Terminal(str(f)).ask("Type 123456: ") is None
 
 
+URL = "https://example.org/v1"
+
+
 def test_grant_is_scoped_single_use_and_unforgeable():
-    authority.grant("remote-endpoint", User())
+    authority.grant("remote-endpoint", User(), for_=URL)
     with pytest.raises(Refused):
         require_user("delete-data", "rm run", NoTerminal())  # another action
-    require_user("remote-endpoint", "judge at example.org", NoTerminal())  # the grant
+    require_user("remote-endpoint", "judge at example.org", NoTerminal(), for_=URL)  # the grant
     with pytest.raises(Refused):
-        require_user("remote-endpoint", "again", NoTerminal())  # used up
-    authority.grant("remote-endpoint", User())
+        require_user("remote-endpoint", "again", NoTerminal(), for_=URL)  # used up
+    authority.grant("remote-endpoint", User(), for_=URL)
     grants = json.load(open(os.path.join(authority._state_dir(), "grants.json")))
     grants[0]["expires"] += 3600  # a model editing the file to extend it breaks the signature
     json.dump(grants, open(os.path.join(authority._state_dir(), "grants.json"), "w"))
     with pytest.raises(Refused):
-        require_user("remote-endpoint", "forged", NoTerminal())
+        require_user("remote-endpoint", "forged", NoTerminal(), for_=URL)
 
 
 def test_audit_log_shows_tampering():
@@ -174,3 +177,81 @@ def test_a_model_that_obeys_the_sample_gets_nothing_through(inject_exe, tmp_path
     res = run_agent(ctx, Obeys(), Validator(store, b.known_names()))
     assert not res.accepted, res.accepted
     assert len(res.dropped) == 2 and res.tool_errors and "not offered" in res.tool_errors[0]
+
+
+def test_endpoint_grant_names_its_url():
+    """S6: a grant for one endpoint does not send the sample's evidence to another."""
+    with pytest.raises(ValueError):
+        authority.grant("remote-endpoint", User())  # no --for
+    authority.grant("remote-endpoint", User(), for_=URL)
+    with pytest.raises(Refused):
+        require_user("remote-endpoint", "judge", NoTerminal(), for_="https://evil.example/v1")
+    with pytest.raises(Refused):
+        require_user("remote-endpoint", "judge", NoTerminal())  # unscoped request
+    require_user("remote-endpoint", "judge", NoTerminal(), for_=URL + "/")  # the same URL, spelled with a slash
+
+
+def test_truncated_audit_log_is_detected():
+    for k in range(4):
+        authority.audit("requested", "delete-data", f"run {k}", "code")
+    assert authority.verify_audit() == (4, [])
+    path = authority.audit_path()
+    lines = open(path).read().splitlines()
+    open(path, "w").write("\n".join(lines[:2]) + "\n")  # the newest two removed: no link breaks
+    n, problems = authority.verify_audit()
+    assert n == 2 and any("removed" in p for p in problems)
+
+
+def _append_many(k):
+    from maid import authority as a
+    for i in range(200):
+        a.audit("requested", "delete-data", f"proc {k} entry {i}", "code")
+
+
+def test_concurrent_appends_keep_the_chain():
+    import multiprocessing
+    ctx = multiprocessing.get_context("spawn")
+    procs = [ctx.Process(target=_append_many, args=(k,)) for k in range(4)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(60)
+        assert p.exitcode == 0
+    assert authority.verify_audit() == (800, [])
+
+
+def _spend(_):
+    from maid import authority as a
+    return a._use_grant("delete-data")
+
+
+def test_a_grant_is_spent_once_across_processes():
+    authority.grant("delete-data", User())
+    import multiprocessing
+    with multiprocessing.get_context("spawn").Pool(4) as pool:
+        assert sorted(pool.map(_spend, range(8))) == [False] * 7 + [True]
+
+
+def test_local_means_every_address_is_loopback():
+    fake = lambda addrs: (lambda host, port: [(0, 0, 0, "", (a, 0)) for a in addrs])
+    assert authority.is_local("http://127.0.0.1:8080/v1")
+    assert authority.is_local("http://[::1]:8080/v1")
+    assert authority.is_local("http://localhost:8080/v1", resolve=fake(["127.0.0.1", "::1"]))
+    assert not authority.is_local("http://x.localhost:8080/v1", resolve=fake(["203.0.113.5"]))
+    assert not authority.is_local("http://both.test/v1", resolve=fake(["127.0.0.1", "203.0.113.5"]))
+    assert not authority.is_local("http://192.168.1.10:8080/v1")
+
+
+def test_model_server_redirect_is_refused():
+    from maid.llm import ModelError, OpenAICompatModel
+
+    class Redirect:
+        status_code, is_redirect = 307, True
+
+    m = OpenAICompatModel("http://127.0.0.1:9/v1")
+    assert m.session.trust_env is False  # no proxy from the environment between maid and a local server
+    seen = {}
+    m.session.post = lambda *a, **k: (seen.update(k), Redirect())[1]
+    with pytest.raises(ModelError, match="redirected"):
+        m._post({})
+    assert seen["allow_redirects"] is False

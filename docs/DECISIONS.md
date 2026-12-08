@@ -628,6 +628,13 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   dissection runs in a background thread and `maid_board` reports it; large JSON results are
   cut inside their lists; `maid_close`, at most four open binaries, and an optional
   `MAID_ROOTS` allowlist for `maid_open`.
+- **S6.** A `remote-endpoint` grant names its URL (`maid grant remote-endpoint --for URL`) and
+  serves only that URL; an unscoped grant never serves a scoped action. Grants are spent and the
+  audit log appended under an flock on `state.lock`, so two processes cannot both spend one grant
+  (tested with 8 racing processes) or fork the chain (4 x 200 concurrent appends verify clean).
+  `audit.head` holds the newest hash and the count, so removing entries from the end is reported.
+  "Local" means every resolved address is loopback (`x.localhost` is resolved, not trusted), a
+  local model session ignores proxy variables, and model calls refuse redirects.
 
 - **V1.** Validator weak points. (1) Bare names: an identifier-shaped word that is a known
   symbol or a capability API, or any known name after "calls"/"imports"/"via", must be in the
