@@ -61,6 +61,13 @@ design is the doc *Small-model RE toolkit: architecture and design*.
 15. **Runtime stubs ate model time.** gcc/glibc start-up stubs are named by rule from the import
     each references, _start yields main, and the model skips them. i386 PIC code now resolves
     GOT-relative references (get-PC thunk tracking), so 32-bit PIE strings and imports show.
+16. **Branch logic read by code.** Run 5 misread which path of main prints usage. A cfg.view tool
+    writes each conditional jump as a condition (`cmp edi, 1; jle` -> `if (edi <= 1) goto B4`)
+    and each call with the strings loaded before it; rules turn each branch into a claim.
+17. **COFF objects** (.obj, x86 and x86-64): own pure-Python parser, sections laid out like a
+    linker, relocations resolved; object disassembly now shows linked addresses, not the
+    placeholders in the unrelocated fields.
+18. **A per-callee JSON scan** made sqlite3 take 86 s; a partial expression index brings it to 26 s.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -80,5 +87,5 @@ usage), which the judge only partly catches; a decompiler view would help.
 ## Open items
 
 - A decompiler adapter (Ghidra headless) for richer function claims.
-- COFF `.obj` support; section-relative relocations in Mach-O objects.
+- Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries) and the 4B model.

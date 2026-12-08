@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import iced_x86 as ix
 import pefile
 
-from . import macho, sigs
+from . import coff, macho, sigs
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -148,10 +148,12 @@ class Binary:
         self._inv_lock = threading.Lock()
         self._xrefs: dict[int, list[Insn]] | None = None
         loader = next((ld for magic, ld in LOADERS if data.startswith(magic)), None)
+        if loader is None and coff.looks_like(data):
+            loader = _load_coff
         if loader is _load_macho and data.startswith(b"\xca\xfe\xba\xbe") and not macho.is_fat(data):
             loader = None  # a Java class file, not a universal binary
         if loader is None:
-            raise UnsupportedBinary("unknown format (supported: ELF, PE, Mach-O)")
+            raise UnsupportedBinary("unknown format (supported: ELF, PE, Mach-O, COFF objects)")
         try:
             loader(self)
         except UnsupportedBinary:
@@ -358,7 +360,7 @@ class Binary:
     def data_pointers(self) -> set[int]:
         """Pointer-sized values stored in non-executable sections, plus relative relocation targets."""
         out = set(self.reloc_targets)
-        if self.file_type == "MH_OBJECT":  # unlinked: pointers live in relocations, raw values are offsets
+        if self.file_type in ("MH_OBJECT", "COFF_OBJ"):  # unlinked: pointers live in relocations, raw values are offsets
             return out
         size = self.bitness // 8
         lowest = min((s.addr for s in self.exec_sections), default=0)
@@ -451,17 +453,22 @@ class Binary:
                         refs.append((known + disp) & 0xFFFFFFFF)
                 self._track_pic(ins, prev, pic, info)
             prev = ins
+            text = fmt.format(ins)
             if self.reloc_ptrs:  # an object file: the field holds a placeholder until linked
                 for a in range(ins.ip, ins.ip + ins.len):
                     if a in self.reloc_ptrs:
                         val, pcrel = self.reloc_ptrs[a]
                         t = (val + (ins.ip + ins.len - a)) & _MASK64 if pcrel else val
                         if flow in ("call", "jump", "cjump") and ins.near_branch_target:
-                            target = t
+                            placeholder, target = ins.near_branch_target, t
+                        elif ins.is_ip_rel_memory_operand:
+                            placeholder, refs = ins.ip_rel_memory_address, [t]
                         else:
+                            raw = self.read(a, 4)
+                            placeholder = int.from_bytes(raw, "little") if len(raw) == 4 else None
                             refs = [t]
+                        text = _show_linked(text, placeholder, t)
                         break
-            text = fmt.format(ins)
             out.append(Insn(ins.ip, ins.len, text, fmt.format_mnemonic(ins), flow, target or None, refs,
                             _is_padding(ins), tuple(imms)))
         return out
@@ -661,8 +668,25 @@ def _utf16_runs(buf: bytes):
 
 
 # Format and decoder registries: add a loader (magic bytes -> method) or a decoder to extend.
+def _show_linked(text: str, placeholder: int | None, value: int) -> str:
+    """Write the resolved address where the disassembly shows a relocation's placeholder."""
+    if placeholder is None or " " not in text:
+        return text
+    mnem, ops = text.split(" ", 1)
+    for tok in (f"{placeholder:#x}", str(placeholder)) if placeholder < 10 else (f"{placeholder:#x}",):
+        k = ops.rfind(tok)
+        if k >= 0 and (k + len(tok) == len(ops) or not ops[k + len(tok)].isalnum()) \
+                and (k == 0 or not ops[k - 1].isalnum()):
+            return f"{mnem} {ops[:k]}{value:#x}{ops[k + len(tok):]}"
+    return text
+
+
 def _load_macho(b: Binary) -> None:
     macho.load(b)
+
+
+def _load_coff(b: Binary) -> None:
+    coff.load(b)
 
 
 STUB_SECTIONS = ("__stubs", "__stub_helper", "__auth_stubs", "__symbol_stub", "__symbol_stub1")

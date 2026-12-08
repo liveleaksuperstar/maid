@@ -150,3 +150,36 @@ def test_elf32_stripped_matches_answer_key(tmp_path):
     assert '"hunter2-maid"' in md and "strcmp@plt" in md
     assert f"sub_{main:x} is probably main" in md
     assert "runtime stub register_tm_clones" in md
+
+
+@pytest.mark.parametrize("triple", ["x86_64-pc-windows-msvc", "i686-pc-windows-msvc"])
+def test_coff_objects_from_clang(tmp_path, triple):
+    if shutil.which("clang") is None:
+        pytest.skip("clang not available")
+    src = os.path.join(os.path.dirname(__file__), "fixtures", "sample.c")
+    out = str(tmp_path / "s.obj")
+    r = subprocess.run(["clang", "-target", triple, "-O1", "-fno-inline", "-c", src, "-o", out], capture_output=True)
+    if r.returncode:
+        pytest.skip("clang cannot target COFF here")
+    b = Binary(out)
+    assert b.format == "COFF" and b.file_type == "COFF_OBJ"
+    names = {n.lstrip("_") for n, _ in b.symbols.values()}
+    assert {"main", "check_password", "greet", "checksum"} <= names
+    c, res = dissect(out, tmp_path)
+    assert res.status == "complete" and res.coverage.functions_total == 4
+    md = markdown(collect(c.con))
+    assert '"hunter2-maid"' in md and "strcmp@reloc" in md and "DJB2_HASH" in md
+
+
+def test_coff_lookalike_garbage_is_rejected(tmp_path):
+    import struct
+
+    from maid.binary import UnsupportedBinary
+
+    bad = tmp_path / "bad.obj"
+    # plausible header, one section whose raw data points past the end of the file
+    hdr = struct.pack("<HHIIIHH", 0x8664, 1, 0, 60, 0, 0, 0)
+    sec = b".text\0\0\0" + struct.pack("<IIIIIIHHI", 0, 0, 0x1000, 0x7FFF0000, 0, 0, 0, 0, 0x60000020)
+    bad.write_bytes(hdr + sec)
+    with pytest.raises(UnsupportedBinary):
+        Binary(str(bad))

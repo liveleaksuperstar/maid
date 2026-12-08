@@ -6,8 +6,8 @@ independent verifier checks every result, and the loop stops only when a measura
 rule says the binary is fully dissected. Every claim in the report is cited to concrete tool
 output and checked by code, not by a model.
 
-Targets: **PE, ELF and Mach-O** (executables and libraries; ELF and Mach-O object files;
-fat Mach-O) on **x86 and x86-64**. COFF `.obj` files are not supported yet. Interfaces: an **MCP server** and **Claude Code plugin**, plus a CLI.
+Targets: **PE, ELF and Mach-O** (executables and libraries; ELF, Mach-O and COFF object
+files; fat Mach-O) on **x86 and x86-64**. Interfaces: an **MCP server** and **Claude Code plugin**, plus a CLI.
 
 It follows the design doc *Small-model RE toolkit: architecture and design*: tools think, the
 model routes and summarises; citations are data, not prose; small context by construction.
@@ -207,6 +207,7 @@ memory-safe:
 | pyelftools | ELF parsing | pure Python |
 | pefile | PE parsing | pure Python |
 | maid.macho | Mach-O parsing | pure Python (`struct`, bounds-checked) |
+| maid.coff | COFF object parsing | pure Python (`struct`, bounds-checked) |
 | iced-x86 | x86 / x86-64 decoding | Rust |
 | requests | talking to the model server | pure Python |
 
@@ -221,6 +222,10 @@ of that changes. (SQLite via Python's standard library stores only maid's own da
 src/maid/
   binary.py      format loaders (ELF, PE) and x86 decoding
   macho.py       Mach-O loader (thin, fat, executables, objects)
+  coff.py        COFF .obj loader
+  cfg.py         basic blocks and branch conditions (cfg.view)
+  capabilities.py  import names -> capabilities
+  runtime.py     C-runtime start-up stubs
   mcp_server.py  MCP server (stdio JSON-RPC)
   inventory.py   partition of executable bytes into functions and regions
   tools.py       tool adapters; each call writes evidence records
@@ -248,8 +253,8 @@ src/maid/
   post-padding starts. Without unwind data it can split a function at an aligned block
   after padding; every byte is still covered and verified.
 - Object files: ELF relocations (section-relative included) are resolved, so strings and
-  static calls are annotated; Mach-O objects resolve external calls only. COFF `.obj` is not
-  supported yet.
+  static calls are annotated; Mach-O objects resolve external calls only. COFF `.obj` files
+  (MSVC, clang-cl, mingw) are supported the same way as ELF objects.
 - No decompiler yet, so claims are about calls, strings, references, constants and structure.
 - Tested with Qwen3.5-9B (Q4_K_M) on the sample: complete in about 2 minutes, call-graph
   recall 1.0, every model claim pass citation checks (docs/DECISIONS.md has the runs).
