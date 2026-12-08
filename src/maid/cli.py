@@ -37,7 +37,18 @@ def _check_endpoints(args) -> None:
             _allow_remote(k.replace("_", "-"), getattr(args, k, None))
 
 
+def _votes(model, args):
+    """The judge's vote count travels with the model that judges (verify.judge_claims reads it)."""
+    if model is not None:
+        model.judge_votes = max(1, getattr(args, "judge_votes", 1) or 1)
+    return model
+
+
 def _model(args):
+    return _votes(_author_model(args), args)
+
+
+def _author_model(args):
     _check_endpoints(args)
     if args.model == "heuristic":
         return HeuristicModel()
@@ -56,8 +67,8 @@ def _judge_model(args):
     # the judge reads the claims and their evidence: its endpoint needs the same consent as any other,
     # including the primary endpoint when only --judge-model-name is given (judgebench, heuristic author)
     _allow_remote("judge-endpoint" if args.judge_endpoint else "endpoint", args.judge_endpoint or args.endpoint)
-    return OpenAICompatModel(args.judge_endpoint or args.endpoint, args.judge_model_name or args.model_name,
-                             os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
+    return _votes(OpenAICompatModel(args.judge_endpoint or args.endpoint, args.judge_model_name or args.model_name,
+                                    os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY")), args)
 
 
 def _synth_model(args):
@@ -92,7 +103,7 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "judge_endpoint", "judge_model_name",
+_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "judge_votes", "judge_endpoint", "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
 
 
@@ -455,6 +466,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--synth-endpoint", help="a larger model for the final summary only (the big-model pass); "
                                                  "needs your confirmation every run (maid grant big-model-pass)")
         sp.add_argument("--synth-model-name")
+        sp.add_argument("--judge-votes", type=int, default=int(os.environ.get("MAID_JUDGE_VOTES", "1")),
+                        help="ask the judge this many times (claims in another order) and strike a claim only "
+                             "when every answer disputes it (default 1, or $MAID_JUDGE_VOTES)")
         sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
                         help="OpenAI-compatible endpoint of a second model that judges claims")
         sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))

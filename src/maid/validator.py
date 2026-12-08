@@ -27,7 +27,8 @@ Rules, in order (from the design doc):
     cited for a claim about puts fails), and "calls X" needs a cited call or jump line naming X.
     Every entity can be in the evidence while the sentence still pairs them wrongly.
  7. Readings code can check: fs:[0x28] is named as the stack canary, not program data; "is not called"
-    cites an xrefs.to record with no references (data pointers count); "makes no calls" cites no call.
+    cites an xrefs.to record with no references (data pointers count); "makes no calls" cites no call;
+    "0x258 (400 seconds)" fails: a hex number and its decimal must agree.
 """
 
 from __future__ import annotations
@@ -69,6 +70,9 @@ NO_CALLS_RE = re.compile(r"(?i)\b(?:makes|has|with|making) no (?:direct |other |
                          r"\bwithout calling\b|\bcalls nothing\b|\bdoes not call any\b")
 
 
+# "0x258 (400 seconds)", "600 (0x258)": a hex number and the decimal the claim says it is
+HEX_DEC_RE = re.compile(r"\b(0x[0-9a-fA-F]+)\s*\(\s*(?:=\s*|i\.e\.\s*|about\s*)?(\d[\d,]*)(?![\d.x])")
+DEC_HEX_RE = re.compile(r"(?<![\w.])(\d[\d,]*)\s*\(\s*(0x[0-9a-fA-F]+)\s*\)")
 INDIRECT_CALL_RE = re.compile(r"^0x[0-9a-fA-F]+: call (?:(?:qword |dword )?(?:ptr )?\[|[re]?[a-z]{2}\b|r\d+\b)")
 
 
@@ -275,6 +279,12 @@ class Validator:
         if CANARY_RE.search(text) and not CANARY_WORDS_RE.search(text):
             errors.append("fs:[0x28] (gs:[0x14] on 32-bit) is the stack-protector canary the compiler inserts, not "
                           "input, a threshold or program data: call it the stack canary or leave it out")
+        for h, d in HEX_DEC_RE.findall(text) + [(h, d) for d, h in DEC_HEX_RE.findall(text)]:
+            v, said = int(h, 16), int(d.replace(",", ""))
+            # a conversion gone wrong is near the right value ("0x258 (400 seconds)"); a far one is
+            # another fact in brackets ("the table at 0x2004 (10 cases)")
+            if v != said and said and v and 0.25 <= said / v <= 4:
+                errors.append(f"{h} is {v} in decimal, not {d}")
         if NOT_CALLED_RE.search(text) and not any(
                 r["tool"] == "xrefs.to" and "total references=0" in r["text"] for r in recs):
             errors.append("a claim that nothing calls or uses a function must cite its xrefs.to record showing "

@@ -102,6 +102,40 @@ Measured so far without a model: the validator replay (change 3) on the baseline
 more false kept claims and 1 true one (36/49 kept true, 73%). Changes 1, 2, 4 and 5 need the GPU:
 a judge replay for 4, a new run and graded sample for all of them.
 
+## Iteration 2 (after PR 27's measurements)
+
+The PR 27 run kept 44 of 50 claims true (88%), but the 4B judge now struck more true claims than
+false ones (28 of 72 true, 22 of 28 false). Reading the 28 true claims it struck:
+
+- **The judge misread code the notes did not cover**: `lea eax, [rdi+rsi]` "computes an address,
+  not a sum"; djb2's `shl 5` then add "is h * 32, not h * 33"; `setne` read backwards.
+- **It argued against facts the rules had proven** (a djb2 signature, a call) because the facts
+  were in the task's `rules.proven` record, which the claim did not cite and the judge did not see.
+- **It disputed claims for detail they leave out** ("does not explicitly state 'user input'").
+- Judgebench agrees: the 4B catches 93 of 100 planted false claims but disputes 29 of 100 true
+  ones; the 9B disputes 7 and catches 40.
+
+The six false claims kept: 0x258 read as 400 seconds; opcode 3 (x3) read as doubling (the VM
+handler record carried no notes); a strcmp branch, an exit status and argc read wrongly; a
+switch called a divide-by-3 dispatcher.
+
+Changes:
+
+1. More notes: `lea r, [a+b]` as a sum with no memory read; `setcc` as 1 or 0 on its condition;
+   the decimal value of an immediate moved into an argument register or compared
+   (`{0x258 = 600}`); and the same notes inside `vm.handlers` lines.
+2. Validator: a hex number with a decimal in brackets must agree ("0x258 (400 seconds)" fails;
+   a far-off number such as "0x2004 (10 cases)" is another fact and passes).
+3. The judge sees the task's proven facts after the cited lines, and is told that proven facts,
+   signatures and the notes are correct and that a claim is disputed for what it gets wrong, not
+   for what it leaves out.
+4. `--judge-votes N`: the judge answers N times with the claims in other orders, and a claim is
+   struck only when every answer disputes it. Default 1 until the GPU replay shows whether 2 cuts
+   true claims struck without letting many false ones back.
+
+Measured without a model: the validator replay on the PR 27 bank strikes the "0x258 (400
+seconds)" claim and nothing true (44/49 kept true, 90%). Changes 1, 3 and 4 need the GPU.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
@@ -113,3 +147,4 @@ of the report would be misled by; "true struck" is what the gate threw away.
 | 2026-12-08 | replay: validator rule 7, recorded judge | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/49 (73%) | 13 | 60/100 (60%) | 27/40 | 24/60 |
 | 2026-12-08 | replay: new judge | qwen3.5-4b Q4_K_M | combo (42 functions) | 32/40 (80%) | 8 | 60/100 (60%) | 32/40 | 28/60 |
 | 2026-12-08 | PR 27 full run | qwen3.5-4b Q4_K_M | combo (42 functions) | 44/50 (88%) | 6 | 72/100 (72%) | 22/28 | 28/72 |
+| 2026-12-08 | replay on the PR 27 bank: hex/decimal check, recorded judge | qwen3.5-4b Q4_K_M | combo (42 functions) | 44/49 (90%) | 5 | 72/100 (72%) | 23/28 | 28/72 |

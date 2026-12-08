@@ -136,8 +136,12 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
                 r["replay_kept"], r["replay_why"] = True, ""
             continue
         ask.setdefault(r["task"], []).append((r, v.claim))
-    for _, group in sorted(ask.items()):
-        verdicts, reasons = judge_claims(store, judge, [c for _, c in group])
+    for task, group in sorted(ask.items()):
+        proven = [r["ev_id"] for r in con.execute(
+            "SELECT e.ev_id FROM evidence e JOIN tasks t ON t.id = json_extract(e.args, '$.task') "
+            "WHERE e.tool = 'rules.proven' AND e.sha = ? AND t.id = ? "
+            "AND json_extract(e.args, '$.attempt') = t.attempts", (store.sha, task))]
+        verdicts, reasons = judge_claims(store, judge, [c for _, c in group], proven)
         for (r, _), v, (why, line) in zip(group, verdicts, reasons):
             r["replay_kept"] = v is not False  # no verdict: review would not strike it
             r["replay_why"] = f"judge: {why}" if v is False else ""
