@@ -266,3 +266,27 @@ def test_function_pointer_table_dispatch(tmp_path):
             "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
         hit = [x for x in claims if "table of function pointers (`add`, `sub`)" in x]
         assert hit and hit[0].startswith("`dispatch`"), (bits, [x for x in claims if "table" in x])
+
+
+def test_virtual_calls_name_vtable_slots(tmp_path):
+    """x.name() through the vtable: the rules list what each vtable puts in that slot."""
+    if shutil.which("g++") is None:
+        pytest.skip("g++ not available")
+    seen = 0
+    for bits in ("-m64", "-m32"):
+        exe = str(tmp_path / f"shapes{bits}")
+        r = subprocess.run(["g++", bits, "-O1", "-o", exe, os.path.join(HERE, "fixtures", "shapes.cpp")],
+                           capture_output=True)
+        if r.returncode:
+            continue
+        sub = tmp_path / bits
+        sub.mkdir()
+        b, c, res = run(exe, sub, timeout=120)
+        assert res.status == "complete", res
+        claims = [r[0] for r in c.con.execute(
+            "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+        text = "\n".join(x for x in claims if "virtual call" in x)
+        assert "`_ZNK2Sq4areaEv`, `_ZNK2Ci4areaEv`" in text, (bits, text)
+        assert "`_ZNK2Sq4nameEv`, `_ZNK2Ci4nameEv`" in text, (bits, text)
+        seen += 1
+    assert seen

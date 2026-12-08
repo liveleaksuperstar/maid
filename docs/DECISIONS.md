@@ -96,7 +96,14 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     table's start. When a function uses such a table and then makes an indirect call, the rules
     add a medium-confidence hypothesis naming the table's functions as likely callees; these are
     not added to the call graph. sqlite3: 7 such dispatches. C++ vtables show as tables in
-    constructors; virtual calls through `[rax + K]` are not yet linked to them.
+    constructors; virtual calls through `[rax + K]` are linked in 27.
+27. **Virtual calls** (critique item 2, vtables): a code-pointer table whose address code stores
+    into memory is taken as a vtable being installed; entries the loader fills with imported
+    methods count (`name@got`). A `call [R + K]` right after `R` is loaded from memory is a
+    virtual call through slot K/width, annotated with what every vtable puts in that slot (at
+    most 8 candidates) and claimed as a medium-confidence hypothesis. Tested with g++ -m64/-m32;
+    on a Qt program (/usr/bin/assistant) 23 virtual calls are linked, run time unchanged. The
+    candidates are every class's entry for the slot, not narrowed by the object's type.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -149,6 +156,6 @@ Where it is still weak, most important first:
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
-- Virtual calls linked to vtables; a second-model judge; structure layouts.
+- Narrowing virtual-call candidates by the object's type; a second-model judge; structure layouts.
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

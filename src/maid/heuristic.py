@@ -17,6 +17,7 @@ LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
 NAME_RE = re.compile(r"<([^>]+)>")
 LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 TABLE_RE = re.compile(r"\{table: ([^}]+)\}")
+VIRTUAL_RE = re.compile(r"\{virtual slot (\d+): ([^}]+)\}")
 CALL_TARGET_RE = re.compile(r"^call 0x[0-9a-f]+$")
 HEADER_RE = re.compile(r"^; (function|region) (.+?) \[(0x[0-9a-f]+), (0x[0-9a-f]+)\)")
 MAX_CLAIMS = 24
@@ -181,7 +182,7 @@ class HeuristicModel:
     def _code_claims(self, task, recs):
         """Shared by func and region tasks: read disassembly pages and xrefs."""
         out, calls, lits, mnemonics = [], {}, {}, []
-        tables, indirect = {}, []
+        tables, indirect, virtual = {}, [], []
         header = None
         for r in recs:
             if r["tool"] != "disasm.range":
@@ -205,6 +206,10 @@ class HeuristicModel:
                     lits.setdefault(lit, (r["ev_id"], quote, addr))
                 if tm:
                     tables.setdefault(addr, (r["ev_id"], quote, tm[1].split(", ")))
+                vm = VIRTUAL_RE.search(note)
+                if vm:
+                    virtual.append((r["ev_id"], quote, addr, vm[1], vm[2].split(", ")))
+                    continue
                 if through_table or (insn.startswith("call") and not NAME_RE.search(note)
                                      and not CALL_TARGET_RE.match(insn)):
                     indirect.append((r["ev_id"], quote, addr))
@@ -234,6 +239,14 @@ class HeuristicModel:
                                   "so it probably calls one of them.",
                                   "hypothesis", [_cite(tev, tq, ta)] + ([] if ta == ia else [_cite(iev, iq, ia)]),
                                   "medium"))
+            by_slot = {}
+            for v in virtual:
+                by_slot.setdefault(v[3], v)
+            for vev, vq, va, slot, names in list(by_slot.values())[:3]:
+                listed = ", ".join(_fmt_name(n) for n in names)
+                out.append(_claim(f"{disp} makes a virtual call through vtable slot {slot} at {va}; the vtables "
+                                  f"in this binary put {listed} in that slot, so it probably calls one of them.",
+                                  "hypothesis", [_cite(vev, vq, va)], "medium"))
             if not calls:
                 out.append(_claim(f"{disp} makes no direct calls in [{lo}, {hi}).", "behavior",
                                   [_cite(ev, hline)], "medium"))

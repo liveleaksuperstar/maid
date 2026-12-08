@@ -6,6 +6,8 @@ match the spec, and every argument is checked here before anything runs.
 
 from __future__ import annotations
 
+import re
+
 from . import __version__, cfg
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
@@ -61,6 +63,9 @@ def _hex_arg(args: dict, k: str) -> int:
     except ValueError as e:
         raise ToolError(f"argument {k!r} is not valid hex") from e
 
+
+_LEA_REG = re.compile(r"^lea (\w+), \[")
+_VCALL = re.compile(r"^call (?:qword |dword )?(?:ptr )?\[(r[a-z0-9]+|e[a-z]{2})(?: ?\+ ?(0x[0-9a-f]+|\d+))?\]$")
 
 class Tools:
     def __init__(self, binary: Binary, store: EvidenceStore):
@@ -194,7 +199,7 @@ class Tools:
         ids = []
         for n, page in enumerate(pages):
             lines = [f"; {label} [{start:#x}, {end:#x}) page {n + 1}/{len(pages)}"]
-            lines += [self.render(i) for i in page]
+            lines += [self.render(i, self._virtual_note(insns, n * PAGE_INSNS + j)) for j, i in enumerate(page)]
             ids.append(self.store.put(
                 "disasm.range", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}", "page": n},
                 "\n".join(lines),
@@ -289,9 +294,18 @@ class Tools:
         f = function_starting(self.b, addr)
         return f.name if f else None
 
-    def render(self, ins) -> str:
+    def _virtual_note(self, insns: list, k: int) -> str | None:
+        slot = self.virtual_slot(insns, k)
+        if slot is None:
+            return None
+        targets = self.virtual_targets(slot)
+        if not targets or len(targets) > 8:
+            return None
+        return f"{{virtual slot {slot}: {', '.join(targets)}}}"
+
+    def render(self, ins, extra: str | None = None) -> str:
         line = f"{ins.addr:#x}: {ins.text}"
-        notes = []
+        notes = [extra] if extra else []
         rel = self.b.reloc_in(ins)
         own = self.b.sig_at(ins.addr)  # a code idiom starts at this instruction
         if own and not own.pattern:
@@ -330,15 +344,58 @@ class Tools:
             cache[addr] = [] if self.b.in_code(addr) else self._fptr_table(addr, limit)
         return cache[addr]
 
+    def vtables(self) -> dict[int, list[str]]:
+        """Tables of code pointers whose address code stores into memory: C++ vtables being installed."""
+        if "_vtables" not in self.__dict__:
+            out: dict[int, list[str]] = {}
+            for insns in self.b.sweep().values():
+                for k, ins in enumerate(insns):
+                    m = _LEA_REG.match(ins.text)
+                    if not m or not ins.refs:
+                        continue
+                    t = ins.refs[0]
+                    if any(re.match(rf"mov (?:qword |dword )?(?:ptr )?\[[^\]]+\], {m[1]}$", n.text)
+                           for n in insns[k + 1:k + 5]):
+                        table = self._fptr_table(t, 32) if not self.b.in_code(t) else []
+                        if table:
+                            out[t] = table
+            self.__dict__["_vtables"] = out
+        return self.__dict__["_vtables"]
+
+    def virtual_slot(self, insns: list, k: int) -> int | None:
+        """Slot index of `call [R + K]` when R was just loaded from memory (an object's vtable pointer)."""
+        m = _VCALL.match(insns[k].text)
+        if not m:
+            return None
+        reg, off = m[1], int(m[2], 0) if m[2] else 0
+        width = self.b.bitness // 8
+        for prev in reversed(insns[max(0, k - 4):k]):
+            if re.match(rf"mov {reg}, (?:qword |dword )?(?:ptr )?\[(?!rip|0x)[^\]]+\]$", prev.text):
+                return off // width if off % width == 0 else None
+            if prev.text.startswith(("mov " + reg + ",", "lea " + reg + ",", "call")):
+                return None
+        return None
+
+    def virtual_targets(self, slot: int) -> list[str]:
+        return list(dict.fromkeys(t[slot] for t in self.vtables().values() if len(t) > slot))
+
     def _fptr_table(self, addr: int, limit: int) -> list[str]:
         width = self.b.bitness // 8
         out = []
+        local = 0
         for k in range(limit):
-            p = self.b.pointer_at(addr + k * width)
+            slot = addr + k * width
+            if slot in self.b.got_names:  # an entry the loader fills with an imported function
+                if k == 0:
+                    break
+                out.append(self.b.got_names[slot] + self.b.slot_suffix)
+                continue
+            p = self.b.pointer_at(slot)
             if not p or not self.b.in_code(p) or function_starting(self.b, p) is None:
                 break
             out.append(self.name(p))
-        return out if len(out) >= 2 else []
+            local += 1
+        return out if len(out) >= 2 and local >= 1 else []
 
     def _label(self, start: int, end: int) -> str:
         for it in inventory(self.b):
