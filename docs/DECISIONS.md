@@ -657,6 +657,18 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   the rule that lets a task confirm a hypothesis. `ALGORITHMS` moved to names.py so the gate and
   the judge benchmark use one list.
 
+- **P2.** maid's own process. ELF and Mach-O files with more than 16,384 sections or 2,000,000
+  symbols are refused from their headers (COFF already had caps). An executable section over
+  bytes an earlier one covers is no longer swept again (bin.info notes it). `section_for` is a
+  bisect when sections do not overlap. `data_pointers` no longer builds a set of every aligned
+  word: it intersects the candidate code addresses with a memoryview of each data section, in
+  C, so a 32 MiB section of distinct words costs no extra set and takes a fraction of a second.
+  The CLI caps its own data memory (`--max-memory`, default 4 GiB, RLIMIT_DATA on Linux, the
+  nearest enforced limit elsewhere) and reports MemoryError as a clean exit 2; `maid serve` is
+  exempt because llama-server would inherit the limit. No separate child process for loading:
+  the cap and the existing `--timeout` cover the same ground with less machinery. The MCP
+  server is started through the CLI, so it runs under the cap too.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

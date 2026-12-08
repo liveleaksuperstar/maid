@@ -31,6 +31,8 @@ from .names import safe_name
 
 MAX_FILE = 256 * 1024 * 1024
 MAX_SWEEP_INSNS = 2_000_000
+MAX_SECTIONS = 16_384  # a crafted file can declare 60,000 sections; real ones (even -ffunction-sections objects) stay far below (P2)
+MAX_SYMBOLS = 2_000_000  # as for Mach-O and COFF
 EXEC_STRING_MIN = 24  # printable bytes that x86 code almost never produces in a row
 MIN_STRING = 4
 _MASK64 = (1 << 64) - 1
@@ -154,6 +156,8 @@ class Binary:
         self.notes: list[str] = []  # how the file was read, when it is unusual (shown in bin.info)
         self.sweep_cut: dict[str, tuple[int, int]] = {}  # section -> [from, to) the sweep did not reach
         self.from_segments = False  # an ELF whose code came from PT_LOAD, not section headers
+        self._starts: list[int] | None = None  # section starts, once the loader has sorted them
+        self._overlap = True
         self._lock = threading.Lock()
         self._sweep: dict[str, list[Insn]] | None = None
         self._strings: list[tuple[int, str, str]] | None = None
@@ -175,11 +179,31 @@ class Binary:
             raise
         except Exception as e:  # parsers raise many types on malformed input
             raise UnsupportedBinary(f"malformed file: {e}") from e
+        if len(self.sections) > MAX_SECTIONS:
+            raise UnsupportedBinary(f"too many sections ({len(self.sections)}; maid reads at most {MAX_SECTIONS})")
         self.sections.sort(key=lambda x: x.addr)
+        self._drop_overlapping_code()
+        self._starts = [x.addr for x in self.sections]
+        self._overlap = any(b.addr < a.end for a, b in zip(self.sections, self.sections[1:]))
         if self.bitness not in DECODERS:
             raise UnsupportedBinary(f"architecture {self.arch} has no decoder yet")
         self._go_names()
         self._sanitize_names()
+
+    def _drop_overlapping_code(self) -> None:
+        """An executable section over bytes an earlier one already covers is swept once, not N times:
+        it stays readable as data, and bin.info says so (P2)."""
+        covered_to, dropped = -1, 0
+        for i, sec in enumerate(self.sections):
+            if not sec.exec or sec.nobits:
+                continue
+            if sec.addr < covered_to:
+                self.sections[i] = dataclasses.replace(sec, exec=False)
+                dropped += 1
+            else:
+                covered_to = sec.end
+        if dropped:
+            self.notes.append(f"{dropped} executable section(s) overlap earlier code and were not swept again")
 
     def _sanitize_names(self) -> None:
         """Every name read from the file, made safe to render as evidence (docs/REVIEW.md S1).
@@ -241,6 +265,11 @@ class Binary:
         self.file_type = elf["e_type"]
         self.entry = elf["e_entry"]
         relocatable = self.file_type == "ET_REL"
+        if elf.num_sections() > MAX_SECTIONS:
+            raise UnsupportedBinary(f"too many sections ({elf.num_sections()}; maid reads at most {MAX_SECTIONS})")
+        nsyms = sum(sec.num_symbols() for sec in elf.iter_sections() if isinstance(sec, SymbolTableSection))
+        if nsyms > MAX_SYMBOLS:
+            raise UnsupportedBinary(f"too many symbols ({nsyms}; maid reads at most {MAX_SYMBOLS})")
         loads = [seg["p_vaddr"] for seg in elf.iter_segments() if seg["p_type"] == "PT_LOAD"]
         self.image_base = min(loads) & ~0xFFF if loads and not relocatable else None
         # Object files put every section at address 0; lay them out like a linker would so
@@ -501,10 +530,12 @@ class Binary:
 
     # ------------------------------------------------------------------ memory
     def section_for(self, addr: int) -> Section | None:
-        for s in self.sections:
-            if s.contains(addr):
-                return s
-        return None
+        if self._starts is None:  # still loading: sections are not sorted yet
+            return next((s for s in self.sections if s.contains(addr)), None)
+        k = bisect.bisect_right(self._starts, addr)  # called per operand: a bisect, not a scan (P2)
+        if self._overlap:  # sections overlap: the first that holds addr, as the loader listed them
+            return next((s for s in self.sections[:k] if s.contains(addr)), None)
+        return self.sections[k - 1] if k and self.sections[k - 1].contains(addr) else None
 
     def read(self, addr: int, n: int) -> bytes:
         sec = self.section_for(addr)
@@ -514,22 +545,27 @@ class Binary:
         off = sec.offset + (addr - sec.addr)
         return self.data[off : off + n]
 
-    def data_pointers(self) -> set[int]:
-        """Pointer-sized values stored in non-executable sections, plus relative relocation targets."""
-        out = set(self.reloc_targets)
-        if self.file_type in ("MH_OBJECT", "COFF_OBJ"):  # unlinked: pointers live in relocations, raw values are offsets
+    def data_pointers(self, among: set[int]) -> set[int]:
+        """Which of `among` (candidate code addresses) are stored as aligned pointer-sized values in a
+        non-executable section, or are relative relocation targets. Never a set of every word in the
+        data: a 250 MiB section of distinct values would need about 2 GiB (P2). The intersection runs
+        in C over a memoryview, so it is also fast."""
+        out = among & self.reloc_targets
+        if self.file_type in ("MH_OBJECT", "COFF_OBJ") or not among:  # unlinked: raw values are offsets
             return out
         size = self.bitness // 8
-        lowest = min((s.addr for s in self.exec_sections), default=0)
+        fmt = "<Q" if size == 8 else "<I"
+        native = struct.pack("=I", 1) == struct.pack("<I", 1)
         for s in self.sections:
             if s.exec or s.nobits:
                 continue
             buf = self.read(s.addr, s.size)
-            for off in range(0, len(buf) - size + 1, size):
-                v = int.from_bytes(buf[off : off + size], "little")
-                if v >= max(lowest, 0x1000):  # small values are lengths and flags, not code pointers
-                    out.add(v)
-        return out
+            buf = buf[:len(buf) - len(buf) % size]
+            if native:
+                out |= among.intersection(memoryview(buf).cast("Q" if size == 8 else "I"))
+            else:  # pragma: no cover - big-endian hosts
+                out |= among.intersection(v for (v,) in struct.iter_unpack(fmt, buf))
+        return {v for v in out if v >= 0x1000}  # small values are lengths and flags, not code pointers
 
     @property
     def exec_sections(self) -> list[Section]:
