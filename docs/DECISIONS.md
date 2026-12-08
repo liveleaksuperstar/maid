@@ -190,6 +190,34 @@ Where it is still weak, most important first:
    and isolation, not speed, unless the server runs several slots.
 6. **Heuristic boundaries without unwind data** (32-bit PE) still rely on after-padding.
 
+## Self-critique (night 2)
+
+Status of the night-1 list:
+
+1. Judge = author: **addressed** (28). A second model can judge, and rule-made claims no longer
+   go to any judge (31). Still open: no run yet with two real models (planned: 9B author on the
+   GPU, 4B judge on the CPU).
+2. Indirect calls: **mostly addressed** (26, 27). Function-pointer tables and vtable slots give
+   likely callees as hypotheses. Candidates are not narrowed by type, and they never become
+   call-graph edges, on purpose: an edge is a fact, and these are guesses.
+3. Data: **addressed** (25).
+4. Types: **started** (30). Field offsets per pointer argument; no propagation of a structure
+   across callers and callees, no argument counts.
+5. One slot: **eased** (31, 32). Verification no longer queues behind rule claims, and the judge
+   takes one call per task. The model's time per function now dominates; on stb_image (136
+   functions) that is roughly 20 s per function for the 9B on the RX 7600 XT.
+6. Boundaries without unwind data: unchanged.
+
+New weaknesses found tonight:
+
+7. **Hypotheses from rules are unchecked by design.** Structure-field and indirect-callee claims
+   are derived by code and skip the judge; they are labelled medium-confidence hypotheses, but
+   a bug in a rule would spread silently. Each rule now has a test against compiled code, and
+   sqlite3 runs show zero rejected citations, but no answer key yet scores them.
+8. **Demanglers are matched to one reference each** (c++filt, llvm-undname). Their outputs are
+   for the reader only; claims keep the mangled names, so a demangling bug cannot make a claim
+   wrong.
+
 ## Open items
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
