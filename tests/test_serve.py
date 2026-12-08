@@ -1,6 +1,6 @@
 """maid serve: refuse a model server that would not fit, cap the one that does."""
 
-from maid.serve import GiB, capped, plan
+from maid.serve import GiB, capped, darwin_meminfo, plan, supervise, vram
 
 MEM16 = {"MemTotal": 16 * GiB, "MemAvailable": 10 * GiB}
 
@@ -13,28 +13,29 @@ def model(tmp_path, gib):
 
 
 def test_gpu_model_fits_and_keeps_the_prompt_cache_small(tmp_path):
-    p = plan(model(tmp_path, 5.5), 8082, gpu=True, mem=MEM16, others=[])
+    p = plan(model(tmp_path, 5.5), 8082, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=None)
     assert p.ok and p.need < 2 * GiB
     assert p.argv[p.argv.index("--cache-ram") + 1] == "512"  # llama-server's default is 8192 MiB
     assert p.argv[p.argv.index("-ngl") + 1] == "99"
 
 
 def test_cpu_model_counts_its_weights_and_kv(tmp_path):
-    p = plan(model(tmp_path, 2.6), 8081, gpu=False, ctx=8192, mem=MEM16, others=[])
+    p = plan(model(tmp_path, 2.6), 8081, gpu=False, ctx=8192, mem=MEM16, others=[], platform="linux", gpu_mem=None)
     assert p.ok and p.need > 3.5 * GiB and p.cap > p.need
 
 
 def test_refused_when_it_would_not_leave_headroom(tmp_path):
-    p = plan(model(tmp_path, 5.5), 8081, gpu=False, mem={"MemTotal": 16 * GiB, "MemAvailable": 7 * GiB}, others=[])
+    p = plan(model(tmp_path, 5.5), 8081, gpu=False, mem={"MemTotal": 16 * GiB, "MemAvailable": 7 * GiB}, others=[],
+             platform="linux")
     assert not p.ok and "headroom" in p.reason
 
 
 def test_second_model_in_ram_is_refused_by_default(tmp_path):
     m = model(tmp_path, 1.0)
     other = ["llama-server -m a.gguf -ngl 0"]
-    assert not plan(m, 8081, gpu=False, mem=MEM16, others=other).ok
-    assert plan(m, 8081, gpu=False, mem=MEM16, others=other, allow_second=True).ok
-    assert plan(m, 8081, gpu=True, mem=MEM16, others=other).ok  # on the GPU it adds little RAM
+    assert not plan(m, 8081, gpu=False, mem=MEM16, others=other, platform="linux", gpu_mem=None).ok
+    assert plan(m, 8081, gpu=False, mem=MEM16, others=other, allow_second=True, platform="linux").ok
+    assert plan(m, 8081, gpu=True, mem=MEM16, others=other, platform="linux", gpu_mem=None).ok  # on the GPU it adds little RAM
 
 
 def test_capped_runs_in_a_scope_with_no_swap(monkeypatch):
@@ -44,3 +45,68 @@ def test_capped_runs_in_a_scope_with_no_swap(monkeypatch):
     assert f"MemoryMax={3 * GiB}" in cmd and "MemorySwapMax=0" in cmd and cmd[-1] == "llama-server"
     monkeypatch.setattr("shutil.which", lambda n: None)
     assert capped(["llama-server"], GiB, "x") == ["llama-server"]  # macOS: no systemd, budget only
+
+
+VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               61234.
+Pages active:                            301234.
+Pages inactive:                          290000.
+Pages speculative:                        12000.
+Pages throttled:                              0.
+Pages wired down:                        150000.
+Pages purgeable:                          10000.
+"""
+
+
+def test_darwin_memory_from_vm_stat():
+    m = darwin_meminfo(VM_STAT, 16 * GiB)
+    assert m["MemTotal"] == 16 * GiB
+    assert m["MemAvailable"] == (61234 + 290000 + 12000 + 10000) * 16384
+
+
+def test_apple_silicon_counts_gpu_weights_as_ram(tmp_path):
+    """P1: on an M2 the 9B on Metal needs its weights and KV cache in RAM: about 8 GiB, not 1.5."""
+    m = model(tmp_path, 5.5)
+    linux = plan(m, 8082, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=None)
+    mac = plan(m, 8082, gpu=True, mem=MEM16, others=[], platform="darwin")
+    assert linux.need < 2 * GiB
+    assert 7.5 * GiB < mac.need < 8.5 * GiB
+    assert not mac.ok and "headroom" in mac.reason  # 10 GiB available leaves too little on 16 GiB
+
+
+def test_apple_silicon_second_server_is_in_ram_even_on_gpu(tmp_path):
+    m = model(tmp_path, 1.0)
+    big = {"MemTotal": 32 * GiB, "MemAvailable": 24 * GiB}
+    other = ["/opt/homebrew/bin/llama-server -m a.gguf -ngl 99"]
+    assert not plan(m, 8081, gpu=True, mem=big, others=other, platform="darwin").ok
+    assert plan(m, 8081, gpu=True, mem=big, others=other, platform="darwin", allow_second=True).ok
+
+
+def test_vram_is_checked_on_a_discrete_card(tmp_path):
+    """P1: RX 7600 XT, 8 GiB: a 9B with a 16K context and a desktop does not fit; a 4B does."""
+    card = {"total": 8 * GiB, "used": int(0.6 * GiB)}
+    nine = plan(model(tmp_path, 5.5), 8082, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=card)
+    assert not nine.ok and "VRAM" in nine.reason
+    four = tmp_path / "four"
+    four.mkdir()
+    assert plan(model(four, 2.6), 8082, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=card).ok
+
+
+def test_vram_read_from_amdgpu_sysfs(tmp_path):
+    dev = tmp_path / "card1" / "device"
+    dev.mkdir(parents=True)
+    (dev / "mem_info_vram_total").write_text(str(8 * GiB))
+    (dev / "mem_info_vram_used").write_text(str(GiB))
+    (tmp_path / "card0" / "device").mkdir(parents=True)  # an integrated card without the files
+    assert vram(str(tmp_path)) == {"total": 8 * GiB, "used": GiB}
+    assert vram(str(tmp_path / "none")) is None
+
+
+def test_supervisor_stops_a_server_over_its_cap():
+    import subprocess
+    import sys
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    t = supervise(proc, cap=GiB, poll=0.05, measure=lambda pid: 2 * GiB)
+    t.join(15)
+    assert proc.poll() is not None

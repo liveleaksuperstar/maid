@@ -602,6 +602,12 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   function pointers (`jmp [rcx+rax*8]`) pairs with the table like an indirect call; and
   `data.read` reads clang's relative string tables (`reltable.*`, int32 offsets from the table)
   when two or more entries land exactly on string starts. The clang job is now blocking.
+- **P1.** `serve.plan` counts weights and KV cache as RAM on Darwin in both modes (Metal is
+  unified memory), reads available memory from `vm_stat` and `hw.memsize`, finds other servers
+  with `ps`, and caps by polling resident size where systemd is absent. On Linux it reads amdgpu
+  VRAM from sysfs and refuses a GPU plan that does not fit beside 0.75 GiB for the desktop. The
+  estimates are unit-tested with fake inputs; the real numbers need a run on the M2 and the
+  RX 7600 XT (`maid serve … --dry-run`).
 
 ## Open items
 
