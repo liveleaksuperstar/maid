@@ -265,6 +265,8 @@ class Tools:
             s = self.b.string_at(t)
             if s:
                 notes.append(f'"{escape(s[:120])}"')
+        if ins.pad and ins.mnemonic not in ("nop", "int3"):
+            notes.append("(padding)")
         if notes:
             line += "  ; " + " ".join(dict.fromkeys(notes))
         return line

@@ -104,3 +104,40 @@ def test_mcp_stdio_framing(tmp_path, monkeypatch):
     assert [r.get("id") for r in replies] == [1, None, 2]
     assert replies[0]["result"]["protocolVersion"] == "2025-06-18"
     assert replies[1]["error"]["code"] == -32700
+
+
+def _cc(tmp_path, args, out):
+    if shutil.which(args[0]) is None:
+        pytest.skip(f"{args[0]} not available")
+    src = os.path.join(os.path.dirname(__file__), "fixtures", "sample.c")
+    r = subprocess.run(args + ["-O1", "-fno-inline", src, "-o", out], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"cannot build with {' '.join(args)}")
+    return out
+
+
+@pytest.mark.parametrize("args", [["gcc", "-c"], ["gcc", "-m32", "-c"], ["clang", "-target", "i386-apple-macos10.10", "-c"]],
+                         ids=["elf64-object", "elf32-object", "macho32-object"])
+def test_object_files_get_unique_addresses_and_named_calls(tmp_path, args):
+    out = _cc(tmp_path, args, str(tmp_path / "s.o"))
+    b = Binary(out)
+    names = {n for n, _ in b.symbols.values()}
+    assert {"main", "check_password", "greet", "checksum"} <= names
+    c, res = dissect(out, tmp_path)
+    assert res.status == "complete"
+    # the four C functions, plus the 32-bit PIC thunks (__x86.get_pc_thunk.*) gcc emits
+    assert res.coverage.functions_total == len([a for a in b.symbols if b.in_code(a)])
+    assert len(set(b.sections[i].addr for i in range(len(b.sections)))) == len(b.sections)
+
+
+def test_elf32_stripped_matches_answer_key(tmp_path):
+    from maid.evaluate import score
+
+    full = _cc(tmp_path, ["gcc", "-m32"], str(tmp_path / "s32"))
+    stripped = str(tmp_path / "s32.stripped")
+    shutil.copy(full, stripped)
+    subprocess.run(["strip", stripped], check=True)
+    c, res = dissect(stripped, tmp_path)
+    assert res.status == "complete"
+    s = score(c.con, full)
+    assert s.boundary_recall == 1.0 and s.call_graph_recall == 1.0

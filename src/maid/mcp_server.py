@@ -38,10 +38,18 @@ MAX_TEXT = 60_000
 class Session:
     binary: Binary
     db_path: str
+    _con: Any = None
 
     @property
     def con(self):
-        return connect(self.db_path)
+        if self._con is None:
+            self._con = connect(self.db_path)
+        return self._con
+
+    def reset(self) -> None:
+        if self._con is not None:
+            self._con.close()
+            self._con = None
 
 
 def _home() -> str:
@@ -141,6 +149,7 @@ class Server:
 
     def dissect(self, args: dict) -> dict:
         s = self._session(args)
+        s.reset()
         if not args.get("resume"):
             for suffix in ("", "-wal", "-shm"):
                 if os.path.exists(s.db_path + suffix):

@@ -6,8 +6,8 @@ independent verifier checks every result, and the loop stops only when a measura
 rule says the binary is fully dissected. Every claim in the report is cited to concrete tool
 output and checked by code, not by a model.
 
-Targets: **PE, ELF and Mach-O** (thin, fat, executables, libraries, object files) on **x86 and
-x86-64**. Interfaces: an **MCP server** and **Claude Code plugin**, plus a CLI.
+Targets: **PE, ELF and Mach-O** (executables and libraries; ELF and Mach-O object files;
+fat Mach-O) on **x86 and x86-64**. COFF `.obj` files are not supported yet. Interfaces: an **MCP server** and **Claude Code plugin**, plus a CLI.
 
 It follows the design doc *Small-model RE toolkit: architecture and design*: tools think, the
 model routes and summarises; citations are data, not prose; small context by construction.
@@ -240,9 +240,12 @@ src/maid/
 
 ## Known limits in v0.1
 
-- Function discovery is a linear sweep plus symbols, call targets, code pointers, data
-  pointers, relocations and post-padding starts. It can split a function at an aligned block
-  that follows padding; every byte is still covered and verified.
+- Function discovery uses symbols and unwind / function-start tables (.eh_frame, .pdata,
+  LC_FUNCTION_STARTS) first, then call targets, code and data pointers, relocations and
+  post-padding starts. Without unwind data it can split a function at an aligned block
+  after padding; every byte is still covered and verified.
+- In object files, references into data sections go through section-relative relocations
+  that maid does not resolve yet, so string references are not annotated there.
 - No decompiler yet, so claims are about calls, strings, references, constants and structure.
 - Not yet tested against a real Qwen3.5-4B run; the HTTP backend is tested against a fake
   server that checks the request shape.

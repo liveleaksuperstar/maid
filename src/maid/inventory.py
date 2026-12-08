@@ -9,7 +9,7 @@ from __future__ import annotations
 import bisect
 from dataclasses import asdict, dataclass
 
-from .binary import PADDING_MNEMONICS, Binary
+from .binary import Binary
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ def discover(b: Binary) -> list[Item]:
         while i < len(insns) - 1:
             if insns[i].flow in ("ret", "jump", "ijump"):
                 j = i + 1
-                while j < len(insns) and insns[j].mnemonic in PADDING_MNEMONICS:
+                while j < len(insns) and insns[j].pad:
                     j += 1
                 if j > i + 1 and j < len(insns) and insns[j].addr % 16 == 0:
                     weak(insns[j].addr, "after-padding")
@@ -77,7 +77,8 @@ def discover(b: Binary) -> list[Item]:
                 i += 1
         for ins in insns:
             if ins.flow == "call" and ins.target is not None and ins.target in boundaries \
-                    and b.reloc_in(ins) is None:  # unrelocated object-file calls point at the next insn
+                    and ins.target != ins.end and b.reloc_in(ins) is None:
+                # (call-next-instruction is the 32-bit get-PC idiom or an unrelocated object-file call)
                 starts.setdefault(ins.target, "call")
             if ins.mnemonic in ("lea", "mov", "push"):
                 for r in ins.refs:

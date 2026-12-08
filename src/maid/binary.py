@@ -27,7 +27,6 @@ from elftools.elf.sections import SymbolTableSection
 MAX_FILE = 256 * 1024 * 1024
 MAX_SWEEP_INSNS = 2_000_000
 MIN_STRING = 4
-PADDING_MNEMONICS = {"nop", "int3"}
 
 
 class UnsupportedBinary(Exception):
@@ -61,6 +60,7 @@ class Insn:
     flow: str  # call, jump, cjump, ijump, icall, ret, other, invalid
     target: int | None = None  # direct branch target
     refs: list[int] = field(default_factory=list)  # memory / immediate references
+    pad: bool = False  # alignment filler: nop, int3, or a no-op like lea esi, [esi+0]
 
     @property
     def end(self) -> int:
@@ -168,30 +168,49 @@ class Binary:
         self.format = f"ELF{elf.elfclass}"
         self.file_type = elf["e_type"]
         self.entry = elf["e_entry"]
-        for s in elf.iter_sections():
+        relocatable = self.file_type == "ET_REL"
+        # Object files put every section at address 0; lay them out like a linker would so
+        # addresses are unique. base[i] is section i's address.
+        base: dict[int, int] = {}
+        cursor = 0x10000
+        for idx, s in enumerate(elf.iter_sections()):
             flags = s["sh_flags"]
             if not flags & SH_FLAGS.SHF_ALLOC or s["sh_size"] == 0 or not s.name:
                 continue
+            addr = s["sh_addr"]
+            if relocatable:
+                align = max(int(s["sh_addralign"] or 1), 1)
+                cursor = (cursor + align - 1) // align * align
+                addr, cursor = cursor, cursor + s["sh_size"]
+            base[idx] = addr
             fl = ("A" if flags & SH_FLAGS.SHF_ALLOC else "") + ("W" if flags & SH_FLAGS.SHF_WRITE else "")
             fl += "X" if flags & SH_FLAGS.SHF_EXECINSTR else ""
             nobits = s["sh_type"] == "SHT_NOBITS"
             if not nobits and s["sh_offset"] + s["sh_size"] > len(self.data):
                 raise UnsupportedBinary(f"section {s.name} extends past end of file")
-            self.sections.append(
-                Section(s.name, s["sh_addr"], s["sh_size"], s["sh_offset"], fl,
-                        bool(flags & SH_FLAGS.SHF_EXECINSTR), nobits)
-            )
+            self.sections.append(Section(s.name, addr, s["sh_size"], s["sh_offset"], fl,
+                                         bool(flags & SH_FLAGS.SHF_EXECINSTR), nobits))
+        if relocatable:
+            self.entry = 0
         for sec in elf.iter_sections():
             if isinstance(sec, SymbolTableSection):
                 for sym in sec.iter_symbols():
                     st = sym["st_info"]["type"]
                     if not sym.name:
                         continue
-                    if sym["st_shndx"] == "SHN_UNDEF":
+                    shndx = sym["st_shndx"]
+                    if shndx == "SHN_UNDEF":
                         if st in ("STT_FUNC", "STT_NOTYPE", "STT_OBJECT"):
                             self.imports.add(sym.name)
-                    elif st == "STT_FUNC" and sym["st_value"]:
-                        self.symbols.setdefault(sym["st_value"], (sym.name, sym["st_size"]))
+                    elif st == "STT_FUNC":
+                        value = sym["st_value"]
+                        if relocatable:
+                            if not isinstance(shndx, int) or shndx not in base:
+                                continue
+                            value += base[shndx]
+                        elif not value:
+                            continue
+                        self.symbols.setdefault(value, (sym.name, sym["st_size"]))
                         if sec.name == ".dynsym":
                             self.exports.add(sym.name)
             elif isinstance(sec, RelocationSection):
@@ -204,14 +223,22 @@ class Binary:
                 symtab = elf.get_section(link)
                 if not isinstance(symtab, SymbolTableSection):
                     continue
+                target_base = base.get(sec["sh_info"]) if relocatable else None
+                if relocatable and target_base is None:
+                    continue  # relocations for debug or other non-loaded sections
                 for r in sec.iter_relocations():
-                    if not r["r_info_sym"] and r.is_RELA() and r["r_addend"]:
+                    if not relocatable and not r["r_info_sym"] and r.is_RELA() and r["r_addend"]:
                         self.reloc_targets.add(r["r_addend"])
                     idx = r["r_info_sym"]
-                    if idx:
-                        name = symtab.get_symbol(idx).name
-                        if name:
-                            self.got_names[r["r_offset"]] = name
+                    if not idx:
+                        continue
+                    sym = symtab.get_symbol(idx)
+                    if not sym.name or sym["st_info"]["type"] == "STT_SECTION":
+                        continue
+                    if relocatable:
+                        self.reloc_names[target_base + r["r_offset"]] = sym.name
+                    else:
+                        self.got_names[r["r_offset"]] = sym.name
         self.sections.sort(key=lambda x: x.addr)
         self._elf_unwind_ranges(elf)
 
@@ -373,7 +400,8 @@ class Binary:
                     if v and self.section_for(v) is not None:
                         refs.append(v)
             text = fmt.format(ins)
-            out.append(Insn(ins.ip, ins.len, text, fmt.format_mnemonic(ins), flow, target or None, refs))
+            out.append(Insn(ins.ip, ins.len, text, fmt.format_mnemonic(ins), flow, target or None, refs,
+                            _is_padding(ins)))
         return out
 
     def sweep(self) -> dict[str, list[Insn]]:
@@ -422,7 +450,7 @@ class Binary:
                 continue
             stub = None
             for ins in sw.get(s.name, []):
-                if stub is None and ins.mnemonic not in PADDING_MNEMONICS:
+                if stub is None and not ins.pad:
                     stub = ins.addr
                 if ins.flow in ("jump", "ijump", "ret"):
                     for r in ins.refs:
@@ -480,6 +508,15 @@ class Binary:
         names |= {n + "@reloc" for n in self.reloc_names.values()}
         names |= {n + self.slot_suffix for n in self.got_names.values()}
         return names
+
+
+def _is_padding(ins: "ix.Instruction") -> bool:
+    m = ins.mnemonic
+    if m in (ix.Mnemonic.NOP, ix.Mnemonic.INT3):
+        return True
+    # lea r32, [r32 + 0] with no index: the classic 32-bit multi-byte filler (also with a cs: prefix)
+    return (m == ix.Mnemonic.LEA and ins.op0_register == ins.memory_base and ins.memory_index == ix.Register.NONE
+            and ins.memory_displacement == 0)
 
 
 def _ascii_runs(buf: bytes):

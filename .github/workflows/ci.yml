@@ -1,0 +1,20 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Toolchains for test fixtures (64- and 32-bit ELF, Mach-O objects)
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib clang
+      - run: pip install -e '.[dev]'
+      - run: pytest -q

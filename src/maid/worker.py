@@ -11,7 +11,7 @@ import traceback
 from typing import Any
 
 from .agent import run_agent
-from .binary import PADDING_MNEMONICS, Binary
+from .binary import Binary
 from .board import Board, Conflict
 from .db import connect
 from .evidence import EvidenceStore
@@ -60,7 +60,7 @@ def trivial_region(binary: Binary, task: dict) -> bool:
     if binary.is_stub_section(binary.section_for(task["lo"])):
         return True
     insns = binary.decode(task["lo"], task["hi"], limit=4096)
-    return bool(insns) and all(i.mnemonic in PADDING_MNEMONICS or i.text == "add byte ptr [rax], al"
+    return bool(insns) and all(i.pad or i.text == "add byte ptr [rax], al"
                                for i in insns)
 
 

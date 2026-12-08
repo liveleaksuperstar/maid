@@ -142,7 +142,7 @@ class HeuristicModel:
                 if not m:
                     continue
                 addr, insn, note = m[1], m[2], m[3] or ""
-                mnemonics.append(insn.split()[0] if insn else "")
+                mnemonics.append("nop" if "(padding)" in note else (insn.split()[0] if insn else ""))
                 quote = f"{addr}: {insn}"
                 for n in NAME_RE.findall(note):
                     if insn.startswith("call"):
@@ -236,4 +236,14 @@ class HeuristicModel:
             callees = [re.match(r"^\S+ calls (\S+) at", n["text"])[1] for n in notes]
             out.append(_claim(f"Call graph: {fn} calls {', '.join(callees)}.", "relation",
                               [_cite(n["ev_id"], n["text"].split(" [kind=")[0]) for n in notes]))
+        # Identities and behaviours are the headline findings; keep them even with no call graph.
+        notes = [r for r in recs if r["tool"] == "note.write"]
+        ranked = [r for r in notes if "[kind=identity" in r["text"]] + [
+            r for r in notes if "[kind=behavior" in r["text"] and "makes no direct calls" not in r["text"]]
+        for r in ranked[: max(0, MAX_CLAIMS - len(out))]:
+            text = r["text"].split(" [kind=")[0]
+            out.append(_claim(f"Finding: {text}", "behavior", [_cite(r["ev_id"], text)], "medium"))
+        if not out and notes:  # nothing notable: still leave one traceable summary line
+            text = notes[0]["text"].split(" [kind=")[0]
+            out.append(_claim(f"Finding: {text}", "data", [_cite(notes[0]["ev_id"], text)], "low"))
         return out
