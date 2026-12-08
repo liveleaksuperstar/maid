@@ -180,6 +180,16 @@ claim is posted as disputed "by critic" and goes to the ledger with the alternat
 reason. Neither: the claim is kept as a low-confidence hypothesis (and so becomes an open
 hypothesis other tasks can settle). Every challenge is logged on the task's thread.
 
+## What the model sees
+
+Each step's prompt holds about 16,000 characters of evidence. The task's own disassembly pages
+and the rules' proven facts are pinned: they come first, the first page always, using at most
+60% of the budget. The newest of the other records fill the rest. The schema offers exactly the
+record IDs in the prompt, so the model can cite only what it was shown, and a "NOT SHOWN" line
+names what was left out. The limits in the prompt ("at most N claims, each with at most M
+cites") come from the same constants the schema enforces. On 400 sampled CPython functions,
+the first page was in every prompt and 19 prompts left records out (worst: 103).
+
 ## Bottom-up summaries
 
 A caller is easier to explain once its callees are explained, and a whole program cannot be

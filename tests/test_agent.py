@@ -322,3 +322,45 @@ def test_stall_breaker_holds_when_the_backend_ignores_the_schema(elf_pair, tmp_p
     res = run_agent(ctx, model, Validator(store))
     # one real call, two repeats close the tools, three more calls are refused without running
     assert ctx.tools_closed and res.repeats == 5 and res.steps == 6 and not res.tool_errors
+
+
+def test_the_function_stays_in_the_prompt_and_the_schema_offers_only_what_is_shown(elf_pair, tmp_path):
+    """M1: tool results cannot push the task's own pages out, and no hidden record is citable."""
+    from maid.agent import build_messages, shown_evidence
+
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    first = ctx.evidence[0]
+    assert store.get(first)["tool"] == "disasm.range"
+    for k in range(30):  # later tool calls, each a full preview
+        ctx.add([store.put("strings.find", "1", {"k": k}, "\n".join(f"0x{k:x}{j:04x}: \"filler {j}\"" for j in range(200)),
+                           {})])
+    shown, left = shown_evidence(ctx)
+    ids = [e for e, _ in shown]
+    assert first in ids and left and ctx.evidence[-1] in ids  # the page, and the newest result
+    model = Scripted([{"claims": [], "next": "done"}])
+    run_agent(ctx, model, Validator(store, b.known_names()))
+    messages, schema = model.seen[0]
+    text = json.dumps(schema)
+    assert all(e in text for e in ids) and not any(e in text for e in left)
+    assert "NOT SHOWN" in messages[-1]["content"] and first in messages[-1]["content"]
+    assert build_messages(ctx)[-1]["content"].count("<<<SAMPLE DATA") >= len(ids)
+
+
+def test_repair_turn_is_json_and_limits_match_the_schema(elf_pair, tmp_path):
+    """M2.1: the rejected claim is replayed as JSON; M2.2: the prompt states the schema's limits."""
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    page = ctx.evidence[0]
+    bad = {"claim": "`main` calls puts@plt at 0x1337.", "kind": "relation", "confidence": "high",
+           "cites": [{"ev": page, "quote": "<puts@plt>"}]}
+    model = Scripted([{"claims": [bad], "next": "done"}, {"claims": [], "next": "done"}])
+    model.name = "scripted"
+    run_agent(ctx, model, Validator(store, b.known_names()))
+    repair = model.seen[1][0]
+    assert json.loads(repair[-2]["content"])["claims"][0]["claim"] == bad["claim"]
+    first, schema = model.seen[0]
+    claims = next(v for v in schema["anyOf"] if "claims" in v["properties"])["properties"]["claims"] \
+        if "anyOf" in schema else schema["properties"]["claims"]
+    n, cites = claims["maxItems"], claims["items"]["properties"]["cites"]["maxItems"]
+    assert f"At most {n} claims in a batch, each with at most {cites} cites." in first[-1]["content"]
