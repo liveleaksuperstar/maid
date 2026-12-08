@@ -621,6 +621,13 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   and escapes claim text outside the claim's own backtick pairs: Markdown punctuation is
   backslash-escaped and `< > &` become entities. A sample string such as
   `![x](https://…/beacon.png)` or `<img onerror=…>` renders as text, not as a live image or HTML.
+- **S5.** MCP: a dissection without `resume` never deletes the earlier workspace (it opens
+  `<sha>-<n>.db`), and `maid run` refuses an existing database unless `--resume` or `--force`.
+  `workers` (1 to 16 per role), `timeout` and `model_wait` are bounded; `disasm.range` and
+  `junk.view` cover at most 64 KiB per tool call (internal gathering is not capped). The
+  dissection runs in a background thread and `maid_board` reports it; large JSON results are
+  cut inside their lists; `maid_close`, at most four open binaries, and an optional
+  `MAID_ROOTS` allowlist for `maid_open`.
 
 ## Open items
 

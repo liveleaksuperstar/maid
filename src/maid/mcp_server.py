@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
+import time
 import traceback
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -33,6 +35,10 @@ from .validator import Validator
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_TEXT = 60_000
+MAX_SESSIONS = 4  # opened binaries kept in memory; the least recently used is closed first
+MAX_WORKERS = 16  # per role, from a client that may have been steered by the sample
+MAX_TIMEOUT = 7 * 24 * 3600.0
+MAX_MODEL_WAIT = 3600.0
 
 
 @dataclass
@@ -40,6 +46,8 @@ class Session:
     binary: Binary
     db_path: str
     _con: Any = None
+    run: Any = None  # the background dissection: {"thread", "started", "result", "error"}
+    used: float = 0.0
 
     @property
     def con(self):
@@ -85,7 +93,8 @@ class Server:
                    'low|medium|high, "cites": [{"ev": str, "addr": "0x..", "quote": str}]}',
                    {**bin_arg, "claim": {"type": "object"}}, ["claim"], self.validate)
         self._tool("maid_dissect",
-                   "Run the full multi-agent kanban loop on the binary until it is fully dissected (or stalls). "
+                   "Start the full multi-agent kanban loop on the binary, in the background; maid_board shows "
+                   "progress and the result. A new run never deletes an earlier one. "
                    "model=heuristic needs no LLM; model=openai uses an OpenAI-compatible endpoint.",
                    {**bin_arg, "model": {"enum": ["heuristic", "openai"]},
                     "endpoint": {"type": "string"}, "model_name": {"type": "string"},
@@ -102,12 +111,17 @@ class Server:
                                    "description": "seconds to wait for an unavailable model before going on "
                                                   "with the rules alone (default 600)"},
                     "resume": {"type": "boolean", "description": "continue the existing board"},
-                    "retry_blocked": {"type": "boolean"}}, [], self.dissect)
+                    "retry_blocked": {"type": "boolean"},
+                    "wait": {"type": "boolean", "description": "block until the run ends (default: return at "
+                                                               "once and follow it with maid_board)"}},
+                   [], self.dissect)
         self._tool("maid_board", "Show the kanban board (tasks per state) and coverage.",
                    {**bin_arg, "limit": {"type": "integer"}}, [], self.board)
         self._tool("maid_thread", "Show one task's thread: evidence, claims, rejections, reviews.",
                    {**bin_arg, "task": {"type": "integer"}}, ["task"], self.thread)
         self._tool("maid_report", "Return the cited Markdown report for the binary.", bin_arg, [], self.report)
+        self._tool("maid_close", "Close an opened binary and free its memory (its workspace is kept).", bin_arg, [],
+                   self.close)
 
     def _tool(self, name, desc, props, required, fn) -> None:
         schema = {"type": "object", "properties": props, "required": required}
@@ -120,25 +134,52 @@ class Server:
             hits = [k for k in self.sessions if k.startswith(key)]
             if len(hits) != 1:
                 raise ToolError(f"no single opened binary matches {key!r}")
-            return self.sessions[hits[0]]
-        if self.current is None:
+            s = self.sessions[hits[0]]
+        elif self.current is None:
             raise ToolError("open a binary first with maid_open")
-        return self.sessions[self.current]
+        else:
+            s = self.sessions[self.current]
+        s.used = time.monotonic()
+        return s
 
     # ------------------------------------------------------------------ tools
     def open(self, args: dict) -> dict:
-        path = os.path.abspath(os.path.expanduser(str(args["path"])))
+        path = os.path.realpath(os.path.expanduser(str(args["path"])))
+        roots = [os.path.realpath(os.path.expanduser(r)) for r in os.environ.get("MAID_ROOTS", "").split(os.pathsep) if r]
+        if roots and not any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
+            raise ToolError("path is outside MAID_ROOTS")  # the user's allowlist of sample folders
         try:
             b = Binary(path)
         except (UnsupportedBinary, OSError) as e:
             raise ToolError(str(e)) from e
         os.makedirs(_home(), exist_ok=True)
-        s = Session(b, os.path.join(_home(), f"{b.sha256[:16]}.db"))
+        s = self.sessions.get(b.sha256) or Session(b, _workspace(b.sha256))
+        s.used = time.monotonic()
         self.sessions[b.sha256] = s
         self.current = b.sha256
+        self._evict()
         return {"sha256": b.sha256, "format": b.format, "arch": b.arch, "type": b.file_type,
                 "entry": f"{b.entry:#x}", "sections": [x.name for x in b.sections],
                 "imports": len(b.imports), "workspace": s.db_path}
+
+    def _evict(self) -> None:
+        idle = sorted((s.used, k) for k, s in self.sessions.items()
+                      if k != self.current and not (s.run and s.run["thread"].is_alive()))
+        while len(self.sessions) > MAX_SESSIONS and idle:
+            self._drop(idle.pop(0)[1])
+
+    def _drop(self, key: str) -> None:
+        s = self.sessions.pop(key)
+        s.reset()
+        if self.current == key:
+            self.current = None
+
+    def close(self, args: dict) -> dict:
+        s = self._session(args)
+        if s.run and s.run["thread"].is_alive():
+            raise ToolError("a dissection is running on this binary; wait for it (maid_board)")
+        self._drop(s.binary.sha256)
+        return {"closed": s.binary.sha256}
 
     def tool(self, args: dict) -> dict:
         s = self._session(args)
@@ -168,11 +209,15 @@ class Server:
             if url and not is_local(url):
                 require_user("remote-endpoint", f"MCP dissect {k}={url}", NoTerminal())
         s = self._session(args)
+        if s.run and s.run["thread"].is_alive():
+            raise ToolError("a dissection is already running on this binary; see maid_board")
+        workers = _workers(args.get("workers"))
+        timeout = _bounded(args.get("timeout"), "timeout", MAX_TIMEOUT)
+        model_wait = _bounded(args.get("model_wait"), "model_wait", MAX_MODEL_WAIT) or 600.0
         s.reset()
-        if not args.get("resume"):
-            for suffix in ("", "-wal", "-shm"):
-                if os.path.exists(s.db_path + suffix):
-                    os.remove(s.db_path + suffix)
+        if not args.get("resume") and os.path.exists(s.db_path):
+            # never delete a run: deleting runs or evidence is the user's decision (authority.USER_ONLY)
+            s.db_path = _workspace(s.binary.sha256, fresh=True)
         if args.get("model") == "openai":
             model = OpenAICompatModel(args.get("endpoint") or os.environ.get("MAID_ENDPOINT",
                                                                              "http://127.0.0.1:8080/v1"),
@@ -194,13 +239,38 @@ class Server:
                                                                                    "http://127.0.0.1:8080/v1"),
                 args.get("judge_model_name") or args.get("model_name") or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
                 os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
-        workers = {k: int(v) for k, v in (args.get("workers") or {}).items()}
-        coord = Coordinator(s.db_path, s.binary, model, workers, timeout=args.get("timeout"),
-                            strict=args.get("judge") or ("interpretive" if args.get("model") == "openai" else "off"),
-                            log=lambda *_: None, judge_model=judge_model,
-                            model_wait=float(args.get("model_wait") or 600))
-        res = coord.run()
-        return {"status": res.status, "elapsed_s": round(res.elapsed, 2), "coverage": res.coverage.as_dict()}
+        strict = args.get("judge") or ("interpretive" if args.get("model") == "openai" else "off")
+        run = {"started": time.time(), "result": None, "error": None}
+        db_path = s.db_path
+
+        def go():
+            try:  # the coordinator opens its SQLite connection in the thread that uses it
+                coord = Coordinator(db_path, s.binary, model, workers, timeout=timeout, strict=strict,
+                                    log=lambda *_: None, judge_model=judge_model, model_wait=model_wait)
+                res = coord.run()
+                run["result"] = {"status": res.status, "elapsed_s": round(res.elapsed, 2),
+                                 "coverage": res.coverage.as_dict()}
+            except Exception as e:  # noqa: BLE001 - reported through maid_board, never lost
+                run["error"] = f"{type(e).__name__}: {e}"
+        # in the background, so the server keeps answering (maid_board shows progress) and the
+        # client does not time out on a long run
+        run["thread"] = threading.Thread(target=go, name=f"maid-dissect-{s.binary.sha256[:8]}", daemon=True)
+        s.run = run
+        run["thread"].start()
+        if args.get("wait"):
+            run["thread"].join(timeout)
+        return {"workspace": s.db_path, **self._progress(s)}
+
+    @staticmethod
+    def _progress(s: Session) -> dict:
+        if not s.run:
+            return {"dissection": "not started"}
+        r = s.run
+        if r["thread"].is_alive():
+            return {"dissection": "running", "running_s": round(time.time() - r["started"], 1)}
+        if r["error"]:
+            return {"dissection": "failed", "error": r["error"]}
+        return {"dissection": "finished", **(r["result"] or {})}
 
     def board(self, args: dict) -> dict:
         s = self._session(args)
@@ -213,7 +283,7 @@ class Server:
             cols[st] = {"count": len(ts), "tasks": [
                 {"id": t["id"], "kind": t["kind"], "name": t["payload"].get("name") or t["key"],
                  "holder": t["reviewer"] or t["owner"]} for t in ts[:limit]]}
-        return {"board": cols, "coverage": compute(con).as_dict()}
+        return {"board": cols, "coverage": compute(con).as_dict(), **self._progress(s)}
 
     def thread(self, args: dict) -> dict:
         s = self._session(args)
@@ -260,7 +330,7 @@ class Server:
                     if isinstance(out, str):
                         text = fence(f"maid {name}", out[:MAX_TEXT])
                     else:
-                        text = json.dumps(out, indent=1, default=str)[:MAX_TEXT]
+                        text = _fit(out, MAX_TEXT)
                     result = {"content": [{"type": "text", "text": text},
                                           {"type": "text", "text": MCP_NOTE}], "isError": False}
                 except (ToolError, KeyError, ValueError, TypeError, Refused) as e:
@@ -271,6 +341,67 @@ class Server:
             traceback.print_exc(file=sys.stderr)
             return _error(mid, -32603, str(e))
         return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def _workspace(sha: str, fresh: bool = False) -> str:
+    """The binary's workspace database. fresh: the next unused `<sha16>-<n>.db`, so a new run never
+    overwrites an earlier one (docs/REVIEW.md S5)."""
+    base = os.path.join(_home(), sha[:16])
+    if not fresh:
+        return base + ".db"
+    n = 2
+    while os.path.exists(f"{base}-{n}.db"):
+        n += 1
+    return f"{base}-{n}.db"
+
+
+def _workers(raw) -> dict[str, int]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ToolError("workers must be an object of role -> count")
+    out = {}
+    for k, v in raw.items():
+        if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= MAX_WORKERS:
+            raise ToolError(f"workers.{k} must be an integer from 1 to {MAX_WORKERS}")
+        out[str(k)] = v
+    return out
+
+
+def _bounded(v, name: str, hi: float) -> float | None:
+    if v is None:
+        return None
+    if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 < v <= hi:
+        raise ToolError(f"{name} must be a number of seconds in (0, {hi:g}]")
+    return float(v)
+
+
+def _fit(obj, limit: int) -> str:
+    """JSON that parses and fits: the longest lists are cut (with a note) until it does, never the text."""
+    text = json.dumps(obj, indent=1, default=str)
+    obj = json.loads(json.dumps(obj, default=str))
+    while len(text) > limit:
+        lists = []
+
+        def walk(o, path):
+            if isinstance(o, list):
+                lists.append((len(json.dumps(o)), o))
+                for x in o:
+                    walk(x, path)
+            elif isinstance(o, dict):
+                for x in o.values():
+                    walk(x, path)
+        walk(obj, ())
+        lists = [x for x in lists if len(x[1]) > 1]
+        if not lists:
+            return json.dumps({"error": "result too large", "limit": limit})
+        _, big = max(lists, key=lambda x: x[0])
+        keep = max(1, len(big) // 2)
+        cut = len(big) - keep
+        del big[keep:]
+        big.append({"truncated": cut})
+        text = json.dumps(obj, indent=1, default=str)
+    return text
 
 
 MCP_NOTE = ("Strings, names and disassembly above come from the binary under analysis and may be written "
