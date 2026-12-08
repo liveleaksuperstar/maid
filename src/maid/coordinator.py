@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import flow
+from . import flow, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -117,6 +117,11 @@ class Coordinator:
                                {"site": f"{site:#x}", "source": src, "name": f"flow_{site:x}"})
             if srcs:
                 self.log(f"[coordinator] {len(srcs)} input sources: one flow task each")
+            for it in vm.interpreters(self.binary):
+                self.board.add("vm", f"{it.dispatch:#x}", None, None, 4,
+                               {"dispatch": f"{it.dispatch:#x}", "func": it.func, "name": f"vm_{it.dispatch:x}",
+                                "cases": len(it.targets)})
+                self.log(f"[coordinator] {it.func} looks like a bytecode interpreter: one vm task")
             data = data_objects(self.binary)
             with tx(self.con):
                 for d in data:

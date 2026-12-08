@@ -361,6 +361,19 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     still finishes in 55 s. Import calls through the GOT or IAT are indirect calls, which the
     first version skipped and so found no sources at all on real binaries.
 
+55. **Decompiler corroboration, interpreters (related work P5).** Validator rule 5d: a claim that
+    cites decompiled C keeps its kind only if every address and string it names is also in a
+    cited disassembly or data record; otherwise it is a hypothesis (S1's "/api/req_res" vs
+    "/api/req/res"). Disassembly stays the primary view. Interpreters get a `vm` task with the
+    handler table, and their pseudo-C is withheld (BAR: the decompiler hid a stack machine's
+    state). Detecting the test interpreter needed jump-table recovery to accept a bound check
+    on a byte in memory (`cmp byte ptr [rdi], 9`), the usual form when the opcode is read
+    straight from the bytecode. sqlite3 gets 9 `vm` tasks (its tokenizer, format and pattern
+    parsers are byte-driven state machines, worded as "interpreter or byte-driven parser"); curl
+    and Wine's cmd.exe none; no rejected claim. The Ghidra-wrapper exit-code check from P5 waits
+    for the wrapper: maid does not run Ghidra (a user-only action), it only imports the export,
+    which already fails loudly on a bad or mismatched file.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

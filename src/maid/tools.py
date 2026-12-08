@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import __version__, cfg, cipherref, flow
+from . import __version__, cfg, cipherref, flow, vm
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
 from .inventory import exec_bytes, function_at, function_starting, inventory
@@ -54,6 +54,7 @@ TOOL_SPECS: dict[str, dict] = {
         "required": ["addr", "size"],
         "additionalProperties": False,
     },
+    "vm.handlers": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"], "additionalProperties": False},
     "flow.trace": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"], "additionalProperties": False},
     "crypto.keys": {
         "type": "object",
@@ -136,6 +137,8 @@ class Tools:
             if not isinstance(size, int) or not 1 <= size <= MAX_DATA:
                 raise ToolError(f"size must be 1..{MAX_DATA}")
             return [self.data_read(_hex_arg(args, "addr"), size)]
+        if name == "vm.handlers":
+            return [self.vm_handlers(_hex_arg(args, "addr"))]
         if name == "flow.trace":
             return [self.flow_trace(_hex_arg(args, "addr"))]
         if name == "crypto.keys":
@@ -392,6 +395,35 @@ class Tools:
             lines.append(line)
         return self.store.put("data.read", VERSION, {"addr": f"{addr:#x}", "size": size}, "\n".join(lines),
                               {"hex": buf.hex()}, addr, addr + len(buf))
+
+    def vm_handlers(self, dispatch: int) -> str:
+        """An interpreter's dispatch, and each opcode's handler up to its first jump or return."""
+        it = next((i for i in vm.interpreters(self.b) if i.dispatch == dispatch), None)
+        if it is None:
+            raise ToolError(f"{dispatch:#x} is not the dispatch jump of an interpreter maid recognised")
+        fetch = self.b.decode(it.fetch, it.fetch + 16)[0]
+        lines = [f"; interpreter in {it.func}: fetch {it.fetch:#x}: {fetch.text}; dispatch {dispatch:#x} through the "
+                 f"table at {it.table:#x}, {len(it.targets)} cases, bytecode pointer {it.pc}"]
+        seen: dict[int, list[int]] = {}
+        for op, t in enumerate(it.targets):
+            seen.setdefault(t, []).append(op)
+        rows = []
+        for t, ops in list(seen.items())[:vm.MAX_HANDLERS]:
+            f = function_at(self.b, t)
+            end = f.hi if f else t + 0x100
+            body = []
+            for ins in self.b.decode(t, end):
+                body.append(ins.text)
+                if ins.flow in ("jump", "ijump", "ret") or len(body) >= vm.HANDLER_INSNS:
+                    break
+            opnames = ", ".join(f"{o:#04x}" for o in ops[:8]) + (" ..." if len(ops) > 8 else "")
+            lines.append(f"opcode {opnames} -> {t:#x}: {'; '.join(body)}")
+            rows.append({"opcodes": ops, "addr": t, "insns": body})
+        if len(seen) > vm.MAX_HANDLERS:
+            lines.append(f"... {len(seen) - vm.MAX_HANDLERS} more handlers")
+        return self.store.put("vm.handlers", VERSION, {"addr": f"{dispatch:#x}"}, "\n".join(lines),
+                              {"func": it.func, "pc": it.pc, "table": it.table, "fetch": it.fetch, "handlers": rows},
+                              None, None)
 
     def flow_trace(self, site: int) -> str:
         """Follow input read at a source call site forward to sinks (see flow.py)."""

@@ -4,7 +4,7 @@ think"), then lets the model add tool calls and write claims ("the model routes 
     triage    : triage, rollup
     disasm    : sweep, region
     strings   : strings, imports
-    function  : func, flow
+    function  : func, flow, vm
     verify    : every task in Review (see verify.py)
 """
 
@@ -68,6 +68,9 @@ def _cfg(tools: Tools, t: dict) -> list[str]:
 
 def _decompiled(tools: Tools, t: dict) -> list[str]:
     from .decompiled import find
+    from .vm import is_interpreter
+    if is_interpreter(tools.b, t["lo"]):  # pseudo-C hides a dispatcher's state: the vm task reads handlers
+        return []
 
     ev = find(tools.store, t["lo"])
     return [ev] if ev else []
@@ -135,6 +138,13 @@ KINDS: dict[str, KindSpec] = {
         lambda tools, t: _flow(tools, t),
         ("flow.trace", "disasm.range", "cfg.view", "data.read"),
     ),
+    "vm": KindSpec(
+        lambda t: (f"{t['payload'].get('func')} looks like a bytecode interpreter dispatching at "
+                   f"{t['payload'].get('dispatch')}. Label what each opcode's handler does to the machine state "
+                   "(bytecode pointer, stack, registers, memory), citing the vm.handlers lines; name the opcodes."),
+        lambda tools, t: [tools.vm_handlers(int(t["payload"]["dispatch"], 16))],
+        ("vm.handlers", "disasm.range", "cfg.view", "data.read"),
+    ),
     "junk": KindSpec(
         lambda t: (f"Describe the cluster of {t['payload'].get('count')} generated-looking functions at "
                    f"[{_hx(t['lo'])}, {_hx(t['hi'])})."),
@@ -159,7 +169,7 @@ ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
     "disasm": ("sweep", "region", "junk"),
     "strings": ("strings", "imports", "data"),
-    "function": ("func", "flow"),
+    "function": ("func", "flow", "vm"),
     "verify": (),
 }
 

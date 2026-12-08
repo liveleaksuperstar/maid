@@ -12,7 +12,9 @@ Rules, in order (from the design doc):
     records; otherwise it is downgraded to hypothesis (not dropped). 5b: an identity or behavior
     claim that names an algorithm on a table other algorithms share (the AES S-box is also ARIA's
     and Square's) without a cue only that algorithm has is downgraded to a low hypothesis. 5c: a
-    claim about a key cites the key bytes and the instruction that loads them.
+    claim about a key cites the key bytes and the instruction that loads them. 5d: a claim that
+    cites decompiled C must also cite disassembly or data for every address and string it names,
+    or it is downgraded to hypothesis (decompilers render strings and constants wrongly).
  6. Bindings hold: "X at 0xADDR" needs X on the cited line for 0xADDR (a real call to strcmp
     cited for a claim about puts fails), and "calls X" needs a cited call or jump line naming X.
     Every entity can be in the evidence while the sentence still pairs them wrongly.
@@ -56,6 +58,10 @@ class Verdict:
     claim: dict
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+
+
+def _nums(text: str) -> set[int]:
+    return {int(h, 16) for h in HEX_RE.findall(text)}
 
 
 class Validator:
@@ -121,6 +127,15 @@ class Validator:
                 return Verdict(False, claim, ["a claim about a key must cite the key bytes (crypto.keys, data.read "
                                               "or crypto.try) and the instruction that loads them"])
         notes = []
+        if any(r["tool"] == "func.decompile" for r in recs) and claim["kind"] != "hypothesis":  # rule 5d
+            plain = "\n".join(r["text"] for r in recs if r["tool"] != "func.decompile")
+            named = HEX_RE.findall(text) + [f'"{s}"' for s in STR_RE.findall(text)]
+            loose = [x for x in named if (x.strip('"') not in plain if x.startswith('"') else
+                                          int(x, 16) not in _nums(plain))]
+            if not plain or loose:
+                claim["kind"] = "hypothesis"
+                notes.append("rests on decompiled C alone for " + (", ".join(loose[:4]) or "everything")
+                             + ": downgraded to hypothesis; cite the disassembly or data for each address and string")
         if claim["kind"] in ("identity", "behavior"):  # rule 5b: a table shared by several algorithms
             rules = {m.removesuffix("_XOR") for r in recs if r["tool"] == "sig.match" or r["tool"] in CODE_TOOLS
                      for m in SIG_NAME_RE.findall(r["text"])}

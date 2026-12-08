@@ -476,3 +476,22 @@ def test_flow_tasks_follow_input_to_sinks(tmp_path):
     assert hit("getenv@plt", "reaches strcpy@plt", "without a bound")
     rejected = [r[0] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'rejected'")]
     assert not rejected, rejected
+
+
+@pytest.mark.parametrize("opt", ["-O1", "-O2"])
+def test_bytecode_interpreter_gets_a_vm_task(tmp_path, opt):
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    exe = str(tmp_path / "vm")
+    subprocess.run(["gcc", opt, "-o", exe, os.path.join(HERE, "fixtures", "vm.c")], check=True)
+    b, c, res = run(exe, tmp_path, timeout=120)
+    assert res.status == "complete", res
+    vms = [r[0] for r in c.con.execute("SELECT state FROM tasks WHERE kind = 'vm'")]
+    assert vms == ["done"], vms
+    claims = [r[0] for r in c.con.execute(
+        "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+    assert [x for x in claims if x.startswith("`run` looks like a bytecode interpreter or a byte-driven parser")], claims[:20]
+    handlers = [x for x in claims if x.startswith("Opcode ") and "of `run` is handled at" in x]
+    assert len(handlers) >= 5, handlers
+    assert any("advances" in x for x in handlers), handlers
+    assert not [r[0] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'rejected'")]

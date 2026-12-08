@@ -15,7 +15,7 @@ from .anti import EXIT, _base
 from .db import get_meta
 from .evidence import EvidenceStore
 
-ORDER = ["triage", "sweep", "imports", "strings", "func", "flow", "junk", "region", "data", "rollup"]
+ORDER = ["triage", "sweep", "imports", "strings", "func", "flow", "vm", "junk", "region", "data", "rollup"]
 
 
 def collect(con: sqlite3.Connection) -> dict:

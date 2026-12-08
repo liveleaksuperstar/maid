@@ -30,7 +30,7 @@ _MOVSXD = re.compile(r"^movsxd (\w+), (?:dword ptr )?\[(\w+)\+(\w+)\*4\]$")
 _ADDREG = re.compile(r"^add (\w+), ([a-z][a-z0-9]*)$")
 _ADDGOT = re.compile(r"^add (\w+), (?:dword ptr )?\[(\w+)\+(\w+)\*4([+-]0x[0-9a-f]+)?\]$")
 _ADDIMM = re.compile(r"^add (\w+), (0x[0-9a-f]+)$")
-_CMP = re.compile(r"^cmp (\w+), (0x[0-9a-f]+|\d+)$")
+_CMP = re.compile(r"^cmp (\w+|byte ptr \[[^\]]+\]), (0x[0-9a-f]+|\d+)$")  # a byte compared in memory: bytecode dispatch
 
 
 def _bound(window: list["Insn"]) -> int | None:

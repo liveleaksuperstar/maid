@@ -615,6 +615,32 @@ class HeuristicModel:
                                   f"it {what}.", "hypothesis", cites + ([src_cite] if src_cite else []), "medium"))
         return out
 
+    def _vm(self, task, recs):
+        """The interpreter's shape, then which opcodes each handler serves and how it moves the bytecode pointer."""
+        r = next((x for x in recs if x["tool"] == "vm.handlers"), None)
+        if r is None:
+            return []
+        lines = r["text"].splitlines()
+        res = r["result"]
+        head = lines[0]
+        m = re.match(r"^; interpreter in (\S+): fetch (0x[0-9a-f]+): (.*?); dispatch (0x[0-9a-f]+) through the table "
+                     r"at (0x[0-9a-f]+), (\d+) cases", head)
+        if not m:
+            return []
+        f = _fmt_name(m[1])
+        out = [_claim(f"{f} looks like a bytecode interpreter or a byte-driven parser: at {m[2]} it fetches a byte through {res['pc']}, "
+                      f"dispatches on it at {m[4]} through the table at {m[5]} ({m[6]} cases), and loops back.",
+                      "hypothesis", [_cite(r["ev_id"], head)], "medium")]
+        for line in lines[1:8]:
+            h = re.match(r"^opcode (.+?) -> (0x[0-9a-f]+): (.*)$", line)
+            if not h:
+                continue
+            step = re.search(rf"\b(?:add|lea) {res['pc']}, (?:\[{res['pc']}\+)?(0x[0-9a-f]+|\d+)", h[3])
+            what = f"; it advances {res['pc']} by {step[1]}" if step else ""
+            out.append(_claim(f"Opcode {h[1].split(',')[0]} of {f} is handled at {h[2]}{what}.", "relation",
+                              [_cite(r["ev_id"], line), _cite(r["ev_id"], head)], "high"))
+        return out
+
     def _region(self, task, recs):
         out, header, mnemonics = self._code_claims(task, recs)
         if header is None:

@@ -182,6 +182,15 @@ The `flow.trace` record lists the hops; the rules turn each hop into a claim cit
 lines, and the report lists every source that reaches a sink. 64-bit code only: 32-bit
 arguments go on the stack, which this tracker does not follow.
 
+## Interpreters
+
+vm.py finds functions that fetch a byte through a pointer they advance, dispatch on it through a
+switch table, and loop back: bytecode interpreters of virtualising obfuscators, and byte-driven
+parsers. Each gets one `vm` task whose `vm.handlers` record lists every opcode's handler up to
+its first jump or return; the rules state the shape and which opcodes each handler serves and
+how far it moves the bytecode pointer, and the model labels the opcodes. Decompiled C is
+withheld for these functions, because a giant switch hides the machine's state.
+
 ## The ledger
 
 ledger.py keeps two binary-wide tables next to the board.
@@ -319,6 +328,7 @@ tests/test_memory_safety.py enforces all of this.
 | board.py | the kanban board |
 | ledger.py | refuted claims and the hypothesis lifecycle |
 | flow.py | input sources followed to sinks across calls |
+| vm.py | bytecode interpreters and their handler tables |
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |

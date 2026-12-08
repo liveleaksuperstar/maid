@@ -107,3 +107,26 @@ def test_aes_named_on_the_sbox_alone_is_downgraded(tmp_path):
              "cites": [{"ev": ev, "quote": "match AES_SBOX"}]}
     r = v.check(table)
     assert r.ok and r.claim["kind"] == "identity", r
+
+
+def test_claim_on_decompiled_c_alone_is_a_hypothesis(tmp_path):
+    from maid.db import connect
+    from maid.evidence import EvidenceStore
+    from maid.validator import Validator
+    store = EvidenceStore(connect(str(tmp_path / "d.db")), "0" * 64)
+    c = store.put("func.decompile", "Ghidra", {"addr": "0x1000"}, '; decompiled f\nsend(s, "/api/req_res", 0x40);',
+                  {}, 0x1000, 0x1100)
+    d = store.put("disasm.range", "1", {"start": "0x1000"}, '0x1010: lea rsi, [0x2000]  ; "/api/req/res"', [],
+                  0x1000, 0x1100)
+    v = Validator(store)
+    claim = {"claim": 'The function sends "/api/req_res" to the server.', "kind": "behavior", "confidence": "high",
+             "cites": [{"ev": c, "quote": 'send(s, "/api/req_res", 0x40);'}]}
+    r = v.check(claim)
+    assert r.ok and r.claim["kind"] == "hypothesis", r
+    claim["cites"].append({"ev": d, "quote": "0x1010: lea rsi, [0x2000]"})
+    r = v.check(claim)
+    assert r.ok and r.claim["kind"] == "hypothesis"  # the disassembly reads /api/req/res, not /api/req_res
+    good = dict(claim, claim='The function sends "/api/req/res" to the server.',
+                cites=[{"ev": c, "quote": "send(s,"}, {"ev": d, "quote": "0x1010: lea rsi, [0x2000]"}])
+    r = v.check(good)
+    assert r.ok and r.claim["kind"] == "behavior", r

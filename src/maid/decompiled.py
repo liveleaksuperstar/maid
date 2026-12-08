@@ -39,6 +39,8 @@ def import_file(store: EvidenceStore, binary: Binary, path: str) -> int:
         raise DecompiledError(f"not JSON: {e}") from e
     if not isinstance(doc, dict) or not isinstance(doc.get("functions"), list):
         raise DecompiledError("expected an object with a functions list")
+    if not doc["functions"]:  # a failed decompiler run that still wrote a file: never analyse nothing
+        raise DecompiledError("the export lists no functions: the decompiler run probably failed")
     sha = str(doc.get("sha256") or "").lower()
     if sha and sha != binary.sha256:
         raise DecompiledError("the export is for a different file (sha256 mismatch)")
@@ -63,6 +65,8 @@ def import_file(store: EvidenceStore, binary: Binary, path: str) -> int:
         store.put("func.decompile", tool, {"addr": f"{item.lo:#x}"}, text,
                   {"name": str(f.get("name") or "")[:128]}, item.lo, item.hi)
         n += 1
+    if n == 0:
+        raise DecompiledError("no exported function matches a function of this file: wrong file or image base")
     return n
 
 
