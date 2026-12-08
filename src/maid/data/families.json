@@ -1,5 +1,5 @@
 {
-  "_about": "What public write-ups say each family does, as patterns matched against maid's report. A trait counts as found when any claim in the report matches its pattern. Static analysis cannot see what a packed sample hides, so every sample is also scored for whether maid said it is packed or obfuscated. Samples are often the loader, not the stealer itself: the 'Packed or loader' column says when maid found a packed or encrypted payload, and then the stealer's own traits are expected misses.",
+  "_about": "What public write-ups say each family does, as patterns matched against maid's report. A trait counts as found when any claim in the report matches its pattern. Static analysis cannot see what a packed sample hides, so every sample is also scored for whether maid said it is packed or obfuscated. Samples are often the loader, not the stealer itself: the 'Packed or loader' column says when maid found a packed or encrypted payload, and then the stealer's own traits are expected misses. Claims about Go runtime or standard-library code never count: every Go program carries it. A trait marked \"evidence\": \"code\" (crypto, encoding) needs a claim from a task about the sample's own code that cites a disassembly line, and, when it has a \"with\" pattern, another claim of that task showing the data being worked on (a loop, an XOR, a decode): a constant alone is not the trait.",
   "lumma": {
     "aliases": [
       "lumma",
@@ -17,13 +17,17 @@
         "id": "chacha20",
         "what": "C2 list encrypted with ChaCha20 (builds from 2025)",
         "source": "eset",
-        "pattern": "CHACHA|ChaCha|expand 32-byte k"
+        "pattern": "CHACHA|ChaCha|expand 32-byte k",
+        "evidence": "code",
+        "with": "[Ll]oop|XOR|[Xx]or|keystream|[Qq]uarter.?round|rotat"
       },
       {
         "id": "base64_xor",
         "what": "C2 list XOR-ed and base64-encoded (builds before 2025)",
         "source": "eset",
-        "pattern": "BASE64|[Bb]ase64|decode loop|XORs? .* in place"
+        "pattern": "BASE64|[Bb]ase64|decode loop|XORs? .* in place",
+        "evidence": "code",
+        "with": "[Ll]oop|XOR|[Xx]or|[Dd]ecod|in place"
       },
       {
         "id": "http_c2",

@@ -6,6 +6,8 @@ never by MCP, never automatically, so a sample cannot write itself into the KB):
   maid kb add BINARY --library NAME [--version V]   every named function of a build with symbols
                                                      (FLIRT's idea: zlib, OpenSSL, a CRT)
   maid kb learn RUN_DB                                 the verified identities of a finished run
+  maid feedback mark|import|accept                     an analyst's verdicts on claims (feedback.py),
+                                                       each batch confirmed on the terminal
 
 Each function is described by two independent views (BinRex: retrieval helps, but only when two
 views agree; otherwise abstain and fall back to the call graph and xrefs):
@@ -52,6 +54,12 @@ CREATE TABLE IF NOT EXISTS entries(
 CREATE TABLE IF NOT EXISTS bands(view INTEGER NOT NULL, band INTEGER NOT NULL, h TEXT NOT NULL,
   entry INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS bands_h ON bands(view, band, h);
+CREATE TABLE IF NOT EXISTS analyst(
+  id INTEGER PRIMARY KEY, verdict TEXT NOT NULL, text TEXT NOT NULL, why TEXT NOT NULL, names TEXT NOT NULL,
+  provenance TEXT NOT NULL, code BLOB NOT NULL, profile BLOB NOT NULL, key TEXT NOT NULL UNIQUE, added REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS analyst_bands(view INTEGER NOT NULL, band INTEGER NOT NULL, h TEXT NOT NULL,
+  row INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS analyst_bands_h ON analyst_bands(view, band, h);
 """
 
 
@@ -159,12 +167,13 @@ def lookup(con: sqlite3.Connection, desc, limit: int = 3) -> tuple[list[dict], d
             ids.update(r[0] for r in con.execute("SELECT entry FROM bands WHERE view=? AND band=? AND h=?", (v, k, h)))
     best = {"code": 0.0, "profile": 0.0}
     out = []
+    refused = refused_names(con, desc)
     for eid in ids:
         r = con.execute("SELECT * FROM entries WHERE id=?", (eid,)).fetchone()
         sc, sp = similarity(code, _unpack(r["code"])), similarity(prof, _unpack(r["profile"]))
         if sc + sp > best["code"] + best["profile"]:
             best = {"code": sc, "profile": sp}
-        if sc >= THRESHOLD and sp >= THRESHOLD:
+        if sc >= THRESHOLD and sp >= THRESHOLD and r["label"] not in refused:  # the analyst said it is not
             out.append({"label": r["label"], "library": r["library"], "version": r["version"], "source": r["source"],
                         "code": round(sc, 2), "profile": round(sp, 2), "entry": eid})
     out.sort(key=lambda m: -(m["code"] + m["profile"]))
@@ -207,3 +216,54 @@ def learn(con, run: sqlite3.Connection, b) -> int:
             n += 1
     con.commit()
     return n
+
+
+def add_verdict(con: sqlite3.Connection, desc, verdict: str, text: str, why: str, names: list[str],
+                provenance: dict) -> bool:
+    """An analyst's verdict on a claim about the function `desc` describes (feedback.py). A later
+    lookup of a matching function shows it, and a "wrong" verdict on a claim naming `x` stops `x`
+    being offered as that function's identity. Only feedback.apply calls this, after the user
+    confirmed the batch on the terminal."""
+    code, prof, _, _ = desc
+    key = hashlib.sha256(_pack(code) + _pack(prof) + json.dumps([verdict, text, provenance], sort_keys=True)
+                         .encode()).hexdigest()  # a later verdict on the same claim is a new row
+    cur = con.execute("INSERT OR IGNORE INTO analyst(verdict, text, why, names, provenance, code, profile, key, added)"
+                      " VALUES(?,?,?,?,?,?,?,?,?)",
+                      (verdict, text, why, json.dumps(sorted(set(names))), json.dumps(provenance), _pack(code),
+                       _pack(prof), key, time.time()))
+    if not cur.rowcount:
+        return False
+    rid = cur.lastrowid
+    con.executemany("INSERT INTO analyst_bands(view, band, h, row) VALUES(?,?,?,?)",
+                    [(v, k, h, rid) for v, mh in ((0, code), (1, prof)) for k, h in enumerate(_bands(mh))])
+    return True
+
+
+def verdicts(con: sqlite3.Connection, desc, limit: int | None = 8) -> list[dict]:
+    """The analyst's verdicts recorded on functions that match `desc` in both views (THRESHOLD),
+    oldest first; with a limit, only the newest `limit` of them."""
+    code, prof, _, _ = desc
+    ids: set[int] = set()
+    for v, mh in ((0, code), (1, prof)):
+        for k, h in enumerate(_bands(mh)):
+            ids.update(r[0] for r in con.execute("SELECT row FROM analyst_bands WHERE view=? AND band=? AND h=?",
+                                                 (v, k, h)))
+    out = []
+    for rid in sorted(ids):
+        r = con.execute("SELECT * FROM analyst WHERE id=?", (rid,)).fetchone()
+        if similarity(code, _unpack(r["code"])) >= THRESHOLD and similarity(prof, _unpack(r["profile"])) >= THRESHOLD:
+            out.append({"verdict": r["verdict"], "text": r["text"], "why": r["why"], "names": json.loads(r["names"]),
+                        "provenance": json.loads(r["provenance"])})
+    return out if limit is None else out[-limit:]
+
+
+def refused_names(con: sqlite3.Connection, desc) -> set[str]:
+    """Names the analyst's latest word on a matching function says it is not: every verdict is
+    read in order, so a later "right" (or a name the analyst gave) lifts an earlier "wrong"."""
+    out: set[str] = set()
+    for v in verdicts(con, desc, None):
+        if v["verdict"] == "wrong":
+            out |= set(v["names"])
+        elif v["verdict"] == "right":
+            out -= set(v["names"])
+    return out

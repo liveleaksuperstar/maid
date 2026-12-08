@@ -320,3 +320,28 @@ def test_audit_head_starts_from_a_log_written_before_it(tmp_path, monkeypatch):
     open(authority.audit_path(), "w").writelines(lines[:2])
     n, problems = authority.verify_audit()
     assert n == 2 and problems
+
+
+def test_a_real_terminal_is_asked(tmp_path):
+    """A pseudo-terminal stands in for the user's: the prompt reaches it and the typed line comes
+    back. Python 3.14 refused the old text-mode "r+" stream on a terminal as "not seekable", so
+    every confirmation ended in a traceback."""
+    import pty
+    import threading
+    master, slave = pty.openpty()
+    try:
+        got = {}
+        t = threading.Thread(target=lambda: got.setdefault("a", Terminal(os.ttyname(slave)).ask("Type 123456: ")))
+        t.start()
+        import select
+        seen = b""
+        while b"Type 123456" not in seen:
+            ready, _, _ = select.select([master], [], [], 5)
+            assert ready, f"no prompt on the terminal (the ask failed): {got}"
+            seen += os.read(master, 1024)
+        os.write(master, b"123456\n")
+        t.join(5)
+        assert got.get("a") == "123456"
+    finally:
+        os.close(master)
+        os.close(slave)

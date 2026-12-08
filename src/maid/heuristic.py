@@ -263,6 +263,29 @@ class HeuristicModel:
                                   [_cite(r["ev_id"], ln) for ln in callers[:6]]))
         return out
 
+    def _library(self, task, recs):
+        out = []
+        for r in recs:
+            if r["tool"] != "lib.view":
+                continue
+            lines = r["text"].splitlines()
+            summary = next((ln for ln in lines if ln.startswith("library functions=")), None)
+            m = summary and re.match(r"library functions=(\d+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) packages=(\d+)",
+                                     summary)
+            if not m:
+                continue
+            pk = [ln for ln in lines if ln.startswith("package ")][:5]
+            names = ", ".join(f"`{ln.split()[1]}`" for ln in pk)
+            out.append(_claim(f"The {m[1]} functions from {m[2]} to {m[3]} are Go runtime and standard-library "
+                              f"code, named by the binary's pclntab: {m[4]} package(s), most of them in {names}.",
+                              "data", [_cite(r["ev_id"], summary)] + [_cite(r["ev_id"], ln) for ln in pk]))
+            callers = [ln for ln in lines if ln.startswith("called from the program's own code by ")]
+            if callers:
+                who = ", ".join(_fmt_name(ln.rsplit(" ", 1)[1]) for ln in callers[:6])
+                out.append(_claim(f"The program's own code calls into them from {who}.", "relation",
+                                  [_cite(r["ev_id"], ln) for ln in callers[:6]]))
+        return out
+
     def _sweep(self, task, recs):
         out = []
         for r in recs:
@@ -490,6 +513,8 @@ class HeuristicModel:
                 m = re.match(r"match (.+?)(?: from (.+?))? code=([\d.]+) profile=([\d.]+) source=(\w+)$", line)
                 if m:
                     what = f"`{m[1]}`" + (f" from {m[2]}" if m[2] else "") if m[5] == "symbols" else m[1]
+                    if m[5] == "analyst":  # a name the analyst gave a matching function (feedback.py)
+                        what = f"`{m[1]}`, the name the analyst gave a matching function,"
                     out.insert(1, _claim(f"{disp} matches {what} in the knowledge base (code {m[3]}, profile "
                                          f"{m[4]}).", "identity", [_cite(r["ev_id"], line)], "medium"))
         out += _guard(self._branches, disp, recs)  # after calls and strings, so a cap never drops the call graph

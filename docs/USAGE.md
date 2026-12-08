@@ -102,8 +102,39 @@ against the recorded sha256. The files are not marked executable; analyse one wi
 maid board --db out/maid.db [--limit N]     # tasks per state, then coverage as JSON
 maid thread --db out/maid.db 42             # task 42: evidence, claims, rejections, reviews, errors
 maid evidence --db out/maid.db ev:1a2b3c4d5e6f
-maid report --db out/maid.db --out out      # rewrite report.md and report.json
+maid report --db out/maid.db --out out      # rewrite report.md, report.json and story.md
 ```
+
+## maid story
+
+Tells a run as a timeline: from the entry point down through the verified calls, each step one
+verified claim with links to its evidence, tagged with what it does (anti-analysis, decoding,
+network, running programs, ending the program ...). "At a glance" lists those tags in the order
+the story first reaches them, which for malware is the attack chain. `maid run` and `maid report`
+write `story.md` and `story.json` beside the report; this command writes them on their own.
+
+```bash
+maid story --db out/maid.db --out out      # story.md, story.json, evidence/
+```
+
+## maid diff
+
+Compares two builds of a program (a patch) or two samples of one family. Each side is a
+finished run's `maid.db` or a binary; a binary is dissected first into `OUT/old` or `OUT/new`
+with the model options given (the rules alone by default). A complete run of the same file there
+is reused, and an unfinished one (timed out, stalled, interrupted) is resumed.
+
+```bash
+maid diff ./app-1.0 ./app-1.1 --out diff                       # offline, the rules alone
+maid diff old/maid.db new/maid.db --out diff                   # two runs you already have
+maid diff ./v1 ./v2 --model openai --model-name qwen3.5-4b     # both sides with a model
+```
+
+`diff.md` and `diff.json` list functions as changed, same code with new data, added, removed or
+identical, how each pair was matched and how similar it is, the claims only one side supports,
+the instructions that differ, and the binary-wide claims (imports, strings, sections) only one
+side makes. Every line cites its side (`old` or `new`), and `evidence/old/` and `evidence/new/`
+hold the cited records. `--workers`, `--timeout` and the model options are those of `maid run`.
 
 ## maid worker
 
@@ -240,7 +271,39 @@ function up; a match needs two independent views to agree (the normalised code a
 function touches: imports, constants, strings), each at 0.75 or more. Then the rules state
 "`sub_x` matches `crc32_z` from zlib" as an identity, citing the `kb.match` record. Anything
 weaker is an abstention, and the model sees nothing. Only this command adds entries: not a
-model, not MCP, not a run on its own, so a sample cannot plant entries for the next one.
+model, not MCP, not a run on its own, so a sample cannot plant entries for the next one. Your verdicts on claims reach it through
+`maid feedback` (below), which asks for your confirmation.
+
+## maid feedback
+
+Your verdicts on a run's claims, fed back into the report, the ledger, the knowledge base and the
+accuracy grades:
+
+```bash
+maid feedback list --db maid-out/maid.db [--task 12]          # claims with their IDs (c:...)
+maid feedback mark c:1a2b3c4d5e6f wrong --db maid-out/maid.db \
+    --why "it reads argv, not a file" --correct "It parses the command line." --name parse_args
+maid feedback mark c:1a2b3c4d5e6f right --db maid-out/maid.db [--name crc32_z]
+maid feedback import maid-out/report.verdicts.jsonl --db maid-out/maid.db   # written by Ghidra
+maid feedback pending --db maid-out/maid.db                   # proposed over MCP, not applied yet
+maid feedback accept --db maid-out/maid.db [--ids 3,4]        # apply them
+maid feedback drop --db maid-out/maid.db [--ids 5]            # discard them
+maid feedback export --db maid-out/maid.db --out graded.jsonl # an accuracy bank of your verdicts
+maid report --db maid-out/maid.db                             # the report with your verdicts
+```
+
+`mark`, `import` and `accept` show the verdicts and then ask for a six-digit code on this
+terminal (the user-only action `analyst-verdict`; `maid grant analyst-verdict` allows one batch
+without a terminal). Over MCP, `maid_propose_verdict` only queues a verdict as pending: the
+client is a model that may have read the sample. A wrong claim moves to the report's struck
+claims and the ledger's refuted ones; a right one that the judge struck comes back; `--correct`
+becomes a claim of its own, citing an `analyst.verdict` record with what you wrote; `--name`
+gives the function its real name. With the analysed file at hand (`--binary`, or the path the
+run recorded if the file there is unchanged), verdicts on functions also go to the knowledge
+base (`--kb`, default `~/.local/share/maid/kb.sqlite`): a later run of any binary with a
+matching function sees them, and the name you gave. `maid accuracy sheet` takes your verdicts as
+grades. In Ghidra, Tools > maid > Mark claim writes the verdict file
+([integrations/ghidra/README.md](../integrations/ghidra/README.md)).
 
 ## maid grant, maid audit
 
@@ -251,7 +314,7 @@ maid audit             # check the audit log of user-only actions
 ```
 
 Some actions belong to you alone: `execute-sample`, `emulate-code`, `sandbox-enable`, `memory-limits`,
-`big-model-pass`, `delete-data`, `ghidra-script` and `remote-endpoint`. When maid needs one it
+`big-model-pass`, `delete-data`, `ghidra-script`, `remote-endpoint` and `analyst-verdict`. When maid needs one it
 shows a six-digit code on the controlling terminal and waits for you to type it; a model, a
 script or a pipe on stdin cannot answer. For a run without a terminal (the MCP server, a
 scheduled job), run `maid grant ACTION` on a terminal first: it makes one signed grant for one

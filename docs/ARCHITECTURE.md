@@ -36,6 +36,7 @@ Three ideas shape the design:
                      │
                      ▼
                Report (report.py): report.md, report.json, evidence/
+               Story (story.py): story.md, story.json
 ```
 
 ## The binary
@@ -99,7 +100,7 @@ triage ──► sweep ──► func (one per function, leaves first) ──►
 | Role | Task kinds | Default instances |
 |---|---|---|
 | triage | triage, rollup | 1 |
-| disasm | sweep, region, junk | 1 |
+| disasm | sweep, region, junk, library | 1 |
 | strings | strings, imports, data | 1 |
 | function | func, flow, vm, module, special | 3 |
 | verify | any task in Review | 2 |
@@ -108,6 +109,12 @@ A run of 64 or more adjacent functions that look generated (no symbol names, no 
 no string references, almost all arithmetic, and either many large random immediates or many
 functions of the same shape) becomes a single `junk` task instead of one task per function, so
 thousands of stalling functions do not swamp the model or the board.
+
+In a Go binary the pclntab names every function, stripped or not, and each name says whose code
+it is (`golib.py`): the runtime, the standard library and compiler-generated helpers are some 95%
+of a small program. Each run of adjacent such functions (at most 400) becomes one rules-only
+`library` task, listed by `lib.view`, so the model's time goes to the program's own functions
+(`main.*`, its module, third-party packages). Their flow sites and switch tables are skipped too.
 
 The coordinator is the only component that creates tasks. It seeds the triage task, reacts
 when tasks reach Done (the sweep's inventory becomes func, region and data tasks), reaps
@@ -273,6 +280,29 @@ its first jump or return; the rules state the shape and which opcodes each handl
 how far it moves the bytecode pointer, and the model labels the opcodes. Decompiled C is
 withheld for these functions, because a giant switch hides the machine's state.
 
+## Analyst verdicts
+
+feedback.py lets the person reading the report mark a claim right or wrong, or correct it, and
+feeds that back. Each claim has an ID, `c:` and 12 hex digits of a hash of the binary, the task
+and the claim's text; the report and the Ghidra comments show it. A verdict comes from
+`maid feedback mark` on the command line, from the file Ghidra's Tools > maid > Mark claim
+writes (`maid feedback import`), or from `maid_propose_verdict` over MCP, which only queues it.
+Applying a batch is the user-only action `analyst-verdict`: maid lists the verdicts and asks for
+a six-digit code on the controlling terminal (or a grant made there), so a model, the MCP server
+or text in the sample cannot apply one. The claim's text is read from the run by its ID, never
+from the verdict, and no comment or label is ever parsed for verdicts.
+
+An applied verdict is stored as an `analyst.verdict` evidence record (the claim, the verdict, the
+reason, the correction, the name, one per line), so a correction is a claim citing what the
+analyst wrote. "Wrong" refutes the claim in the ledger (by analyst) and moves it to the struck
+claims of the report; "right" confirms an open hypothesis with that text and brings back a claim
+the judge struck. For a func task, when the analysed file is at hand, the knowledge base keeps
+the verdict against the function's two fingerprints: a later run on a matching function sees it
+in its `kb.match` record, a name the analyst gave becomes a KB entry (source `analyst`), and a
+wrong verdict on a claim naming `x` stops the KB offering `x` there. The verdicts are also
+accuracy grades: `maid accuracy sheet` uses them, and `maid feedback export` writes them as a
+bank.
+
 ## The ledger
 
 ledger.py keeps two binary-wide tables next to the board.
@@ -297,7 +327,7 @@ ledger.py keeps two binary-wide tables next to the board.
 |---|---|
 | C1 | triage, sweep, strings and imports are Done |
 | C2 | the inventory partitions every executable byte |
-| C3 | every function in the inventory is Done, or lies in a Done junk cluster |
+| C3 | every function in the inventory is Done, or lies in a Done junk cluster or Go library run |
 | C4 | every executable byte lies in a Done func or region task |
 | C5 | the rollup is Done |
 | C6 | no task is Blocked |
@@ -349,6 +379,56 @@ Four more tables restate verified claims for a malware analyst (`report.behaviou
 - **Possible decode loops**, with the address right after each loop as a breakpoint.
 - **Most-called functions** in the binary: string decoders and API resolvers are often the
   helpers called from the most places.
+
+### The story
+
+`story.md` and `story.json` (story.py), written beside the report by `maid run` and `maid
+report`, tell the run as a timeline. The story starts at the function holding the entry point,
+then main and other known start names, and walks verified call claims depth first. Inside a
+function, steps follow the addresses of its claims: calls, branches, strings, anti-analysis
+checks, decode loops and input reaching sinks, plus the model's own claims about the function.
+Claims about one instruction make one step, and a string loaded just before a call is told with
+that call. Calls into a function already told point back to its step. Below main's own callees, a
+call is told as one step unless something tagged happens under it (ending the program alone does not count: most error
+paths do it), so a large program's story is
+an outline of main plus the paths that lead to what it does; it stops at 400 steps. Functions that no verified
+call reaches (callbacks, pointer targets, exports) get their own starts; runtime stubs only when
+they do something tagged.
+
+Each step is tagged by rules: an import's capability (capabilities.py), anti-analysis, decoding,
+input reaching a sensitive call, ending the program. "At a glance" lists the tags in the order the
+story first reaches them, which for malware is the attack chain. The story adds no claim and no
+model writes it: every step is a verified claim with its own citations.
+
+### Diff mode
+
+`maid diff` (diff.py) compares two finished runs. It reads each side's function claims and the
+function's instructions from its `disasm.range` records, with addresses masked and values kept.
+A number is an address by its place (a branch or call target, an absolute memory operand
+`[0x...]`, "at", "to", "from" or "object" in a claim, a `[lo, hi)` range) or when it is 0x10000 or
+more and inside one of the side's sections (a pointer in non-PIE code). Position-independent code
+reaches its own addresses relative to rip, so a small immediate stays a value, and so does the
+immediate of a compare or of arithmetic: a changed limit or flag is a change. Functions are matched in four passes:
+
+1. identical masked code (copies of one body pair up in address order);
+2. names: real symbols, and the rules' identity claims ("probably main", runtime stubs), when
+   unique on both sides;
+3. callers and callees of matched pairs, repeated until nothing changes, with a lower bar
+   (similarity 0.4);
+4. any other pair that shares an import, a string or a rare instruction pair, best first, at
+   similarity 0.55 or more; then step 3 again.
+
+Similarity mixes instruction pairs and mnemonic triples (Jaccard), imports and strings used, and
+size. Each matched pair is then compared claim by claim, with addresses masked and the new side's
+function names replaced by their old matches, so a claim that only moved is no change. A pair
+with identical code but different claims (a changed string or constant in data) is reported as
+"same code, new data". Changed code is shown as instruction hunks (difflib on masked lines), each
+line quoted from its side's disassembly. Binary-wide claims (triage, imports, strings, sweep and
+specialist tasks) are compared the same way.
+
+Every citation in the diff names its side. Before the diff is written, each one is checked to
+name an intact record on its side whose text contains the quote; any that does not is left out
+and counted.
 
 ## Permissions
 
@@ -403,6 +483,7 @@ tests/test_memory_safety.py enforces all of this.
 | binary.py | loaders, sections, symbols, decoding, function starts |
 | inflate.py | padding runs, cutting inflated files |
 | junk.py | clusters of generated junk functions, collapsed into one task |
+| golib.py, gopclntab.py | Go function names from the pclntab; which are runtime and standard library |
 | macho.py, coff.py | Mach-O and COFF object loaders |
 | gopclntab.py | Go function names from pclntab |
 | cfg.py, jumptables.py | basic blocks, branch conditions, switch tables |
@@ -439,6 +520,7 @@ tests/test_memory_safety.py enforces all of this.
 | stackstr.py | stack strings: text built by immediate stores into the stack frame, shown in the disassembly |
 | pin.py | model pinning: server build, sampling, GGUF sha256 and quantisation per model |
 | kb.py | the local knowledge base: two-view MinHash fingerprints, banded lookup, abstention |
+| feedback.py | analyst verdicts on claims: claim IDs, the pending queue, applying a batch the user confirmed |
 | critic.py | the adversarial critic: alternative readings, a check, a verdict |
 | specialists.py | domain reviews (crypto, network, vulnerabilities, anti-analysis) |
 | bottomup.py | call-graph heights, modules, note ranking for bottom-up summaries |
@@ -449,6 +531,8 @@ tests/test_memory_safety.py enforces all of this.
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |
 | report.py | Markdown and JSON report, shared structures, checks, call ranks |
+| story.py | the story: verified claims told as a timeline from the entry point, tagged by what they do |
+| diff.py | diff mode: functions of two runs matched, and only what changed, cited on each side |
 | evaluate.py, fieldcheck.py | scoring against answer keys and DWARF |
 | serve.py | memory-safe llama-server launcher |
 | mcp_server.py | MCP server |
