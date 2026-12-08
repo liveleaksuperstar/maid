@@ -187,3 +187,13 @@ def test_tied_embeddings_stay_on_the_card_and_bad_headers_fall_back(tmp_path):
     bad.write_bytes(b"GGUF" + b"\xff" * 40)
     assert gguf.read(str(bad)) is None
     assert gguf.read(model(tmp_path, 0.1)) is None  # not a GGUF at all: the size estimate is used
+
+
+def test_a_huge_layer_count_falls_back_instead_of_allocating(tmp_path):
+    """Codex on PR 29: block_count 0xffffffff built a four-billion-entry list before the server's
+    memory cap existed."""
+    from maid import gguf
+    meta = dict(QWEN35_9B, **{"qwen35.block_count": 0xFFFFFFFF})
+    assert gguf.kv_per_token(meta) is None
+    p = gguf_file(tmp_path / "huge.gguf", meta, [("blk.0.w", 1000)])
+    assert plan(p, 8081, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=None).ok

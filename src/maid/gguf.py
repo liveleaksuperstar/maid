@@ -23,6 +23,7 @@ MAX_KV = 1 << 16
 MAX_TENSORS = 1 << 16
 MAX_ARRAY_KEEP = 4096  # longer arrays (the tokenizer's) are skipped, not kept
 MAX_STRING = 1 << 26
+MAX_LAYERS = 4096  # real models have tens to a few hundred; a larger count is a damaged or crafted header
 ALIGN = 32
 
 
@@ -122,7 +123,7 @@ def kv_per_token(meta: dict) -> int | None:
     g = lambda k: meta.get(f"{arch}.{k}")  # noqa: E731
     layers, hkv, klen = g("block_count"), g("attention.head_count_kv"), g("attention.key_length")
     vlen = g("attention.value_length") or klen
-    if not isinstance(layers, int) or layers <= 0:
+    if not isinstance(layers, int) or not 0 < layers <= MAX_LAYERS:
         return None
     if klen is None:  # older files: head size from the embedding width
         emb, heads = g("embedding_length"), g("attention.head_count")
