@@ -126,6 +126,20 @@ misses: they are in the payload, which static analysis cannot read without runni
 
 Keep samples outside the repository (`.gitignore` refuses `*.zip`, and `maid-bench/`).
 
+## maid judgebench
+
+```
+maid judgebench out/maid.db --model openai --endpoint http://127.0.0.1:8081/v1 [--judge-endpoint URL] [--limit 200] [--json FILE]
+```
+
+Measures the judge. From a finished run's accepted claims it makes false copies with one fact
+changed (an algorithm named for another, reads for writes, the argument register, "returns" for
+"does not return", a count), keeps only those that still pass the validator, and asks the judge
+about each, true and false. It prints the catch rate per kind of change and how many true claims
+the judge disputed. The validator cannot see these errors, so this is the number that says
+whether the model half of verification works. Nothing leaves the machine unless an endpoint is
+remote, which needs a grant as usual.
+
 ## maid serve
 
 Starts llama-server only if it fits in memory, and caps it so a runaway server is the only

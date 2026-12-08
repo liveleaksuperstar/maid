@@ -293,6 +293,27 @@ def cmd_eval(args) -> int:
     return rc
 
 
+def cmd_judgebench(args) -> int:
+    """Plant validator-passing false claims next to a run's true ones; count what the judge catches."""
+    from . import judgebench
+    from .db import get_meta
+    from .evidence import EvidenceStore
+
+    if args.model == "heuristic":
+        print("maid judgebench: name a model to judge (--model openai --endpoint ...)", file=sys.stderr)
+        return 2
+    con = connect(args.db)
+    sha = get_meta(con, "sha256")
+    cases = judgebench.build(con, sha, seed=args.seed, limit=args.limit)
+    judge = _judge_model(args) or _model(args)
+    res = judgebench.score(cases, judge, EvidenceStore(con, sha)).as_dict()
+    print(judgebench.markdown(res, getattr(judge, "name", args.model_name or "?")))
+    if args.json:
+        with open(args.json, "w") as f:
+            json.dump(res, f, indent=2)
+    return 0
+
+
 def cmd_evidence(args) -> int:
     con = connect(args.db)
     sha = con.execute("SELECT v FROM meta WHERE k='sha256'").fetchone()
@@ -403,6 +424,14 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--resume", action="store_true")
     model_opts(ev)
     ev.set_defaults(fn=cmd_eval)
+
+    jb = sub.add_parser("judgebench", help="measure the judge: plant false claims with valid citations in a run")
+    jb.add_argument("db", help="a finished run's maid.db (its accepted claims are the true set)")
+    jb.add_argument("--limit", type=int, default=200, help="cases (true and planted together)")
+    jb.add_argument("--seed", type=int, default=1)
+    jb.add_argument("--json", help="also write the scores here")
+    model_opts(jb)
+    jb.set_defaults(fn=cmd_judgebench)
 
     e = sub.add_parser("evidence", help="print one evidence record (reopen a citation)")
     e.add_argument("--db", required=True)
