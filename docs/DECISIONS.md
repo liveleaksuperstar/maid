@@ -73,6 +73,11 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     subprocess-free and memory safe, and works the same with or without Ghidra installed.
 20. **Linked PE and Mach-O corpus** (lld-link, ld64.lld) scored against symbol tables; PE COFF
     symbol tables and jmp [IAT] thunks are read.
+21. **stb_image corpus** (16 builds) exposed lost call edges in large functions and false
+    starts from data values in 32-bit images; both fixed (call graph 1.0, precision ≥ 0.99).
+22. **Validator rule 6** checks that the claim pairs entities the way the cited lines do.
+23. **Workers sized to model slots** (llama-server /props), so a one-slot server is not
+    flooded.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -97,8 +102,34 @@ if they match"), which the 4B judge itself disputed and set aside. Its time here
 (the GPU held the 9B server), so it says nothing about 4B speed on a GPU. Recommendation: 9B
 where it fits (RX 7600 XT), 4B on the M2 or when the GPU is shared; both are usable.
 
+## Self-critique (end of night 1)
+
+What the design gets right: facts come from code and are checked by code; the model can only
+add interpretation, and every sentence it writes is tied to quotable evidence. Coverage is a
+rule, not a feeling. Formats and both bitnesses are tested against answer keys.
+
+Where it is still weak, most important first:
+
+1. **The judge is the same model as the author.** Interpretive claims are checked by the model
+   that wrote them (with a stricter prompt). It caught its own wrong strcmp claim in the 4B run,
+   but a shared blind spot passes. Better: judge with rules where a rule exists (rule 6 is a
+   start), and with a second model when one is available.
+2. **Indirect control flow is invisible.** Switch jump tables, vtables and callbacks show as
+   "indirect jump/call"; their targets are found as functions only through pointer scans, and
+   the call graph has no edges for them.
+3. **"Completely dissected" covers code, not data.** Global variables, structures and tables
+   get no tasks of their own; strings and imports are catalogued, nothing else in .data.
+4. **No type or argument recovery.** Claims name calls and strings but not what is passed in
+   registers beyond the strings loaded before a call.
+5. **The kanban helps less than it looks with one model slot.** Rule work is instant; model
+   work is serial on a single-slot server. The board's value is resumability, four-eyes review
+   and isolation, not speed, unless the server runs several slots.
+6. **Heuristic boundaries without unwind data** (32-bit PE) still rely on after-padding.
+
 ## Open items
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
+- rizin as a second decompiler source (not installed on this machine).
+- Jump-table recovery; data-section tasks; a second-model judge (see self-critique).
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.
