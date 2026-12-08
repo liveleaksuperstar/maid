@@ -78,14 +78,22 @@ Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server s
 | 3 (interpret only) | 240 s | 12/12 | 1.0 | 0.976 |
 | 4 (idioms, rule-only enumerations) | 200 s | 12/12 | 1.0 | 0.992 |
 | 5 (runtime stubs by rule) | 132 s | 12/12 | 1.0 | 1.000 |
+| 6: **4B** Q4_K_M, CPU only (GPU busy with 9B), with cfg.view | 749 s | 12/12 | 1.0 | 0.992 |
 
 Run 4 named djb2 correctly and the model built on it ("implements a DJB2 string hash ...,
 returns 0x1505 if the string is empty"). Run 5 skips runtime stubs: 28 model steps, no rejected
 citations. Remaining weakness: branch logic in main is sometimes misread (which path prints
 usage), which the judge only partly catches; a decompiler view would help.
 
+**4B vs 9B.** With the rules carrying the facts, the 4B model reaches the same coverage, call
+graph and citation validity; the difference is in interpretation. 4B wrote more filler
+hypotheses ("likely a placeholder") and one wrong behaviour claim (the strcmp check "returns 0
+if they match"), which the 4B judge itself disputed and set aside. Its time here is CPU time
+(the GPU held the 9B server), so it says nothing about 4B speed on a GPU. Recommendation: 9B
+where it fits (RX 7600 XT), 4B on the M2 or when the GPU is shared; both are usable.
+
 ## Open items
 
 - A decompiler adapter (Ghidra headless) for richer function claims.
 - Section-relative relocations in Mach-O objects.
-- Real-model numbers on a larger corpus (CTF and crackme binaries) and the 4B model.
+- Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.
