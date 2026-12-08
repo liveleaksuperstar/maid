@@ -374,6 +374,21 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     for the wrapper: maid does not run Ghidra (a user-only action), it only imports the export,
     which already fails loudly on a bad or mismatched file.
 
+56. **Bottom-up summaries (deep upgrade #2).** Callee notes already fed callers, but func tasks
+    ran entry-first, so most callers ran before their callees and saw nothing; and the rollup's
+    prompt budget kept only the newest ~40 of sqlite3's notes. Now func tasks are ranked by
+    call-graph height (leaves first) instead of entry-first; a priority, not a dependency,
+    because a blocked callee must not stall every caller. Functions are grouped into modules by
+    local call affinity (how linkers lay out object files; CodeCut's idea, simplified to a
+    window of 8 neighbours), then modules of modules, 12 at a time; the rollup reads the top
+    level. Modules do depend on their members: a module summary without its members' notes
+    would be empty, and a blocked member already stops the run from completing. Notes carried
+    upward are ranked by what they say (identity, behaviour, name) over how the code is wired;
+    the first sqlite3 run showed why: branch-condition notes from the lowest addresses filled
+    the rollup. Below 24 functions nothing changes but the order. Lost: a run that times out
+    now has its leaves explained rather than its entry point; the report is partial either way,
+    and the entry is still explained before the rollup.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

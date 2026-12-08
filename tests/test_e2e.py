@@ -495,3 +495,27 @@ def test_bytecode_interpreter_gets_a_vm_task(tmp_path, opt):
     assert len(handlers) >= 5, handlers
     assert any("advances" in x for x in handlers), handlers
     assert not [r[0] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'rejected'")]
+
+
+def test_bottom_up_modules_and_leaves_first(elf_pair, tmp_path, monkeypatch):
+    """Modules summarise their members, modules of modules summarise those, and the rollup
+    reads the top modules; func tasks are ranked so callees come before callers."""
+    from maid import bottomup
+    monkeypatch.setattr(bottomup, "MIN_FUNCS", 1)
+    monkeypatch.setattr(bottomup, "FAN", 2)
+    monkeypatch.setattr(bottomup, "MAX_MODULE", 3)
+    b, c, res = run(elf_pair[1], tmp_path, timeout=120)
+    assert res.status == "complete", res
+    tasks = c.board.tasks()
+    mods = [t for t in tasks if t["kind"] == "module"]
+    assert mods and all(t["state"] == "done" for t in mods)
+    assert max(t["payload"]["level"] for t in mods) >= 2
+    for t in mods:
+        assert any(m["kind"] == "claim" for m in c.board.thread(t["id"])), t
+    funcs = {t["lo"]: t for t in tasks if t["kind"] == "func"}
+    edges = bottomup.call_edges(b.sweep(), [(t["lo"], t["hi"]) for t in funcs.values()])
+    h = bottomup.heights(edges)
+    pairs = [(a, b) for a, bs in edges.items() for b in bs if h[b] < h[a]]
+    assert pairs
+    for caller, callee in pairs:  # a callee never ranks below its caller
+        assert funcs[callee]["priority"] >= funcs[caller]["priority"]

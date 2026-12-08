@@ -4,7 +4,7 @@ think"), then lets the model add tool calls and write claims ("the model routes 
     triage    : triage, rollup
     disasm    : sweep, region
     strings   : strings, imports
-    function  : func, flow, vm
+    function  : func, flow, vm, module
     verify    : every task in Review (see verify.py)
 """
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from . import bottomup
 from .agent import TaskContext
 from .demangle import demangle
 from .tools import ToolError, Tools
@@ -158,18 +159,54 @@ KINDS: dict[str, KindSpec] = {
         lambda tools, t: _data_gather(tools, t),
         ("data.read", "xrefs.to"),
     ),
+    "module": KindSpec(
+        lambda t: (f"Summarise {t['payload'].get('name')}, the code at [{_hx(t['lo'])}, {_hx(t['hi'])}), from the "
+                   "verified notes of its members: what this part of the program does as a whole, which members "
+                   "do the main work, and what it calls outside itself. Cite the notes."),
+        lambda tools, t: _module_gather(tools, t),
+        (),
+    ),
     "rollup": KindSpec(
         lambda t: "Summarise the whole binary from the validated notes: main behaviours and the call graph.",
-        lambda tools, t: [r["ev_id"] for r in tools.store.by_tool("note.write")],
+        lambda tools, t: _rollup_gather(tools, t),
         (),
     ),
 }
+
+
+MODULE_NOTES = 30
+ROLLUP_NOTES = 48
+
+
+def _notes_of(tools: Tools, ids) -> list[list[str]]:
+    """Each task's notes, one list per task."""
+    return [tools.store.notes_for_task(tid) for tid in ids]
+
+
+def _module_gather(tools: Tools, t: dict) -> list[str]:
+    """The members' notes, what they say before how they are wired, within the prompt budget."""
+    return bottomup.ranked(tools.store, _notes_of(tools, t["payload"].get("members") or []), MODULE_NOTES)
+
+
+def _rollup_gather(tools: Tools, t: dict) -> list[str]:
+    """Every note when the binary is small. With modules: the top modules' summaries, plus the
+    whole-binary tasks' notes (triage, strings, imports, flows, interpreters), ranked."""
+    con = tools.store.con
+    top = [r["id"] for r in con.execute(
+        "SELECT id FROM tasks WHERE kind='module' AND id NOT IN"
+        " (SELECT d.dep_id FROM task_deps d JOIN tasks p ON p.id=d.task_id WHERE p.kind='module') ORDER BY lo")]
+    if not top:
+        return [r["ev_id"] for r in tools.store.by_tool("note.write")]
+    whole = [r["id"] for r in con.execute(
+        "SELECT id FROM tasks WHERE kind IN ('triage', 'strings', 'imports', 'flow', 'vm') ORDER BY id")]
+    mods = bottomup.ranked(tools.store, _notes_of(tools, top), ROLLUP_NOTES // 2)
+    return mods + bottomup.ranked(tools.store, _notes_of(tools, whole), ROLLUP_NOTES - len(mods))
 
 ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
     "disasm": ("sweep", "region", "junk"),
     "strings": ("strings", "imports", "data"),
-    "function": ("func", "flow", "vm"),
+    "function": ("func", "flow", "vm", "module"),
     "verify": (),
 }
 

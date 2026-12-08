@@ -12,7 +12,7 @@ import time
 import traceback
 from typing import Any
 
-from . import ledger
+from . import bottomup, ledger
 from .agent import AgentResult, run_agent
 from .binary import Binary
 from .board import Board, Conflict
@@ -243,12 +243,12 @@ class Worker(threading.Thread):
         for ins in self.binary.decode(task["lo"], task["hi"]):
             if ins.flow == "call" and ins.target is not None and ins.target not in targets:
                 targets.append(ins.target)
-        out: list[str] = []
+        per: list[list[str]] = []
         for t in targets:
             callee = board.find("func", f"{t:#x}")
             if callee and callee["state"] == "done":
-                out += tools.store.notes_for_task(callee["id"])
-        return out[:cap]
+                per.append(tools.store.notes_for_task(callee["id"]))
+        return bottomup.ranked(tools.store, per, cap)  # what callees do first; callees take turns
 
     def _interpret(self, board: Board, task: dict, ctx, model: Any, validator: Validator, beat):
         """The model's step. Raises ModelUnavailable while an outage is young; once the run is

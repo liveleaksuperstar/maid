@@ -89,10 +89,11 @@ Tests race 16 threads and 4 processes for the same tasks.
 ## The task graph
 
 ```
-triage ──► sweep ──► func (one per function)  ─┐
-       ├─► strings                              ├─► rollup
-       ├─► imports                              │
-       └─► (sweep) region (one per non-function byte range), data (one per global) ─┘
+triage ──► sweep ──► func (one per function, leaves first) ──► module ──► module ... ─┐
+       ├─► strings                                                                       ├─► rollup
+       ├─► imports                                                                       │
+       └─► (sweep) region (one per non-function byte range), data (one per global),     │
+                   flow (one per input read), vm (one per interpreter) ─────────────────┘
 ```
 
 | Role | Task kinds | Default instances |
@@ -100,7 +101,7 @@ triage ──► sweep ──► func (one per function)  ─┐
 | triage | triage, rollup | 1 |
 | disasm | sweep, region, junk | 1 |
 | strings | strings, imports, data | 1 |
-| function | func | 3 |
+| function | func, flow, vm, module | 3 |
 | verify | any task in Review | 2 |
 
 A run of 64 or more adjacent functions that look generated (no symbol names, no import calls,
@@ -168,6 +169,35 @@ a note.
 
 Approved claims become `note.write` evidence. Callers cite their callees' notes, and the
 rollup cites everything, so understanding builds from the leaves up.
+
+## Bottom-up summaries
+
+A caller is easier to explain once its callees are explained, and a whole program cannot be
+summarised from thousands of notes in a 16K-character prompt. So summaries are built bottom-up
+(`bottomup.py`):
+
+- **Leaves first.** The coordinator builds the call graph over the sweep's functions, collapses
+  recursion (strongly connected components), and gives each function a height: 0 for a leaf,
+  one more than its highest callee otherwise. Func tasks are ranked by height (lower first; the
+  most-called first among equals), so a caller's prompt usually carries its callees' verified
+  notes. Ranking is a preference, not a dependency: a blocked callee never stalls its callers.
+- **Callee notes.** A func task gets up to 12 of its callees' notes, ranked: identities, then
+  behaviours, then names; mechanical facts (branch conditions, pointer-argument shapes, argument
+  hand-offs) last. Callees take turns within a rank, so one busy callee cannot crowd out the rest.
+- **Modules.** With 24 or more functions, consecutive functions are grouped the way a linker lays
+  out object files: a boundary with no call across it between near neighbours (within 8
+  functions) is a cut, tiny pieces join a neighbour, and pieces over 16 functions are split at
+  their weakest boundary (CodeCut's local function affinity, simplified). Each `module` task
+  depends on its members and reads their ranked notes (at most 30). The rules carry the
+  members' salient findings upward ("In mod_X: ...") and state the module's main call edges; a
+  model adds what the module does as a whole. Modules are then grouped 12 at a time into higher
+  modules until at most 12 remain.
+- **Rollup.** With modules, the rollup reads the top modules' notes and the whole-binary tasks'
+  notes (triage, strings, imports, flows, interpreters), ranked, at most 48. Without modules it
+  reads every note, as before. Coverage waits for every module before opening the rollup.
+
+On sqlite3 (2,795 functions) this gives 246 modules in 3 levels; the rules-only run still
+completes in about 60 s with no rejected claim.
 
 ## Flow tasks
 
@@ -329,6 +359,7 @@ tests/test_memory_safety.py enforces all of this.
 | ledger.py | refuted claims and the hypothesis lifecycle |
 | flow.py | input sources followed to sinks across calls |
 | vm.py | bytecode interpreters and their handler tables |
+| bottomup.py | call-graph heights, modules, note ranking for bottom-up summaries |
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |

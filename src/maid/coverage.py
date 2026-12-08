@@ -94,7 +94,7 @@ def compute(con: sqlite3.Connection) -> Coverage:
     c.inventory_bytes, c.bytes_done = r["ib"] or 0, r["bd"] or 0
     c.blocked = [dict(x) for x in con.execute("SELECT id, kind, key FROM tasks WHERE state='blocked'")]
     c.flows_open = con.execute(
-        "SELECT COUNT(*) n FROM tasks WHERE kind IN ('flow', 'vm') AND state IN ('backlog','in_progress','review')").fetchone()["n"]
+        "SELECT COUNT(*) n FROM tasks WHERE kind IN ('flow', 'vm', 'module') AND state IN ('backlog','in_progress','review')").fetchone()["n"]
     c.open_tasks = con.execute(
         "SELECT COUNT(*) n FROM tasks WHERE state IN ('backlog','in_progress','review')").fetchone()["n"]
     return c

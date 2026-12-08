@@ -4,7 +4,10 @@ leases, and stops the loop when the coverage rule says the binary is fully disse
 (or when nothing runnable is left).
 
 Task graph:
-    triage ──► sweep ──► one func task per function, one region task per non-function region
+    triage ──► sweep ──► one func task per function (leaves first), one region task per
+           │             non-function region, flow and vm tasks, data tasks
+           │             └─► module tasks over the functions (each waits for its members),
+           │                 then modules of modules, until a handful remain
            ├─► strings
            └─► imports
     (all of the above Done) ──► rollup
@@ -17,7 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import flow, vm
+from . import bottomup, flow, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -102,15 +105,23 @@ class Coordinator:
                 members |= {f.lo for f in group}
                 self.board.add("junk", f"{lo:#x}", lo, hi, 0, {"count": len(group), "name": f"junk_{lo:x}"})
                 self.log(f"[coordinator] {len(group)} generated-looking functions at {lo:#x}-{hi:#x}: one junk task")
+            funcs = [(it["lo"], it["hi"]) for it in items if it["kind"] == "func" and it["lo"] not in members]
+            edges = bottomup.call_edges(sweep_ins, funcs)
+            height = bottomup.heights(edges)
+            func_ids: dict[int, int] = {}
             for it in items:
                 if it["kind"] == "func" and it["lo"] in members:
                     continue
-                # Cheap ranking signal from the design doc: entry first, then most-called, then size.
-                pri = 50 if it["source"] == "entry" else min(40, calls_to.get(it["lo"], 0) * 5)
-                if it["kind"] == "region":
-                    pri = 0
-                self.board.add(it["kind"], it["key"], it["lo"], it["hi"], pri,
-                               {"name": it["name"], "section": it["section"], "source": it["source"]})
+                # Bottom-up: leaves first, so a caller is explained with its callees' verified notes
+                # in hand; among equals, the most-called first.
+                pri = 0
+                if it["kind"] == "func":
+                    pri = 10 + 2 * max(0, 15 - height.get(it["lo"], 0)) + (1 if calls_to.get(it["lo"], 0) > 1 else 0)
+                tid = self.board.add(it["kind"], it["key"], it["lo"], it["hi"], pri,
+                                     {"name": it["name"], "section": it["section"], "source": it["source"]})
+                if it["kind"] == "func":
+                    func_ids[it["lo"]] = tid
+            self._modules(funcs, edges, func_ids)
             srcs = flow.sites(self.binary) if flow.arg_regs(self.binary) else []
             for site, src in srcs:  # one task per input read: where does it go?
                 self.board.add("flow", f"{site:#x}", None, None, 5,
@@ -134,6 +145,32 @@ class Coordinator:
             self.log(f"[coordinator] inventory: {sum(1 for i in items if i['kind'] == 'func')} functions, "
                      f"{sum(1 for i in items if i['kind'] == 'region')} regions, {len(data)} data objects")
         self.board.mark_processed(task["id"])
+
+    def _modules(self, funcs: list[tuple[int, int]], edges: dict, func_ids: dict[int, int]) -> None:
+        """Module tasks over the functions, then modules of modules, so the rollup reads a few
+        cited summaries. Each waits for its members (deps); small binaries need none."""
+        if len(funcs) < bottomup.MIN_FUNCS:
+            return
+        hi_of = dict(funcs)
+        level = []  # (task id, lo, hi)
+        for group in bottomup.modules([lo for lo, _ in funcs], edges):
+            lo, hi = group[0], hi_of[group[-1]]
+            tid = self.board.add("module", f"L1:{lo:#x}", lo, hi, 3,
+                                 {"level": 1, "name": f"mod_{lo:x}", "members": [func_ids[f] for f in group],
+                                  "funcs": len(group)}, deps=[func_ids[f] for f in group])
+            level.append((tid, lo, hi))
+        first, depth = len(level), 1
+        while len(level) > bottomup.FAN:
+            depth += 1
+            nxt = []
+            for chunk in bottomup.chunks(level):
+                lo, hi = chunk[0][1], chunk[-1][2]
+                ids = [c[0] for c in chunk]
+                tid = self.board.add("module", f"L{depth}:{lo:#x}", lo, hi, 2,
+                                     {"level": depth, "name": f"mod{depth}_{lo:x}", "members": ids}, deps=ids)
+                nxt.append((tid, lo, hi))
+            level = nxt
+        self.log(f"[coordinator] {first} modules over {len(funcs)} functions, {depth} level(s)")
 
     def run(self) -> RunResult:
         start = time.time()

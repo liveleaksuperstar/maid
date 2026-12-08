@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import anti, runtime
+from . import anti, bottomup, runtime
 from .authority import injection
 from .capabilities import capability_of
 
@@ -670,6 +670,35 @@ class HeuristicModel:
             else:
                 out.append(_claim(f"Region [{lo}, {hi}) holds {len(mnemonics)} instructions that no discovered "
                                   "call or pointer reaches.", "hypothesis", [_cite(ev, hline)], "low"))
+        return out
+
+    def _module(self, task, recs):
+        """Carry the members' findings upward, and say how the module is wired: which member calls
+        what. Each claim quotes the note it restates, so the chain back to the code stays intact."""
+        name = task["payload"].get("name") or "module"
+        notes = [r for r in recs if r["tool"] == "note.write"]
+        out = []
+        by_fn: dict[str, list[dict]] = {}
+        for r in notes:
+            m = re.match(r"^(\S+) calls (\S+) at", r["text"])
+            if m:
+                by_fn.setdefault(m[1], []).append(r)
+        for fn, ns in sorted(by_fn.items(), key=lambda kv: -len(kv[1]))[:4]:
+            ns = ns[:4]
+            callees = list(dict.fromkeys(re.match(r"^\S+ calls (\S+) at", n["text"])[1] for n in ns))
+            out.append(_claim(f"In {name}, {fn} calls {', '.join(callees)}.", "relation",
+                              [_cite(n["ev_id"], n["text"].split(" [kind=")[0]) for n in ns]))
+        for r in notes:
+            if len(out) >= MAX_CLAIMS or not bottomup.salient(r["text"]):
+                continue
+            text = r["text"].split(" [kind=")[0]
+            said = text if text.startswith("In mod") else f"In {name}: {text}"
+            kind = "identity" if "[kind=identity" in r["text"] else "behavior"
+            out.append(_claim(said, kind, [_cite(r["ev_id"], text)], "medium"))
+        if not out and notes:  # nothing notable: one traceable line, so the module is accounted for
+            text = notes[0]["text"].split(" [kind=")[0]
+            out.append(_claim(f"{name} holds code summarised as: {text}", "data", [_cite(notes[0]["ev_id"], text)],
+                              "low"))
         return out
 
     def _rollup(self, task, recs):
