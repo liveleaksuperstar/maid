@@ -168,6 +168,9 @@ def test_crypto_traits_need_code_that_works_on_data():
     assert not _found(strings, "base64_xor")
     no_insn = _report(("func", "sub_401000", [("sub_401000 decodes Base64 in a loop.", ["match BASE64_ALPHABET at 0x4c0000"])]))
     assert not _found(no_insn, "base64_xor")
+    dump = _report(("func", "main.decode", [("main.decode XORs the Base64 buffer in place.",
+                                             ["0x4c0000: de ad be ef 00 11 22 33  |....|"])]))
+    assert not _found(dump, "base64_xor")  # a data.read hex dump is not an instruction
     constant_only = _report(("func", "sub_401000", [("sub_401000 references the Base64 alphabet.",
                                                      ["0x401004: lea rsi, [rip+0xbeef]"])]))
     assert not _found(constant_only, "base64_xor")
