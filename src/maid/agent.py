@@ -212,6 +212,22 @@ def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, err
 _LINE = re.compile(r"^\s*(0x[0-9a-fA-F]+):")
 
 
+_STOP = frozenset({"the", "a", "an", "of", "to", "it", "is", "and", "as", "at", "in", "its", "this", "that", "by",
+                   "with", "from", "for", "on", "which", "function"})
+
+
+def _tokens(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9_@.]+", text.lower())) - _STOP
+
+
+def _restates(text: str, notes: list[str], share: float = 0.7) -> bool:
+    """Most of the claim's words are already in one proven claim: a paraphrase adds nothing."""
+    words = _tokens(text)
+    if len(words) < 5:
+        return False
+    return any(len(words & _tokens(n)) >= share * len(words) for n in notes)
+
+
 def _gate(ctx: TaskContext, claim: Any) -> str:
     """Code-side limits the schema may not enforce (test doubles, servers without strict mode)."""
     if not isinstance(claim, dict):
@@ -220,6 +236,8 @@ def _gate(ctx: TaskContext, claim: Any) -> str:
         return f"kind {claim.get('kind')!r} not allowed here: the facts are already proven; add {'/'.join(ctx.kinds)}"
     if ctx.kinds != KINDS and claim.get("claim") in ctx.notes:
         return "repeats a proven claim"
+    if ctx.kinds != KINDS and isinstance(claim.get("claim"), str) and _restates(claim["claim"], ctx.notes):
+        return "restates a proven claim in other words"
     cites = claim.get("cites") if isinstance(claim.get("cites"), list) else []
     quotes = [c.get("quote", "") for c in cites if isinstance(c, dict)]
     lines = {m.group(1).lower() for q in quotes if (m := _LINE.match(q or ""))}

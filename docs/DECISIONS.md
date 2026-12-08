@@ -148,6 +148,10 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     as no opinion. Fewer calls on a busy slot; the risk is a verdict landing on the wrong
     number, which the fixed-length schema and short lists (at most 4 model claims) keep small.
     Also fixed: `MAID_API_KEY` was never sent (the header line had slipped out of `__init__`).
+33. **Paraphrases of proven claims are dropped.** In the stb_image run the 9B restated rule
+    claims in other words ("The .text section has entropy 6.14, ..."; "uses rdi as a base pointer
+    ... offsets 8, 0x10, 0x18"), which the exact-text check let through. A claim is now dropped
+    when 70% of its words (five or more) are in one proven claim.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 

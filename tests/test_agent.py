@@ -185,3 +185,15 @@ def test_openai_backend_sends_api_key_and_judges_a_batch_in_one_call():
         srv.shutdown()
     assert len(seen) == 1 and seen[0][0] == "Bearer k123"
     assert "3. claim 2" in seen[0][1]["messages"][1]["content"]
+
+
+def test_gate_drops_paraphrases_of_proven_claims():
+    from maid.agent import _restates
+
+    notes = ["Executable section .text has entropy 6.14, consistent with ordinary unpacked code.",
+             "sub_1780 treats rdi as a pointer to a structure or array: it reads offsets 8, 0x10, 0x18.",
+             "sub_2ce0 calls fread@plt at 0x2d00."]
+    assert _restates("The .text section has entropy 6.14, consistent with ordinary unpacked code.", notes)
+    assert _restates("sub_1780 uses rdi as a base pointer to a structure, reading offsets 8, 0x10, and 0x18.", notes)
+    assert not _restates("sub_2ce0 acts as a data loader that reads a structure from a file via fread@plt and "
+                         "updates its fields from the loaded value.", notes)
