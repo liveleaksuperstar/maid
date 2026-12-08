@@ -791,6 +791,30 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   On the two hand-graded banks every false verdict (27) matched and 50 of 54 true ones did, with
   about 40% decided. Grading the rules' own claims on 60 builds found two rule bugs (the
   interpreter's jump-table bias, an XOR-loop false positive). See [SELFPLAY.md](SELFPLAY.md).
+- **Story report and diff mode.** Both restate verified claims and add none, so neither needs the
+  validator again or a model: the story orders claims along the verified call graph and the
+  claims' addresses, and the diff pairs functions by rules and compares claims with addresses
+  masked and names mapped across. A model-written narrative was left out on purpose: a 4B summary
+  of a story would be new, unverified text. Diff mode matches by rules in the BinDiff order
+  (identical code, names, call-graph neighbours, then similarity) because it needs no training
+  data and explains each match; each citation carries its side and is checked against that
+  side's records before the diff is written.
+
+- **Go runtime and standard library (Lumma bench).** On a 2,482-function Go loader the 4B got
+  through 171 functions in 30 minutes, most of them runtime code, and the ChaCha20 trait was
+  scored on Go's runtime random generator (`internal/chacha8rand`). Go names already came from
+  the pclntab; now each name also gets its size (functions run to the next entry, so a pointer
+  into a function's tail no longer splits it), and `golib.py` says which are runtime, standard
+  library (first path element of a `go list std` package, or `golang.org/x/`), compiler-generated
+  or runtime assembly. The program's own packages (`main`, and its module path from the build
+  info) never are; third-party packages stay ordinary functions, since an author may have
+  written them. Runs of library functions become rules-only `library` tasks (`lib.view`); on a
+  stripped hello-world-sized Go program that is 1 function task and 6 library tasks instead of
+  some 2,200 function tasks. `maid bench` ignores claims about library code (from PR #31), and
+  traits marked `"evidence": "code"` (ChaCha20, Base64/XOR) need a claim from a code task that
+  cites an instruction, plus a claim in the same task showing data being worked on (a loop, an
+  XOR, a decode): a constant in a string table or data dump alone no longer scores.
+  Not done yet: knowledge-base and signature matches as library labels for C and C++ binaries.
 
 ## Open items
 

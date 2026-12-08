@@ -89,8 +89,39 @@ maid run ./sample --db out/maid.db --out out --resume         # after a crash or
 maid board --db out/maid.db [--limit N]     # tasks per state, then coverage as JSON
 maid thread --db out/maid.db 42             # task 42: evidence, claims, rejections, reviews, errors
 maid evidence --db out/maid.db ev:1a2b3c4d5e6f
-maid report --db out/maid.db --out out      # rewrite report.md and report.json
+maid report --db out/maid.db --out out      # rewrite report.md, report.json and story.md
 ```
+
+## maid story
+
+Tells a run as a timeline: from the entry point down through the verified calls, each step one
+verified claim with links to its evidence, tagged with what it does (anti-analysis, decoding,
+network, running programs, ending the program ...). "At a glance" lists those tags in the order
+the story first reaches them, which for malware is the attack chain. `maid run` and `maid report`
+write `story.md` and `story.json` beside the report; this command writes them on their own.
+
+```bash
+maid story --db out/maid.db --out out      # story.md, story.json, evidence/
+```
+
+## maid diff
+
+Compares two builds of a program (a patch) or two samples of one family. Each side is a
+finished run's `maid.db` or a binary; a binary is dissected first into `OUT/old` or `OUT/new`
+with the model options given (the rules alone by default). A complete run of the same file there
+is reused, and an unfinished one (timed out, stalled, interrupted) is resumed.
+
+```bash
+maid diff ./app-1.0 ./app-1.1 --out diff                       # offline, the rules alone
+maid diff old/maid.db new/maid.db --out diff                   # two runs you already have
+maid diff ./v1 ./v2 --model openai --model-name qwen3.5-4b     # both sides with a model
+```
+
+`diff.md` and `diff.json` list functions as changed, same code with new data, added, removed or
+identical, how each pair was matched and how similar it is, the claims only one side supports,
+the instructions that differ, and the binary-wide claims (imports, strings, sections) only one
+side makes. Every line cites its side (`old` or `new`), and `evidence/old/` and `evidence/new/`
+hold the cited records. `--workers`, `--timeout` and the model options are those of `maid run`.
 
 ## maid worker
 

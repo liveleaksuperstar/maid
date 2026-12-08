@@ -39,6 +39,8 @@ earlier. Without it, the last binary opened is used.
 | `maid_board` | `limit` | tasks per state, coverage, and the dissection's progress or result |
 | `maid_thread` | `task` | one task's thread |
 | `maid_report` | | the cited Markdown report |
+| `maid_story` | | the run told as a timeline from the entry point, each step a verified claim with its citations and tags |
+| `maid_diff` | `old`, `new` | two opened, dissected binaries compared: matched functions and only what changed, cited on each side |
 | `maid_close` | | closes an opened binary and frees its memory; its workspace stays |
 
 A client model can work two ways. It can call `maid_dissect` and read `maid_report`. Or it can

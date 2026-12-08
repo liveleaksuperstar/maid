@@ -120,6 +120,14 @@ class Server:
         self._tool("maid_thread", "Show one task's thread: evidence, claims, rejections, reviews.",
                    {**bin_arg, "task": {"type": "integer"}}, ["task"], self.thread)
         self._tool("maid_report", "Return the cited Markdown report for the binary.", bin_arg, [], self.report)
+        self._tool("maid_story", "Return the run told as a timeline from the entry point down through its calls, "
+                   "each step a verified claim with its citations, tagged with what it does (the attack chain "
+                   "for malware). Dissect first.", bin_arg, [], self.story)
+        self._tool("maid_diff", "Compare two opened, dissected binaries (two builds, or two samples of one family): "
+                   "match their functions and return only what changed, each line cited on its side.",
+                   {"old": {"type": "string", "description": "sha256 prefix of the older opened binary"},
+                    "new": {"type": "string", "description": "sha256 prefix of the newer opened binary"}},
+                   ["old", "new"], self.diff)
         self._tool("maid_close", "Close an opened binary and free its memory (its workspace is kept).", bin_arg, [],
                    self.close)
 
@@ -306,6 +314,19 @@ class Server:
     def report(self, args: dict) -> str:
         s = self._session(args)
         return markdown(collect(s.con))
+
+    def story(self, args: dict) -> str:
+        from .story import build, markdown as story_md
+
+        return story_md(build(self._session(args).con))
+
+    def diff(self, args: dict) -> str:
+        from .diff import compare, markdown as diff_md
+
+        old, new = self._session({"binary": args["old"]}), self._session({"binary": args["new"]})
+        if old is new:
+            raise ToolError("old and new are the same binary")
+        return diff_md(compare(old.con, new.con))
 
     # ------------------------------------------------------------------ protocol
     def handle(self, msg: dict) -> dict | None:
