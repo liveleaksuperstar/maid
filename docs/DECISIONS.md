@@ -196,6 +196,20 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     (rdi, rsi, rdx, rcx, r8, r9) everywhere. PE32+ and COFF objects now use the Microsoft x64
     registers (rcx, rdx, r8, r9), so rdi and rsi, which are callee-saved there, are never read
     as arguments. Mach-O and ELF keep System V.
+40. **Model servers start through `maid serve`, inside a memory budget.** The two-model run
+    (9B author on the GPU, 4B judge on the CPU) ran Heather's 16 GB machine out of memory:
+    the kernel log shows the GPU server at 8.5 GB of anonymous RAM, which is llama-server's
+    host prompt cache (`--cache-ram`, 8,192 MiB by default), and the OOM killer took the
+    desktop app along with both servers. `maid serve` (src/maid/serve.py) now (1) sets the
+    prompt cache to 512 MiB; (2) estimates the server's RAM (overhead, prompt cache, and for
+    `--cpu` the weights plus KV cache) and refuses unless it fits in MemAvailable with
+    max(2 GiB, 15% of RAM) left over; (3) refuses a second model in system RAM unless
+    `--allow-second`; (4) on Linux runs it under `systemd-run --user --scope` with
+    `MemoryMax` at 1.25x the estimate and `MemorySwapMax=0`, so if it outgrows the estimate
+    the kernel kills that scope alone. Measured: the 9B on the GPU settles at about 0.25 GB
+    anonymous RAM under its 1.9 GiB cap (the rest is reclaimable page cache from the mapped
+    weights), and the CPU 4B fits its 5.4 GiB cap. On macOS there is no systemd, so only the
+    budget applies.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 

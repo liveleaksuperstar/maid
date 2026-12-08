@@ -238,6 +238,22 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--out", default="maid-out")
     rp.set_defaults(fn=cmd_report)
 
+    sv = sub.add_parser("serve", help="start a local llama-server if it fits in memory, under a memory cap")
+    sv.add_argument("model", help="GGUF file")
+    sv.add_argument("--port", type=int, default=8080)
+    where = sv.add_mutually_exclusive_group()
+    where.add_argument("--gpu", dest="gpu", action="store_true", default=True, help="all layers on the GPU (default)")
+    where.add_argument("--cpu", dest="gpu", action="store_false", help="weights in system RAM")
+    sv.add_argument("--ctx", type=int, default=16384)
+    sv.add_argument("--cache-ram", type=int, default=512, help="llama-server prompt cache in MiB (its default is 8192)")
+    sv.add_argument("--server", help="llama-server binary (or MAID_LLAMA_SERVER)")
+    sv.add_argument("--allow-second", action="store_true",
+                    help="allow a CPU model while another llama-server holds one in RAM (the budget still applies)")
+    sv.add_argument("--dry-run", action="store_true", help="print the plan and command, start nothing")
+    sv.add_argument("extra", nargs="*", help="more llama-server arguments, after --")
+    sv.set_defaults(fn=lambda a: __import__("maid.serve").serve.serve(
+        a.model, a.port, a.gpu, a.ctx, a.cache_ram, a.server, a.allow_second, a.dry_run, a.extra))
+
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 

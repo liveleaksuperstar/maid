@@ -27,13 +27,19 @@ maid evidence --db out/maid.db ev:1a2b3c4d5e6f   # reopen the exact tool output 
 With a local model behind llama.cpp (any OpenAI-compatible server works):
 
 ```bash
-llama-server -m Qwen3.5-4B-Q4_K_M.gguf --port 8080 --jinja
+maid serve Qwen3.5-4B-Q4_K_M.gguf --port 8080 -- --jinja   # starts llama-server only if it fits in memory
 maid run ./some-binary --model openai --endpoint http://127.0.0.1:8080/v1 --model-name qwen3.5-4b
 maid run ./some-binary --model openai --judge all  # judge every claim, not only interpretations
 maid run ./some-binary --model openai --judge-endpoint http://127.0.0.1:8081/v1 --judge-model-name qwen3.5-4b
                                       # a second model judges, so the author never grades itself
 maid run ./some-binary --decompiled prog.decomp.json  # Ghidra's C as extra evidence (integrations/ghidra)
 ```
+
+`maid serve` checks the server's expected RAM (weights if they stay on the CPU, KV cache, a
+512 MiB prompt cache instead of llama-server's 8 GiB default, 1 GiB overhead) against available
+memory with headroom, refuses a second model in system RAM, and on Linux runs the server in a
+systemd scope with `MemoryMax` and no swap, so a runaway server is the only thing killed.
+`--dry-run` prints the plan; `--cpu` keeps the weights in RAM (for a judge while the GPU is busy).
 
 ## Evaluation
 
