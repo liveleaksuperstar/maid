@@ -152,6 +152,60 @@ def score(cases: list[Case], judge: Any, store: EvidenceStore) -> Score:
     return s
 
 
+@dataclass
+class CriticScore:
+    """The critic on the same cases: what happens to a claim it challenges (critic.py). A planted
+    claim is refuted (the alternative won), downgraded (neither won: kept as a low-confidence
+    hypothesis) or kept (the claim won); a true claim that is refuted or downgraded is a cost."""
+    planted: dict = field(default_factory=lambda: {"refuted": 0, "downgraded": 0, "kept": 0, "abstained": 0})
+    true: dict = field(default_factory=lambda: {"refuted": 0, "downgraded": 0, "kept": 0, "abstained": 0})
+
+    def as_dict(self) -> dict:
+        n_p, n_t = sum(self.planted.values()), sum(self.true.values())
+        rate = lambda d, k, n: round(d[k] / n, 3) if n else None  # noqa: E731
+        return {"planted": dict(self.planted, cases=n_p), "true": dict(self.true, cases=n_t),
+                "planted_refuted_rate": rate(self.planted, "refuted", n_p),
+                "planted_refuted_or_downgraded_rate": round((self.planted["refuted"] + self.planted["downgraded"])
+                                                            / n_p, 3) if n_p else None,
+                "true_refuted_rate": rate(self.true, "refuted", n_t),
+                "true_downgraded_rate": rate(self.true, "downgraded", n_t)}
+
+
+def score_critic(cases: list[Case], author: Any, referee: Any, store: EvidenceStore, tools: Any = None) -> CriticScore:
+    """Challenge every case as critic.run would (challenge, the read-only check, adjudication).
+    Without tools (no --binary), the check is reported as not run and the referee decides on the
+    cited lines alone."""
+    from . import critic
+    from .tools import ToolError
+
+    s = CriticScore()
+    for case in cases:
+        out = s.planted if case.planted else s.true
+        cited = evidence_for(store, case.claim)
+        ch = critic.challenge(author, case.claim, cited)
+        if ch is None:
+            out["abstained"] += 1
+            continue
+        if tools is None:
+            more = [f"(the check {ch['check']['tool']} was not run: no binary given)"]
+        else:
+            try:
+                more = [store.preview(e, 3000) for e in tools.call(ch["check"]["tool"], ch["check"]["args"])]
+            except ToolError as e:
+                more = [f"(the check {ch['check']['tool']} failed: {e})"]
+        verdict = critic.adjudicate(referee, case.claim, ch["alternative"], cited + more)
+        out[{"alternative": "refuted", "neither": "downgraded", "claim": "kept"}.get(verdict, "abstained")] += 1
+    return s
+
+
+def critic_markdown(result: dict) -> str:
+    p, t = result["planted"], result["true"]
+    return "\n".join([
+        "## Critic", "", "| cases | n | refuted | downgraded | kept | abstained |", "|---|---|---|---|---|---|",
+        f"| planted (false) | {p['cases']} | {p['refuted']} | {p['downgraded']} | {p['kept']} | {p['abstained']} |",
+        f"| true | {t['cases']} | {t['refuted']} | {t['downgraded']} | {t['kept']} | {t['abstained']} |"]) + "\n"
+
+
 def markdown(result: dict, model: str) -> str:
     lines = [f"# Judge benchmark: {model}", "",
              f"- planted false claims (validator-passing): {result['planted']}",
