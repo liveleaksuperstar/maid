@@ -782,6 +782,15 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   misreading `lea`, shifts and `setcc` or by arguing with facts the rules had proven. More notes
   (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
   facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
+- **Self-play claim bank.** Hand grading gives a hundred claims at a time. Generated C programs
+  (33 templates, random constants, keys and opcodes, built with gcc and clang at every `-O`
+  level) come with a spec of every function, and `selfplay.py` grades claims against it and the
+  unstripped build: calls, call sites, strings, numbers, the canary, algorithms, purposes,
+  arguments, opcodes. A part that fails makes the claim false; a claim is true only when checked
+  parts remain and few, and no arithmetic or branch words, are left unchecked; the rest stay open.
+  On the two hand-graded banks every false verdict (27) matched and 50 of 54 true ones did, with
+  about 40% decided. Grading the rules' own claims on 60 builds found two rule bugs (the
+  interpreter's jump-table bias, an XOR-loop false positive). See [SELFPLAY.md](SELFPLAY.md).
 
 ## Open items
 

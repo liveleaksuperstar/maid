@@ -444,6 +444,7 @@ tests/test_memory_safety.py enforces all of this.
 | worker.py | workers, outage handling |
 | verify.py | review and judging |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
+| selfplay.py, selfplay_gen.py | self-play: generated programs with answer keys, and the grader that marks claims against them ([SELFPLAY.md](SELFPLAY.md)) |
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |
 | report.py | Markdown and JSON report, shared structures, checks, call ranks |

@@ -8,6 +8,7 @@ maid worker    run one extra worker process against an existing board
 maid eval      dissect a stripped build and score it against the unstripped build
 maid judgebench  measure the judge: plant false claims with valid citations in a run
 maid accuracy  truth rate of kept claims: sample to grade, score, replay the gate
+maid selfplay  grade claims automatically against a generated program's answer key
 maid evidence  print one evidence record (reopen a citation)
 maid report    regenerate report.md and report.json
 maid serve     start a local llama-server if it fits in memory, under a memory cap
@@ -184,6 +185,24 @@ without a new run; it takes the model options, `--judge-votes` included. See [AC
 `--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
 each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.
 Default 1.
+
+## maid selfplay
+
+```
+maid selfplay gen --seed N --out DIR
+maid selfplay grade --db RUN.db --truth FULL --spec SPEC.json [--out FILE] [--known BANK.jsonl ...]
+                    [--max-unchecked 4] [--names-visible] [--label TEXT] [--json]
+maid selfplay agree BANK.jsonl --db RUN.db --truth FULL --spec SPEC.json [--max-unchecked 4] [--json]
+```
+
+Grades claims without a person, for programs whose answer key is known. `gen` writes one
+generated program (`prog.c`) and its spec (`spec.json`: each function's roles, algorithm,
+arguments, callees and, for an interpreter, its opcodes). `grade` marks every accepted model claim
+of a run true, false or open against `--truth` (the unstripped build) and `--spec`, and prints the
+rates over the claims it decided. `--names-visible` says maid read a build with symbols, so names
+in claims are functions. `agree` measures the grader against a hand-graded bank. The database is
+opened read-only. The batch (many programs, many builds, `maid eval` on each) is
+`bench/selfplay/selfplay.py`. See [SELFPLAY.md](SELFPLAY.md).
 
 ## maid serve
 

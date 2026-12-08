@@ -32,9 +32,10 @@ from .evidence import EvidenceStore
 from .validator import INTERPRETIVE, Validator, norm
 
 
-def bank(con: sqlite3.Connection) -> list[dict]:
+def bank(con: sqlite3.Connection, rules: bool = False) -> list[dict]:
     """Every accepted model claim of the latest attempt of each Done task, with whether the report
-    keeps it (struck: disputed by the judge or refuted by the critic)."""
+    keeps it (struck: disputed by the judge or refuted by the critic). rules: the rules' own
+    claims too, marked "by": "rules" (self-play uses them to test its grader: they are true)."""
     rows = con.execute(
         "SELECT th.task_id, th.kind, th.body, t.kind AS tkind, t.payload FROM thread th JOIN tasks t "
         "ON t.id = th.task_id WHERE th.kind IN ('claim', 'disputed') AND t.state = 'done' "
@@ -47,11 +48,11 @@ def bank(con: sqlite3.Connection) -> list[dict]:
     out = []
     for r in rows:
         b = json.loads(r["body"])
-        if r["kind"] != "claim" or b.get("by") == "rules":
+        if r["kind"] != "claim" or (b.get("by") == "rules" and not rules):
             continue
         c = b["claim"]
         by = struck.get((r["task_id"], c.get("claim")))
-        out.append({"task": r["task_id"], "task_kind": r["tkind"],
+        out.append({**({"by": "rules"} if b.get("by") == "rules" else {}), "task": r["task_id"], "task_kind": r["tkind"],
                     "func": (json.loads(r["payload"] or "{}") or {}).get("name"),
                     "claim": {k: v for k, v in c.items() if k != "validator_notes"},
                     "kept": by is None, "struck_by": by})
