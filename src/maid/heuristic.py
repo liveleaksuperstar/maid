@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .capabilities import capability_of
+
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
 NAME_RE = re.compile(r"<([^>]+)>")
 LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -114,18 +116,29 @@ class HeuristicModel:
         return out
 
     def _imports(self, task, recs):
-        out = []
+        out, caps = [], {}
         for r in recs:
             if r["tool"] != "imports.list":
                 continue
             for line in r["text"].splitlines():
+                if line.startswith("import ") and capability_of(line.split()[1]):
+                    caps.setdefault(capability_of(line.split()[1]), []).append((r["ev_id"], line))
                 if line.startswith("import "):
                     name = line.split()[1]
                     out.append(_claim(f"The binary imports `{name}` from a shared library.", "data",
                                       [_cite(r["ev_id"], line)]))
                 elif line.startswith("total "):
-                    out.append(_claim(f"Import table summary: {line}.", "data", [_cite(r["ev_id"], line)]))
-        return out[-MAX_CLAIMS:] if len(out) > MAX_CLAIMS else out
+                    first_total = _claim(f"Import table summary: {line}.", "data", [_cite(r["ev_id"], line)])
+                    out.insert(0, first_total)
+        # what the imports suggest the program can do: first, so truncation keeps them
+        first = []
+        for cap, hits in caps.items():
+            hits = hits[:4]
+            names = ", ".join(f"`{line.split()[1]}`" for _, line in hits)
+            first.append(_claim(f"The binary imports {names}, which suggests {cap}.", "hypothesis",
+                                [_cite(ev, line) for ev, line in hits], "medium"))
+        out = first + out
+        return out[:MAX_CLAIMS]
 
     def _code_claims(self, task, recs):
         """Shared by func and region tasks: read disassembly pages and xrefs."""

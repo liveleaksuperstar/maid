@@ -65,6 +65,9 @@ def trivial_region(binary: Binary, task: dict) -> bool:
 
 
 RULES = HeuristicModel()
+# Enumerations: the rules list everything and a model only restates it (seen in real runs as facts
+# relabelled "hypothesis"). Interpretation happens in triage, function, region and rollup tasks.
+RULES_ONLY = frozenset({"sweep", "strings", "imports"})
 
 
 class Worker(threading.Thread):
@@ -126,7 +129,7 @@ class Worker(threading.Thread):
         ctx = make_context(tools, task, feedback)
         if task["kind"] == "func":  # the callees' verified notes, so the model builds on proven facts
             ctx.evidence = self._callee_notes(board, tools, task) + ctx.evidence
-        model = RULES if trivial_region(self.binary, task) else self.model
+        model = RULES if task["kind"] in RULES_ONLY or trivial_region(self.binary, task) else self.model
         board.post(task["id"], self.name, "comment", {"attempt": attempt, "text": f"claimed by {self.name}",
                                                       "model": getattr(model, "name", "?")})
         beat = lambda: board.heartbeat(task["id"], self.name, self.lease)  # noqa: E731
