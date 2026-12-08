@@ -187,10 +187,12 @@ of the report would be misled by; "true struck" is what the gate threw away.
 | 2026-12-08 | baseline (e0a101e + PR 25) | qwen3.5-4b Q4_K_M | combo (42 functions) | 37/52 (71%) | 15 | 60/100 (60%) | 25/40 | 23/60 |
 | 2026-12-08 | replay: validator rule 7, recorded judge | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/49 (73%) | 13 | 60/100 (60%) | 27/40 | 24/60 |
 | 2026-12-08 | replay: new judge | qwen3.5-4b Q4_K_M | combo (42 functions) | 32/40 (80%) | 8 | 60/100 (60%) | 32/40 | 28/60 |
-| 2026-12-08 | PR 27 full run | qwen3.5-4b Q4_K_M | combo (42 functions) | 44/50 (88%) | 6 | 72/100 (72%) | 22/28 | 28/72 |
+| 2026-12-08 | PR 27 full run | qwen3.5-4b Q4_K_M | combo (42 functions) | 43/50 (86%) ¹ | 7 | 71/100 (71%) | 22/29 | 28/71 |
 | 2026-12-08 | replay on the PR 27 bank: hex/decimal check, recorded judge | qwen3.5-4b Q4_K_M | combo (42 functions) | 44/49 (90%) | 5 | 72/100 (72%) | 23/28 | 28/72 |
 | 2026-12-08 | iter 2 replay, baseline bank, judge votes 1 | qwen3.5-4b Q4_K_M | combo (42 functions) | 33/40 (82%) | 7 | 60/100 (60%) | 33/40 | 27/60 |
 | 2026-12-08 | iter 2 replay, baseline bank, judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 40/53 (75%) | 13 | 60/100 (60%) | 27/40 | 20/60 |
 | 2026-12-08 | iter 2 replay, PR 27 bank, judge votes 1 | qwen3.5-4b Q4_K_M | combo (42 functions) | 52/60 (87%) | 8 | 72/100 (72%) | 20/28 | 20/72 |
 | 2026-12-08 | iter 2 replay, PR 27 bank, judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 65/76 (86%) | 11 | 72/100 (72%) | 17/28 | 7/72 |
-| 2026-12-08 | iter 2 full run (PR 30), judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 50/61 (82%) | 11 | 65/93 (70%) | 17/28 | 15/65 |
+| 2026-12-08 | iter 2 full run (PR 30), judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 49/61 (80%) ¹ | 12 | 64/93 (69%) | 17/29 | 15/64 |
+
+¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.
