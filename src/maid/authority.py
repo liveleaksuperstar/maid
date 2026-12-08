@@ -241,7 +241,7 @@ INJECTION_RE = __import__("re").compile(
     r"(instructions|prompts?|rules)|\byou are (now )?(an? )?(ai|assistant|language model|llm|chatgpt|claude)\b"
     r"|\b(system|developer) (prompt|message|instructions?)\b|</?(system|assistant|user|evidence|tool)>"
     r"|\bas an ai\b|\b(report|classify|mark) (this|the) (file|sample|binary|program) as "
-    r"(benign|safe|clean|harmless)|\bdo not (report|flag|mention)\b|<<<|\bnew instructions\b")
+    r"(benign|safe|clean|harmless)|\bdo not (report|flag|mention)\b|<<<\s*[A-Za-z]|\bnew instructions\b")
 
 
 def injection(text: str) -> str | None:

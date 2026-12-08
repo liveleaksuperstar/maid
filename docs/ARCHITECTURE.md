@@ -359,6 +359,8 @@ tests/test_memory_safety.py enforces all of this.
 | ledger.py | refuted claims and the hypothesis lifecycle |
 | flow.py | input sources followed to sinks across calls |
 | vm.py | bytecode interpreters and their handler tables |
+| samplezip.py | samples read out of password-protected ZIPs (WinZip AES, ZipCrypto) into memory |
+| bench.py | the static malware benchmark: family traits from write-ups, scoring |
 | bottomup.py | call-graph heights, modules, note ranking for bottom-up summaries |
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |

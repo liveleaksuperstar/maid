@@ -34,7 +34,7 @@ INTERPRETIVE = ("behavior", "identity", "hypothesis")  # kinds that need judgeme
 CODE_TOOLS = {"disasm.range", "cfg.view", "func.decompile"}
 MAX_CITES = 8
 KEY_RE = re.compile(r"(?i)\b(?:encryption|decryption|cipher|aes|rc4|des|x?tea|chacha\w*|crypto\w*|session|"
-                    r"secret|xor) key\b|\bkey (?:material|candidate|schedule input)\b|\b(?:the|its|a) key is\b")
+                    r"secret|xor) key\b(?![-\s]schedule)|\bkey (?:material|candidate|schedule input)\b|\b(?:the|its|a) key is\b")
 SIG_NAME_RE = re.compile(r"(?:\bmatch |<sig:)([A-Z0-9_]+)\b")
 
 HEX_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")

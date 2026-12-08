@@ -111,13 +111,14 @@ def entropy(buf: bytes) -> float:
     for b in buf:
         counts[b] += 1
     n = len(buf)
-    return -sum(c / n * math.log2(c / n) for c in counts if c)
+    return max(0.0, -sum(c / n * math.log2(c / n) for c in counts if c))  # never "-0.00"
 
 
 class Binary:
-    def __init__(self, path: str):
+    def __init__(self, path: str, data: bytes | None = None):
+        """path: the file, or only a label when data (the bytes, already in memory) is given."""
         try:
-            data, self.layout = inflate.load(path, MAX_FILE)
+            data, self.layout = inflate.load(path, MAX_FILE, data)
         except ValueError as e:
             raise UnsupportedBinary(f"file too large: {e}") from e
         self.path = path

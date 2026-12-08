@@ -168,6 +168,10 @@ class Tools:
             secs.append({"name": s.name, "addr": s.addr, "size": s.size, "flags": s.flags, "entropy": round(ent, 2)})
         result = {"format": b.format, "arch": b.arch, "type": b.file_type, "entry": b.entry,
                   "sections": secs}
+        go = _go_version(b.data)
+        if go:  # Go writes its version into every binary: names the toolchain even when stripped
+            lines.append(f"toolchain: Go {go[1]} (build info at file offset {go[0]:#x})")
+            result["toolchain"] = f"Go {go[1]}"
         return self.store.put("bin.info", VERSION, {}, "\n".join(lines), result)
 
     def file_layout(self) -> str:
@@ -185,6 +189,9 @@ class Tools:
             lines.append(f"island {off:#x} size={len(blob)} entropy={entropy(blob[:1 << 20]):.2f}"
                          f" magic={_magic(blob)}")
             result["islands"].append({"offset": off, "size": len(blob), "magic": _magic(blob)})
+        for sec, lo, n, ent in _dense_blobs(b):
+            lines.append(f"blob {lo:#x} size={n} entropy={ent:.2f} in {sec}")
+            result.setdefault("blobs", []).append({"section": sec, "addr": lo, "size": n})
         for name, n in b.clipped.items():
             lines.append(f"section {name}: {n} bytes past the cut (padding)")
         if b.format.startswith("PE"):
@@ -192,7 +199,14 @@ class Tools:
 
             end = image_end(b.data[:1 << 16])
             if end and lay.size > end:
-                lines.append(f"overlay {end:#x} size={lay.size - end} (after the last section's data)")
+                blob = b.data[end:end + (1 << 20)]
+                lines.append(f"overlay {end:#x} size={lay.size - end} entropy={entropy(blob):.2f} magic={_magic(blob)}"
+                             " (after the last section's data)")
+                if blob and len(b.data) > end:  # one byte value filling most of it: inflated, not data
+                    v = max(set(blob[:1 << 16]), key=blob[:1 << 16].count)
+                    n = b.data.count(bytes([v]), end)
+                    if n * 4 >= (len(b.data) - end) * 3 and n >= 1 << 20:
+                        lines.append(f"overlay filler 0x{v:02x}: {n} of {len(b.data) - end} bytes")
                 result["overlay"] = {"offset": end, "size": lay.size - end}
             for res in _pe_resources(b.data)[:200]:
                 blob = b.data[res["offset"]:res["offset"] + min(res["size"], 1 << 20)]
@@ -643,3 +657,40 @@ def _pe_resources(data: bytes) -> list[dict]:
                     continue
                 out.append({"type": tname, "name": nname, "lang": lang.id, "offset": off, "size": d.struct.Size})
     return out
+
+
+_GO_INFO = __import__("re").compile(rb"\xff Go buildinf:[\s\S]{0,48}?(go1\.\d+(?:\.\d+)?(?:rc\d+|beta\d+)?)")
+
+
+def _go_version(data: bytes) -> tuple[int, str] | None:
+    m = _GO_INFO.search(data)
+    return (m.start(), m[1].decode()) if m else None
+
+
+BLOB_WINDOW = 1 << 16
+BLOB_MIN = 1 << 18
+
+
+def _dense_blobs(b) -> list[tuple[str, int, int, float]]:
+    """Runs of high-entropy 64 KiB windows (at least 256 KiB) inside non-code sections: where a
+    loader keeps its encrypted payload. Resources are reported on their own, so .rsrc is skipped."""
+    out = []
+    for s in b.sections:
+        if s.nobits or "X" in s.flags or s.name.lower() in (".rsrc", "__const") or s.size < BLOB_MIN:
+            continue
+        data = b.read(s.addr, s.size)
+        hot = [entropy(data[i:i + BLOB_WINDOW]) > 7.8 for i in range(0, len(data) - BLOB_WINDOW + 1, BLOB_WINDOW)]
+        i = 0
+        while i < len(hot):
+            if not hot[i]:
+                i += 1
+                continue
+            j = i
+            while j < len(hot) and hot[j]:
+                j += 1
+            lo, hi = i * BLOB_WINDOW, j * BLOB_WINDOW
+            if hi - lo >= BLOB_MIN:
+                out.append((s.name, s.addr + lo, hi - lo, entropy(data[lo:hi][:1 << 20])))
+            i = j
+    return out[:8]
+

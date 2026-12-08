@@ -6,3 +6,5 @@ maid-out/
 *.db
 *.db-wal
 *.db-shm
+*.zip
+maid-bench/

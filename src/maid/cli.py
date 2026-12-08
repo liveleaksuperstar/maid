@@ -67,9 +67,25 @@ def _workers(spec: str | None) -> dict[str, int]:
     return out
 
 
+def open_binary(path: str) -> Binary:
+    """A file, or a sample inside a password-protected ZIP (password "infected"), read into memory:
+    the sample is never written to disk."""
+    import zipfile
+
+    from .samplezip import SampleZipError, read
+
+    if path.lower().endswith(".zip") and zipfile.is_zipfile(path):
+        try:
+            name, data = read(path)
+        except (SampleZipError, zipfile.BadZipFile) as e:
+            raise UnsupportedBinary(f"{path}: {e}") from e
+        return Binary(f"{path}!{name}", data)
+    return Binary(path)
+
+
 def cmd_run(args) -> int:
     try:
-        binary = Binary(args.binary)
+        binary = open_binary(args.binary)
     except UnsupportedBinary as e:
         print(f"maid: {e}", file=sys.stderr)
         return 2
@@ -120,6 +136,51 @@ def cmd_run(args) -> int:
           f"| bytes {cov.bytes_done}/{cov.exec_bytes} | blocked {len(cov.blocked)}")
     print(f"report: {md}\njson:   {js}")
     return 0 if res.status == "complete" else 1
+
+
+def cmd_bench(args) -> int:
+    """Every sample ZIP in a folder: dissect it statically and score it against its family's write-ups."""
+    from . import bench
+    from .db import get_meta
+
+    families = bench.load_families(args.families)
+    zips = sorted(os.path.join(args.samples, f) for f in os.listdir(args.samples) if f.lower().endswith(".zip"))
+    if not zips:
+        print(f"maid: no .zip samples in {args.samples}", file=sys.stderr)
+        return 2
+    rows = []
+    for z in zips:
+        stem = os.path.splitext(os.path.basename(z))[0]
+        fam = args.family or bench.family_of(stem, families)
+        out = os.path.join(args.out, stem)
+        row = {"sample": stem, "zip": z, "family": fam}
+        print(f"== {stem} ({fam or 'family unknown'})", flush=True)
+        ns = argparse.Namespace(**{**vars(args), "binary": z, "out": out, "db": None, "resume": False, "quiet": True})
+        rc = cmd_run(ns)
+        db = os.path.join(out, "maid.db")
+        if rc == 2 or not os.path.exists(db):
+            row["status"] = "unreadable"
+            rows.append(row)
+            continue
+        con = connect(db)
+        sha = get_meta(con, "sha256")
+        rep = json.load(open(os.path.join(out, "report.json")))
+        row.update(status="complete" if rep["coverage"]["complete"] else "incomplete", sha256=sha,
+                   functions=rep["coverage"]["functions_total"], rejected=bench.rejected(db),
+                   elapsed=float(get_meta(con, "elapsed", "0") or 0))
+        con.close()
+        if bench.SHA_RE.match(stem) and sha != stem:
+            row["warning"] = "sha256 differs from the archive name"
+        if fam in families:
+            row["score"] = bench.score(rep, families[fam])
+        rows.append(row)
+    os.makedirs(args.out, exist_ok=True)
+    with open(os.path.join(args.out, "bench.json"), "w") as f:
+        json.dump(rows, f, indent=2)
+    with open(os.path.join(args.out, "bench.md"), "w") as f:
+        f.write(bench.markdown(rows))
+    print(f"bench: {os.path.join(args.out, 'bench.md')}")
+    return 0
 
 
 def cmd_board(args) -> int:
@@ -231,6 +292,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--resume", action="store_true", help="continue an existing board instead of starting fresh")
     model_opts(r)
     r.set_defaults(fn=cmd_run)
+
+    be = sub.add_parser("bench", help="static malware benchmark: score sample ZIPs against family write-ups")
+    be.add_argument("samples", help="folder of password-protected sample ZIPs (password: infected)")
+    be.add_argument("--family", help="the family of every sample (default: from the file name)")
+    be.add_argument("--families", help="family traits (default: bench/families.json)")
+    be.add_argument("--out", default="maid-bench")
+    be.add_argument("--workers")
+    be.add_argument("--timeout", type=float, default=1800.0)
+    model_opts(be)
+    be.set_defaults(fn=cmd_bench)
 
     b = sub.add_parser("board", help="show the kanban board and coverage")
     b.add_argument("--db", required=True)

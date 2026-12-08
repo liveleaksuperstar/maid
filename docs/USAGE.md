@@ -21,6 +21,9 @@ maid run BINARY [--out DIR] [--db FILE] [model options] [--workers ROLE=N,...] [
                 [--resume [--retry-blocked]] [--decompiled FILE] [--quiet]
 ```
 
+BINARY may be a password-protected sample ZIP (see `maid bench`): the sample is read into
+memory, never written out.
+
 Dissects BINARY and writes `DIR/maid.db`, `DIR/report.md`, `DIR/report.json` and
 `DIR/evidence/`. The exit status is 0 when the run is `complete`, 1 when it is `stalled` or
 `timeout`, and 2 when the file cannot be read.
@@ -97,6 +100,29 @@ maid eval prog.stripped prog --db DIR/maid.db       # score an existing run
 
 It prints function-boundary precision and recall, exact ranges, call-graph recall, accepted,
 rejected and dropped claims, citation validity, model steps and reworked tasks.
+
+## maid bench
+
+A static malware benchmark. Put the sample ZIPs, as malware repositories serve them
+(password-protected, password `infected`, WinZip AES or ZipCrypto), unopened in a folder:
+
+```bash
+maid bench ~/maid-samples --family lumma [--families FILE] [--out DIR] [--timeout S] [--workers ROLE=N,...] [model options]
+```
+
+Each sample is read out of its ZIP into memory and dissected like any binary; it is never
+written to disk and never run. `maid run sample.zip` works the same way for one sample. The
+report is scored against what public write-ups say the family does (`bench/families.json`:
+one pattern per trait, each with its source); `--family` names the family when the file names
+(usually sha256 hashes) do not. `DIR/bench.md` has one row per sample: status, time,
+functions, whether maid found it packed or carrying an encrypted payload (a loader), traits
+found, and rejected claims; then each trait, found or missed, with the claim that matched.
+
+Write-ups describe the stealer itself, and samples are often its loader. When the "packed or
+loader" column says True, the stealer's own traits (C2 encryption, browser theft) are expected
+misses: they are in the payload, which static analysis cannot read without running it.
+
+Keep samples outside the repository (`.gitignore` refuses `*.zip`, and `maid-bench/`).
 
 ## maid serve
 

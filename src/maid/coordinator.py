@@ -213,6 +213,8 @@ class Coordinator:
             self.stop.set()
             for w in self.workers:
                 w.join(timeout=10)
+            with tx(self.con):
+                set_meta(self.con, "elapsed", f"{time.time() - start:.1f}")
         return RunResult(status, compute(self.con), time.time() - start,
                          {w.name: {"done": w.done, "errors": w.errors} for w in self.workers})
 

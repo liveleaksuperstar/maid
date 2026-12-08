@@ -143,9 +143,10 @@ def image_end(head: bytes) -> int:
     return 0
 
 
-def load(path: str, limit: int) -> tuple[bytes, Layout]:
-    """The file's bytes (or its first `cut` bytes if it is inflated past the limit) and its layout."""
-    with open(path, "rb") as fh:
+def load(path: str, limit: int, data: bytes | None = None) -> tuple[bytes, Layout]:
+    """The file's bytes (or its first `cut` bytes if it is inflated past the limit) and its layout.
+    With data, the bytes are already in memory (a sample read out of a ZIP) and path is a label."""
+    with (io.BytesIO(data) if data is not None else open(path, "rb")) as fh:
         fh.seek(0, 2)
         size = fh.tell()
         fh.seek(0)

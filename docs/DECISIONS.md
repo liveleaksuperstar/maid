@@ -389,6 +389,35 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     now has its leaves explained rather than its entry point; the report is partial either way,
     and the entry is still explained before the rollup.
 
+57. **Static malware benchmark (Heather approved MalwareBazaar as the source).** maid may not
+    download live malware itself, so Heather downloaded two Lumma samples. MalwareBazaar's ZIPs
+    use WinZip AES, which Python's zipfile cannot read, and installing pyzipper was not an
+    option; `samplezip.py` does AE-1/AE-2 in pure Python (PBKDF2-HMAC-SHA1, AES-CTR with 32-bit
+    tables, HMAC checked before anything is decompressed) and is tested against 7-Zip's output.
+    The sample goes from the ZIP into `Binary(data=...)`: never onto disk. Traits come from the
+    ESET, Microsoft, Trellix and Acronis write-ups, as patterns over validated claims.
+
+    First run, rules only: both samples are **loaders**, not the stealer. One is a Go 1.25 (386)
+    binary pumped with 6 MiB of zeros, with process-hollowing imports (Get/SetThreadContext) and
+    900 KiB of high-entropy data in .rdata; the other is a trojanised game launcher ("NFS
+    Carbon Online") with a 428 KB, entropy-7.99 RCDATA resource and WinHTTP imports. Both
+    complete (44 s and 7 s), 3 of 8 traits each, 0 rejected claims. The misses (ChaCha20 C2
+    list, Telegram, browser paths) live in the encrypted payload; reading them would mean
+    running the loader, which is the sandbox's job, not maid's.
+
+    The run exposed five faults, all fixed: (1) a 6 MiB zero overlay was not called padding
+    (runs under 8 MiB were not listed): overlays now report entropy, magic and their filler
+    byte; (2) rule 5c refused "AES key-schedule round constants" as a key claim; (3) the Go
+    runtime's clock reads (runtime.cputicks) were called a timing check: in Go standard-library
+    functions they are now stated as timekeeping, at low confidence (names can be forged, so
+    the fact is kept); (4) a run of "<<<<" in a table was flagged as prompt injection: the fake
+    delimiter now needs a word after it; (5) the old Go build's `syscall` package matched the
+    anti-analysis trait (the pattern now uses maid's own wording). New: Go toolchain identity
+    from the build info, and high-entropy blobs (≥ 256 KiB, entropy > 7.8) inside non-code
+    sections. The blob rule also fires on 14 of 459 benign /usr/bin binaries (compressed assets:
+    Qt resources, gresources), so it is a low-confidence hypothesis; byte-uniformity (chi-square)
+    does not separate them, since the Lumma blob is not uniform either.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

@@ -24,6 +24,9 @@ HEADER_RE = re.compile(r"^; (function|region) (.+?) \[(0x[0-9a-f]+), (0x[0-9a-f]
 MAX_CLAIMS = 24
 
 
+# Go standard-library functions, by the package path Go's own symbol table gives them
+GO_STD = re.compile(r"^(?:(?:runtime|syscall|sync|time|os|reflect|math|strconv|unicode)(?:/[\w/]+)?|"
+                    r"(?:internal|crypto|vendor|golang\.org/x)/[\w./]+?)\.\w")
 MAX_QUOTE = 290  # the validator's limit is 300
 MAX_NAME = 80  # Go generics and C++ templates give names of 400+ characters
 
@@ -105,6 +108,9 @@ class HeuristicModel:
                 elif line.startswith("entry: "):
                     out.append(_claim(f"Execution starts at the entry point {line[7:]}.", "data",
                                       [_cite(r["ev_id"], line)]))
+                elif line.startswith("toolchain: "):
+                    out.append(_claim(f"The binary was built with {line[11:].split(' (')[0]}.", "identity",
+                                      [_cite(r["ev_id"], line)]))
                 elif line.startswith("section ") and "X" in line.split("flags=")[1].split()[0]:
                     ent = float(line.rsplit("entropy=", 1)[1])
                     name = line.split()[1]
@@ -151,8 +157,24 @@ class HeuristicModel:
                     elif kind == "RCDATA" and ent > 7.2 and magic == "-" and n >= 4096:
                         out.append(_claim(f"Resource {m[1]} at {m[2]} has entropy {m[4]} over {n} bytes, which "
                                           "suggests encrypted or compressed data.", "hypothesis", cite, "medium"))
-                elif m := re.match(r"overlay (0x[0-9a-f]+) size=(\d+)", line):
-                    if int(m[2]) >= 1 << 20:
+                elif m := re.match(r"blob (0x[0-9a-f]+) size=(\d+) entropy=([\d.]+) in (\S+)", line):
+                    out.append(_claim(f"Section {m[4]} holds {m[2]} bytes of high-entropy data (entropy {m[3]}) at "
+                                      f"{m[1]}, which suggests an embedded encrypted or compressed payload.",
+                                      "hypothesis", cite, "low"))  # 3% of benign /usr/bin: packed assets
+                elif m := re.match(r"overlay filler (0x[0-9a-f]{2}): (\d+) of (\d+) bytes", line):
+                    pad += int(m[2])
+                    out.append(_claim(f"The overlay is mostly the single byte {m[1]} ({m[2]} of {m[3]} bytes): "
+                                      "filler, not data.", "data", cite))
+                elif m := re.match(r"overlay (0x[0-9a-f]+) size=(\d+)(?: entropy=([\d.]+) magic=(\S+))?", line):
+                    n, ent, magic = int(m[2]), float(m[3] or 0), m[4] or "-"
+                    if magic in ("MZ+PE", "ELF"):
+                        out.append(_claim(f"The overlay at {m[1]} begins with an embedded {magic.split('+')[-1]} "
+                                          "executable.", "hypothesis", cite, "medium"))
+                    elif n >= 1 << 16 and ent > 7.2:
+                        out.append(_claim(f"The file carries {n} bytes of overlay from {m[1]} with entropy {m[3]}, "
+                                          "which suggests an encrypted or compressed payload.", "hypothesis", cite,
+                                          "medium"))
+                    elif n >= 1 << 20:
                         out.append(_claim(f"The file carries {m[2]} bytes of overlay from {m[1]}, after its last "
                                           "section.", "data", cite))
             if size and pad * 2 >= size:
@@ -379,7 +401,7 @@ class HeuristicModel:
         out[1:1] = self._runtime(header, disp, recs)
         out += self._branches(disp, recs)  # after calls and strings, so a cap never drops the call graph
         out += self._fields(disp, recs, arg_regs=self._arg_regs)
-        out += self._anti(disp, recs)
+        out += self._anti(disp, recs, GO_STD.match(header[3] or "") is not None)
         out += self._keys(disp, recs)
         return out
 
@@ -406,10 +428,16 @@ class HeuristicModel:
         return out
 
     @staticmethod
-    def _anti(disp, recs):
-        """Environment checks (timing, locale, VM, debugger) and decode loops with a breakpoint suggestion."""
+    def _anti(disp, recs, toolchain: bool = False):
+        """Environment checks (timing, locale, VM, debugger) and decode loops with a breakpoint suggestion.
+        In the Go runtime and standard library, two clock reads are the runtime keeping time: still
+        stated (a name can be forged), but not called a timing check."""
         out = []
         for cat, text, cites in anti.checks(recs):
+            if toolchain and cat in ("timing", "timing_api"):
+                out.append(_claim(f"{disp} {text}; in the Go standard library this is ordinary timekeeping.",
+                                  "hypothesis", [_cite(ev, q, a) for ev, q, a in cites], "low"))
+                continue
             out.append(_claim(f"{disp} {text}; this looks like {anti.HEADLINE[cat]}.", "hypothesis",
                               [_cite(ev, q, a) for ev, q, a in cites], anti.CONFIDENCE.get(cat, "medium")))
         for text, cites, _after in anti.decrypt_loops(recs):
