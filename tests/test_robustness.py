@@ -114,10 +114,20 @@ def test_padding_and_stub_regions_skip_the_model(elf_pair, tmp_path):
 
 
 class SkepticalJudge(HeuristicModel):
-    """Disputes every interpretive claim; agrees with plain facts."""
+    """Authors one interpretation per task on top of the rules; disputes every interpretive claim."""
+
+    name = "skeptic"
 
     def __init__(self):
         self.judged = []
+
+    def act(self, messages, schema, ctx):
+        out = super().act(messages, schema, ctx)
+        if ctx.kinds != ("identity", "behavior", "data", "relation", "hypothesis"):  # the model's turn
+            out["claims"] = [dict(c, claim=c["claim"].rstrip(".") + ", which suggests it is important.",
+                                  kind="hypothesis", confidence="low")
+                             for c in out["claims"] if c["kind"] == "relation" and len(c["cites"]) > 1][:1]
+        return out
 
     def judge(self, claim, evidence):
         self.judged.append(claim["kind"])
@@ -129,10 +139,13 @@ def test_interpretive_judge_blocks_disputed_findings(elf_pair, tmp_path):
     c = Coordinator(str(tmp_path / "j.db"), Binary(elf_pair[1]), m, log=lambda *_: None, timeout=60,
                     strict="interpretive")
     res = c.run()
-    assert set(m.judged) <= {"behavior", "identity", "hypothesis"}  # data/relation never sent to the judge
+    assert m.judged and set(m.judged) <= {"behavior", "identity", "hypothesis"}  # data/relation never judged
+    rule_claims = {json.loads(r["body"])["claim"]["claim"] for r in c.con.execute(
+        "SELECT body FROM thread WHERE kind='claim' AND json_extract(body, '$.by') = 'rules'")}
+    assert rule_claims
     assert res.status in ("complete", "stalled")
     disputed = {json.loads(r["body"])["claim"]["claim"]
                 for r in c.con.execute("SELECT body FROM thread WHERE kind='disputed'")}
-    assert disputed
+    assert disputed and not disputed & rule_claims  # only the model's own claims go to the judge
     notes = {r["text"].split(" [kind=")[0] for r in c.con.execute("SELECT text FROM evidence WHERE tool='note.write'")}
     assert not disputed & notes  # a disputed claim never becomes citable evidence

@@ -125,6 +125,13 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     treats the pointer passed in rdi as a structure: it reads offsets 0x10 and writes offsets 0,
     0x10, 0x14". Offsets are written the way the disassembler writes them, so each one is cited.
     sqlite3: 1478 such claims, none rejected. 32-bit stack arguments are not followed yet.
+31. **The judge reads only the model's claims** (default `--judge interpretive`). The 9B run
+    on stb_image showed verification as the bottleneck: with one slot, the verifier spent its
+    model calls judging rule-made "behavior" and "hypothesis" claims ("makes no direct calls",
+    capability hints, structure fields) that code derived from the lines it cites, and 115
+    rules-only regions queued behind them. Claims are now posted with `by: rules|model`, and in
+    interpretive mode only the model's interpretive claims go to the judge. `--judge all`
+    still judges everything.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 

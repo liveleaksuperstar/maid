@@ -9,8 +9,9 @@ A task passes only if, for the latest attempt:
   5. the entailment judge (if enabled) does not dispute it. Disputed claims are set aside for
      human review (kept in the thread and listed in the report as unverified), not turned
      into notes; the task can still pass on its remaining claims. Mode "interpretive" judges only
-     behavior, identity and hypothesis claims: data and relation claims are already checked
-     mechanically (quote + grounded entities). Mode "all" judges every claim.
+     the model's behavior, identity and hypothesis claims: data and relation claims are already
+     checked mechanically (quote + grounded entities), and the rules' claims are derived by code
+     from the lines they cite. Mode "all" judges every claim.
 Passing claims are written back as derived evidence (note.write) that later tasks can cite.
 """
 
@@ -43,7 +44,9 @@ def covered(ranges: list[tuple[int, int]], lo: int, hi: int) -> bool:
 def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Validator,
            judge: Any = None, judge_mode: str = "all") -> tuple[bool, list[str], list[dict], list[dict]]:
     attempt = task["attempts"]
-    claims = [b["claim"] for b in latest(thread, "claim", attempt)]
+    posted = latest(thread, "claim", attempt)
+    claims = [b["claim"] for b in posted]
+    by_rules = {b["claim"]["claim"] for b in posted if b.get("by") == "rules"}
     reasons: list[str] = []
     if not claims:
         reasons.append("no validated claims for this attempt")
@@ -58,7 +61,8 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
     if judge is not None and judge_mode != "off" and not reasons:
         kept = []
         for c in checked:
-            if judge_mode == "interpretive" and c["kind"] not in INTERPRETIVE:
+            if judge_mode == "interpretive" and (c["kind"] not in INTERPRETIVE or c["claim"] in by_rules):
+                # rule-made claims are derived by code from the cited lines; the judge is for the model's
                 kept.append(c)
                 continue
             texts = [store.preview(ci["ev"], 3000) for ci in c["cites"]]

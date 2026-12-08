@@ -139,6 +139,7 @@ class Worker(threading.Thread):
         # The model then sees those as proven notes and adds what needs judgement: behaviour, purpose,
         # names. The call graph never depends on the model remembering to mention a call.
         res = run_agent(ctx, RULES, validator, heartbeat=beat)
+        by_rules = {c["claim"] for c in res.accepted}
         stub = any(" is probably the runtime stub " in c["claim"] for c in res.accepted)
         if type(model) is not HeuristicModel and not stub:  # a real model (or a test double) adds claims
             ctx.heuristic_done = False
@@ -153,7 +154,8 @@ class Worker(threading.Thread):
             res.steps += more.steps
         board.post(task["id"], self.name, "evidence", {"attempt": attempt, "ev": ctx.evidence})
         for c in res.accepted:
-            board.post(task["id"], self.name, "claim", {"attempt": attempt, "claim": c})
+            board.post(task["id"], self.name, "claim", {"attempt": attempt, "claim": c,
+                                                        "by": "rules" if c["claim"] in by_rules else "model"})
         for r in res.rejected:
             board.post(task["id"], self.name, "rejected", {"attempt": attempt, **r})
         for r in res.dropped:
