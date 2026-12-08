@@ -41,6 +41,11 @@ memory with headroom, refuses a second model in system RAM, and on Linux runs th
 systemd scope with `MemoryMax` and no swap, so a runaway server is the only thing killed.
 `--dry-run` prints the plan; `--cpu` keeps the weights in RAM (for a judge while the GPU is busy).
 
+If the model server dies or restarts, tasks wait for it (`--model-wait`, default 600 s) without
+using up attempts, a `--fallback-endpoint` answers meanwhile if given, and after the wait the run
+finishes with the rules alone, marking those tasks as degraded. A killed run continues with
+`maid run BINARY --db out/maid.db --resume` (add `--retry-blocked` to retry blocked tasks).
+
 ## Evaluation
 
 Score maid against an answer key: a stripped build and the same build with symbols.

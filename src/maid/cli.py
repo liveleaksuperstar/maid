@@ -14,7 +14,7 @@ from .coordinator import Coordinator
 from .coverage import compute
 from .db import connect
 from .heuristic import HeuristicModel
-from .llm import OpenAICompatModel
+from .llm import FallbackModel, OpenAICompatModel
 from .report import write
 from .roles import ROLES
 from .worker import Worker
@@ -23,7 +23,12 @@ from .worker import Worker
 def _model(args):
     if args.model == "heuristic":
         return HeuristicModel()
-    return OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"))
+    primary = OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"))
+    if not getattr(args, "fallback_endpoint", None):
+        return primary
+    fallback = OpenAICompatModel(args.fallback_endpoint, args.fallback_model_name or args.model_name,
+                                 os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"))
+    return FallbackModel([primary, fallback])
 
 
 def _judge_model(args):
@@ -71,9 +76,22 @@ def cmd_run(args) -> int:
         workers = {"function": slots, "verify": max(1, slots // 2)}
         if not args.quiet:
             print(f"model server has {slots} slot(s): function workers {slots}, verify workers {workers['verify']}")
+    log = (lambda *_: None) if args.quiet else print
+    if args.resume and os.path.exists(db):
+        from .db import get_meta
+
+        con = connect(db)
+        sha = get_meta(con, "sha256")
+        if sha and sha != binary.sha256:
+            print(f"maid: {db} belongs to another binary (sha256 {sha[:12]}...), not resuming", file=sys.stderr)
+            return 2
+        back = Board(con).recover(retry_blocked=args.retry_blocked)
+        con.close()
+        log(f"resumed: {back['in_progress']} claimed tasks and {back['review']} reviews given back"
+            + (f", {back['blocked']} blocked tasks retried" if back["blocked"] else ""))
     coord = Coordinator(db, binary, model, workers, lease=args.lease,
-                        timeout=args.timeout, strict=_judge(args), log=(lambda *_: None) if args.quiet else print,
-                        judge_model=_judge_model(args))
+                        timeout=args.timeout, strict=_judge(args), log=log,
+                        judge_model=_judge_model(args), model_wait=args.model_wait)
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -183,6 +201,12 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
                         help="OpenAI-compatible endpoint of a second model that judges claims")
         sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))
+        sp.add_argument("--fallback-endpoint", default=os.environ.get("MAID_FALLBACK_ENDPOINT"),
+                        help="a second server used while the first is unavailable (e.g. a 4B on the CPU)")
+        sp.add_argument("--fallback-model-name", default=os.environ.get("MAID_FALLBACK_MODEL"))
+        sp.add_argument("--model-wait", type=float, default=600.0,
+                        help="seconds tasks wait for an unavailable model before the run goes on with the rules alone")
+        sp.add_argument("--retry-blocked", action="store_true", help="with --resume: give blocked tasks another try")
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
         sp.add_argument("--decompiled", help="decompiler export (JSON from integrations/ghidra/"
                                              "maid_export_decompiled.py) to use as evidence")

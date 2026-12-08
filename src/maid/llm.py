@@ -12,6 +12,8 @@ the same evidence text a model would see. It is the offline baseline and test do
 from __future__ import annotations
 
 import json
+import threading
+import time
 from typing import Any, Protocol
 
 import requests
@@ -27,6 +29,16 @@ class Model(Protocol):
 
 class ModelError(Exception):
     pass
+
+
+class ModelUnavailable(ModelError):
+    """The server could not be reached, timed out, or answered 5xx, even after retries.
+
+    Unlike a bad reply, this says nothing about the task: the caller gives the task back
+    (or waits, or falls back) instead of counting it as an attempt."""
+
+
+RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)  # a restarting llama-server answers 503 while it loads
 
 
 JUDGE_SYSTEM = ("You check reverse-engineering claims against tool output. Answer supported=true only if the "
@@ -50,6 +62,7 @@ class OpenAICompatModel:
         self.timeout = timeout
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.retry_delays = RETRY_DELAYS
         self.session = requests.Session()
         if api_key:
             self.session.headers["Authorization"] = f"Bearer {api_key}"
@@ -75,8 +88,7 @@ class OpenAICompatModel:
             "chat_template_kwargs": {"enable_thinking": False},
         }
         try:
-            r = self.session.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout)
-            r.raise_for_status()
+            r = self._post(body)
             choice = r.json()["choices"][0]
             if choice.get("finish_reason") == "length":
                 budget = body["max_tokens"]
@@ -89,6 +101,23 @@ class OpenAICompatModel:
         if not isinstance(out, dict):
             raise ModelError("model reply is not a JSON object")
         return out
+
+    def _post(self, body: dict) -> requests.Response:
+        """POST with retries for transient failures; ModelUnavailable when the server stays away."""
+        last: Exception | None = None
+        for delay in (*self.retry_delays, None):
+            try:
+                r = self.session.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout)
+                if r.status_code < 500:
+                    r.raise_for_status()
+                    return r
+                last = ModelError(f"server answered {r.status_code}")
+            except (requests.ConnectionError, requests.Timeout) as e:
+                last = e
+            if delay is None:
+                break
+            time.sleep(delay)
+        raise ModelUnavailable(f"model server {self.base_url} unavailable: {last}")
 
     def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
         return self._chat(messages, schema)
@@ -109,6 +138,8 @@ class OpenAICompatModel:
         ]
         try:
             out = self._chat(msgs, schema, max_tokens=16 + 8 * n)["supported"]
+        except ModelUnavailable:
+            raise
         except (ModelError, KeyError):
             return [None] * n
         if not isinstance(out, list) or len(out) != n:
@@ -125,5 +156,52 @@ class OpenAICompatModel:
         ]
         try:
             return bool(self._chat(msgs, schema, max_tokens=32)["supported"])
+        except ModelUnavailable:
+            raise  # no verdict because nobody answered: the review waits, it is not waved through
         except (ModelError, KeyError):
             return None
+
+
+class FallbackModel:
+    """The first model that answers: a primary (the 9B) and fallbacks (a 4B on the CPU).
+
+    A primary that is unavailable is skipped for `cooldown` seconds, then tried again, so a
+    restarted server is picked up without restarting maid. `last` names the model that answered."""
+
+    def __init__(self, models: list[Any], cooldown: float = 60.0):
+        self.models = models
+        self.cooldown = cooldown
+        self.name = getattr(models[0], "name", "?")
+        self.down: dict[int, float] = {}
+        self.lock = threading.Lock()
+        self.last: str | None = None
+
+    def slots(self) -> int | None:
+        return self.models[0].slots() if hasattr(self.models[0], "slots") else None
+
+    def _call(self, method: str, *args):
+        err: ModelUnavailable | None = None
+        now = time.time()
+        order = [k for k in range(len(self.models)) if self.down.get(k, 0) <= now] or list(range(len(self.models)))
+        for k in order:
+            try:
+                out = getattr(self.models[k], method)(*args)
+            except ModelUnavailable as e:
+                with self.lock:
+                    self.down[k] = time.time() + self.cooldown
+                err = e
+                continue
+            with self.lock:
+                self.down.pop(k, None)
+                self.last = getattr(self.models[k], "name", "?")
+            return out
+        raise err or ModelUnavailable("no model answered")
+
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
+        return self._call("act", messages, schema, ctx)
+
+    def judge(self, claim: dict, evidence: list[str]) -> bool | None:
+        return self._call("judge", claim, evidence)
+
+    def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
+        return self._call("judge_all", claims, evidence)

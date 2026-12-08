@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .evidence import EvidenceStore
-from .llm import ModelError
+from .llm import ModelError, ModelUnavailable
 from .tools import TOOL_SPECS, ToolError, Tools
 from .validator import CONFIDENCE, KINDS, Validator, norm
 
@@ -164,6 +164,8 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         schema = action_schema(ctx.allowed_tools, list(ctx.evidence), ctx.kinds, ctx.max_claims)
         try:
             out = model.act(build_messages(ctx), schema, ctx)
+        except ModelUnavailable:
+            raise  # the worker decides: give the task back, wait, or go on without the model
         except ModelError as e:
             res.tool_errors.append(str(e))
             break
@@ -249,6 +251,8 @@ def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, err
                  + ". Reply with a corrected claim batch (or an empty one if the evidence cannot support it)."})
     try:
         out = model.act(msgs, batch_schema(list(ctx.evidence), ctx.kinds, 1), ctx)
+    except ModelUnavailable:
+        raise
     except ModelError:
         return validator.check(claim)
     fixed = (out.get("claims") or [None])[0]

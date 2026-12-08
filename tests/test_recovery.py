@@ -1,0 +1,184 @@
+"""Graceful recovery: a model server that dies or restarts, a worker that crashes, a run that is
+killed and resumed. Finished work is never lost and an outage never costs a task an attempt."""
+
+import json
+import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from maid.binary import Binary
+from maid.board import Board
+from maid.cli import main as cli
+from maid.coordinator import Coordinator
+from maid.db import connect
+from maid.llm import FallbackModel, ModelUnavailable, OpenAICompatModel
+
+DONE = {"claims": [], "next": "done"}
+
+
+class Switchable:
+    """A model whose server can be taken down and brought back."""
+    name = "switchable"
+
+    def __init__(self, up=True):
+        self.up = up
+        self.calls = 0
+        self.refused = 0
+
+    def act(self, messages, schema, ctx):
+        self.calls += 1
+        if not self.up:
+            self.refused += 1
+            raise ModelUnavailable("connection refused")
+        return DONE
+
+    def judge(self, claim, evidence):
+        if not self.up:
+            raise ModelUnavailable("connection refused")
+        return None
+
+
+def states(con):
+    return dict(con.execute("SELECT state, COUNT(*) FROM tasks GROUP BY state").fetchall())
+
+
+def test_server_down_then_back_loses_nothing(elf_pair, tmp_path):
+    m = Switchable(up=False)
+    threading.Timer(1.5, lambda: setattr(m, "up", True)).start()  # the server is restarted
+    c = Coordinator(str(tmp_path / "r.db"), Binary(elf_pair[1]), m, log=lambda *_: None, timeout=120,
+                    model_wait=60)
+    res = c.run()
+    assert res.status == "complete", res
+    assert m.refused > 0 and "blocked" not in states(c.con)
+    degraded = c.con.execute("SELECT COUNT(*) FROM thread WHERE body LIKE '%\"degraded\"%'").fetchone()[0]
+    assert degraded == 0  # it came back in time: every task got the model
+    worst = c.con.execute("SELECT MAX(attempts) FROM tasks").fetchone()[0]
+    assert worst == 1  # being given back during the outage cost no attempts
+
+
+def test_server_gone_for_good_finishes_degraded(elf_pair, tmp_path):
+    m = Switchable(up=False)
+    c = Coordinator(str(tmp_path / "d.db"), Binary(elf_pair[1]), m, log=lambda *_: None, timeout=120,
+                    model_wait=0.5)
+    res = c.run()
+    assert res.status == "complete", res  # the rules still write every fact
+    degraded = c.con.execute("SELECT COUNT(*) FROM thread WHERE body LIKE '%\"degraded\"%'").fetchone()[0]
+    assert degraded > 0
+    assert m.calls < 40  # degraded: the model is probed now and then, not retried for every task
+
+
+def test_crashing_worker_gives_its_task_back(elf_pair, tmp_path):
+    class Crashy(Switchable):
+        def act(self, messages, schema, ctx):
+            self.calls += 1
+            if self.calls == 2:
+                raise RuntimeError("worker bug")
+            return DONE
+
+    c = Coordinator(str(tmp_path / "c.db"), Binary(elf_pair[1]), Crashy(), log=lambda *_: None, timeout=120)
+    res = c.run()
+    assert res.status == "complete", res
+    assert c.con.execute("SELECT COUNT(*) FROM thread WHERE kind = 'error'").fetchone()[0] >= 1
+
+
+def test_resume_takes_back_a_dead_runs_claims_at_once(elf_pair, tmp_path):
+    db = str(tmp_path / "k.db")
+    assert cli(["run", elf_pair[1], "--db", db, "--out", str(tmp_path / "o1"), "--quiet"]) == 0
+    con = connect(db)
+    done_before = states(con)["done"]
+    # the process was killed holding work: a claimed task with an hour-long lease, a review in progress
+    con.execute("UPDATE tasks SET state='in_progress', owner='ghost', lease_until=?, attempts=1 WHERE id ="
+                " (SELECT MAX(id) FROM tasks WHERE kind='func')", (time.time() + 3600,))
+    con.commit()
+    t0 = time.time()
+    rc = cli(["run", elf_pair[1], "--db", db, "--out", str(tmp_path / "o2"), "--quiet", "--resume", "--timeout", "60"])
+    assert rc == 0 and time.time() - t0 < 30  # no waiting for the hour-long lease
+    assert states(con)["done"] == done_before and "in_progress" not in states(con)
+
+
+def test_resume_refuses_another_binarys_board(elf_pair, tmp_path):
+    db = str(tmp_path / "x.db")
+    cli(["run", elf_pair[1], "--db", db, "--out", str(tmp_path / "o"), "--quiet"])
+    assert cli(["run", elf_pair[0], "--db", db, "--out", str(tmp_path / "o"), "--quiet", "--resume"]) == 2
+
+
+def test_blocked_tasks_can_be_retried(tmp_path):
+    con = connect(str(tmp_path / "b.db"))
+    b = Board(con)
+    tid = b.add("func", "0x10", 0x10, 0x20)
+    con.execute("UPDATE tasks SET state='blocked', attempts=3 WHERE id=?", (tid,))
+    con.commit()
+    assert b.recover()["blocked"] == 0
+    assert b.recover(retry_blocked=True)["blocked"] == 1
+    assert b.tasks(state="backlog")[0]["attempts"] == 0
+
+
+def _server(responses):
+    """An HTTP server answering with the given (status, body) pairs in turn, then the last forever."""
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            status, body = responses.pop(0) if len(responses) > 1 else responses[0]
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+OK = (200, {"choices": [{"message": {"content": json.dumps(DONE)}, "finish_reason": "stop"}]})
+
+
+def _closed_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def test_loading_server_is_retried():
+    srv = _server([(503, {"error": "loading model"}), (503, {"error": "loading model"}), OK])
+    try:
+        m = OpenAICompatModel(f"http://127.0.0.1:{srv.server_port}/v1", "x")
+        m.retry_delays = (0.01, 0.01, 0.01)
+        assert m.act([{"role": "user", "content": "hi"}], {"type": "object"}) == DONE
+    finally:
+        srv.shutdown()
+
+
+def test_unreachable_server_is_unavailable_not_a_bad_reply():
+    m = OpenAICompatModel(f"http://127.0.0.1:{_closed_port()}/v1", "x")
+    m.retry_delays = (0.01,)
+    try:
+        m.act([], {"type": "object"})
+        raise AssertionError("expected ModelUnavailable")
+    except ModelUnavailable:
+        pass
+    try:
+        m.judge({"claim": "c"}, ["e"])  # a judge that cannot be reached gives no verdict, not "no opinion"
+        raise AssertionError("expected ModelUnavailable")
+    except ModelUnavailable:
+        pass
+
+
+def test_fallback_answers_while_the_primary_is_down():
+    srv = _server([OK])
+    try:
+        primary = OpenAICompatModel(f"http://127.0.0.1:{_closed_port()}/v1", "big")
+        primary.retry_delays = ()
+        fallback = OpenAICompatModel(f"http://127.0.0.1:{srv.server_port}/v1", "small")
+        fm = FallbackModel([primary, fallback], cooldown=60)
+        assert fm.act([], {"type": "object"}) == DONE and fm.last == fallback.name
+        assert 0 in fm.down  # the primary is skipped for a while, then tried again
+    finally:
+        srv.shutdown()

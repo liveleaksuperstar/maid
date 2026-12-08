@@ -24,7 +24,7 @@ from .db import connect, set_meta, to_db, tx
 from .inventory import exec_bytes
 from .inventory import data_objects
 from .roles import DEFAULT_WORKERS
-from .worker import Worker
+from .worker import Outage, Worker
 
 
 @dataclass
@@ -38,8 +38,9 @@ class RunResult:
 class Coordinator:
     def __init__(self, db_path: str, binary: Binary, model: Any, workers: dict[str, int] | None = None,
                  lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool | str = False,
-                 log=print, judge_model: Any = None):
+                 log=print, judge_model: Any = None, model_wait: float = 600.0):
         self.db_path = db_path
+        self.outage = Outage(wait=model_wait)
         self.judge_model = judge_model
         self.binary = binary
         self.model = model
@@ -68,7 +69,7 @@ class Coordinator:
         for role, n in self.counts.items():
             for i in range(n):
                 w = Worker(f"{role}-{i + 1}", role, self.db_path, self.binary, self.model, self.stop,
-                           self.lease, self.poll, self.strict, judge_model=self.judge_model)
+                           self.lease, self.poll, self.strict, judge_model=self.judge_model, outage=self.outage)
                 w.start()
                 self.workers.append(w)
 
@@ -128,6 +129,11 @@ class Coordinator:
                     self.board.add("rollup", "all", priority=100)
                     cov = compute(self.con)
                 snap = (self.board.counts(), cov.functions_done, cov.bytes_done)
+                snap = (*snap, self.outage.down, self.outage.degraded())
+                if snap != last and self.outage.down:
+                    self.log("[coordinator] model unavailable: tasks wait for it" if not self.outage.degraded()
+                             else "[coordinator] model still unavailable: going on with the rules alone, "
+                                  "probing for the model")
                 if snap != last:
                     c = snap[0]
                     self.log(f"[coordinator] backlog={c['backlog']} in_progress={c['in_progress']} "

@@ -210,6 +210,27 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     anonymous RAM under its 1.9 GiB cap (the rest is reclaimable page cache from the mapped
     weights), and the CPU 4B fits its 5.4 GiB cap. On macOS there is no systemd, so only the
     budget applies.
+41. **Graceful recovery.** Heather asked that maid recover from errors on its own.
+    - *Model server down or restarting.* A connection error, timeout or 5xx is retried
+      (1, 2, 4, 8 s; a llama-server answers 503 while it loads) and then raised as
+      `ModelUnavailable`, distinct from a bad reply. The worker gives the task back without
+      using up an attempt (`Board.giveback`) and waits, so an outage never blocks a task.
+      After `--model-wait` seconds (default 600) the run goes on degraded: the rules still
+      write every fact, the task carries a `degraded` comment, and the model is probed every
+      30 s so the run picks it up again when it returns.
+    - *Judge down.* An unreachable judge no longer counts as "no opinion" (which waved claims
+      through): the review goes back to the queue, and only once degraded is a task reviewed
+      without the entailment check, with a comment saying so.
+    - *Fallback model.* `--fallback-endpoint` / `--fallback-model-name` (e.g. the 4B on the
+      CPU) answer while the primary is unavailable; the primary is retried after 60 s.
+    - *Worker crash.* An exception gives the task back (as before); a verifier now also gives
+      its review back at once (`Board.unreview`) instead of holding it until the lease expires.
+    - *Killed run.* `--resume` checks the board belongs to the same binary, then
+      `Board.recover` returns every claim and review the dead process held at once, without
+      costing attempts; `--retry-blocked` gives blocked tasks a fresh set. Done work stays done.
+    Tests (tests/test_recovery.py) take the model down mid-run and bring it back, keep it down
+    for good, crash a worker, kill a run holding an hour-long lease and resume it, and drive a
+    real HTTP server through 503s, a closed port and a fallback.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 

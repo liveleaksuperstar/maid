@@ -33,6 +33,7 @@ ALLOWED = {
     (REVIEW, DONE),  # approve
     (REVIEW, BACKLOG),  # reject, rework
     (REVIEW, BLOCKED),  # out of rework rounds
+    (BLOCKED, BACKLOG),  # --retry-blocked on resume
 }
 
 
@@ -133,6 +134,42 @@ class Board:
             dst = BLOCKED if row["attempts"] >= self.max_attempts else BACKLOG
             self._move_locked(task_id, IN_PROGRESS, dst, worker, "owner=?", (worker,), {"owner": None}, note)
         return dst
+
+    def giveback(self, task_id: int, worker: str, note: str) -> None:
+        """Return a task that failed for an outside reason (model server down): no attempt is used up."""
+        with tx(self.con):
+            self._move_locked(task_id, IN_PROGRESS, BACKLOG, worker, "owner=?", (worker,),
+                              {"owner": None, "lease_until": None, "attempts": self._attempts(task_id) - 1}, note)
+
+    def _attempts(self, task_id: int) -> int:
+        row = self.con.execute("SELECT attempts FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return max(0, row["attempts"]) if row else 0
+
+    def unreview(self, task_id: int, reviewer: str) -> None:
+        """Put a task back in the review queue for another reviewer (or later), without a verdict."""
+        self.con.execute("UPDATE tasks SET reviewer=NULL, lease_until=NULL WHERE id=? AND state='review'"
+                         " AND reviewer=?", (task_id, reviewer))
+
+    def recover(self, retry_blocked: bool = False) -> dict[str, int]:
+        """After a crash or restart: every claim held by the dead process goes back at once, without
+        waiting for its lease, and without costing the task an attempt. Done work stays done."""
+        out = {"in_progress": 0, "review": 0, "blocked": 0}
+        with tx(self.con):
+            for row in self.con.execute("SELECT id, owner, attempts FROM tasks WHERE state='in_progress'").fetchall():
+                self._move_locked(row["id"], IN_PROGRESS, BACKLOG, "coordinator", "owner IS ?", (row["owner"],),
+                                  {"owner": None, "lease_until": None, "attempts": max(0, row["attempts"] - 1)},
+                                  "recovered after restart")
+                out["in_progress"] += 1
+            out["review"] = self.con.execute(
+                "UPDATE tasks SET reviewer=NULL, lease_until=NULL WHERE state='review' AND reviewer IS NOT NULL"
+            ).rowcount
+            if retry_blocked:
+                for row in self.con.execute("SELECT id FROM tasks WHERE state='blocked'").fetchall():
+                    self._move_locked(row["id"], BLOCKED, BACKLOG, "coordinator", "1=1", (),
+                                      {"owner": None, "reviewer": None, "lease_until": None, "attempts": 0,
+                                       "rework": 0}, "retried after restart")
+                    out["blocked"] += 1
+        return out
 
     # ---------------------------------------------------------------- review
     def claim_review(self, reviewer: str, lease: float) -> dict | None:

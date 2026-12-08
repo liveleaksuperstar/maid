@@ -7,15 +7,17 @@ both share the board through the same SQLite file, so the locking story is ident
 from __future__ import annotations
 
 import threading
+import time
 import traceback
 from typing import Any
 
-from .agent import run_agent
+from .agent import AgentResult, run_agent
 from .binary import Binary
 from .board import Board, Conflict
 from .db import connect
 from .evidence import EvidenceStore
 from .heuristic import HeuristicModel
+from .llm import ModelUnavailable
 from .roles import ROLES, make_context
 from .tools import VERSION as TOOLS_VERSION, Tools
 from .validator import INTERPRETIVE, Validator
@@ -64,6 +66,47 @@ def trivial_region(binary: Binary, task: dict) -> bool:
                                for i in insns)
 
 
+class Outage:
+    """Shared by a run's workers: since when the model has been unreachable.
+
+    For the first `wait` seconds tasks that need the model are given back and wait (a crashed
+    server is often restarted). After that the run goes on degraded: the rules still write every
+    fact, tasks are marked as done without the model, and the model is probed every `probe`
+    seconds so the run picks it up again when it returns."""
+
+    def __init__(self, wait: float = 600.0, probe: float = 30.0):
+        self.wait, self.probe = wait, probe
+        self.since: float | None = None
+        self.last_probe = 0.0
+        self.lock = threading.Lock()
+
+    def failed(self) -> None:
+        with self.lock:
+            if self.since is None:
+                self.since = time.time()
+
+    def ok(self) -> None:
+        with self.lock:
+            self.since = None
+
+    @property
+    def down(self) -> bool:
+        return self.since is not None
+
+    def degraded(self) -> bool:
+        return self.since is not None and time.time() - self.since >= self.wait
+
+    def skip_model(self) -> bool:
+        """Degraded and not yet time to probe: do not even try the model for this task."""
+        if not self.degraded():
+            return False
+        with self.lock:
+            if time.time() - self.last_probe >= self.probe:
+                self.last_probe = time.time()
+                return False
+        return True
+
+
 RULES = HeuristicModel()
 # Enumerations: the rules list everything and a model only restates it (seen in real runs as facts
 # relabelled "hypothesis"). Interpretation happens in triage, function, region and rollup tasks.
@@ -73,7 +116,7 @@ RULES_ONLY = frozenset({"sweep", "strings", "imports", "data"})
 class Worker(threading.Thread):
     def __init__(self, name: str, role: str, db_path: str, binary: Binary, model: Any,
                  stop: threading.Event, lease: float = 120.0, poll: float = 0.05, strict: bool | str = False,
-                 judge_model: Any = None):
+                 judge_model: Any = None, outage: Outage | None = None):
         super().__init__(name=name, daemon=True)
         if role not in ROLES:
             raise ValueError(f"unknown role {role!r}")
@@ -88,6 +131,7 @@ class Worker(threading.Thread):
         self.judge_model = judge_model  # a second model, so the author does not grade its own claims
         self.done = 0
         self.errors: list[str] = []
+        self.outage = outage or Outage()
 
     def run(self) -> None:
         con = connect(self.db_path)
@@ -112,6 +156,18 @@ class Worker(threading.Thread):
                 self.done += 1
             except Conflict as e:  # lost the lease; someone else has it now
                 self.errors.append(f"task {task['id']}: {e}")
+            except ModelUnavailable as e:  # not the task's fault: give it back unharmed and wait
+                self.outage.failed()
+                self.errors.append(f"task {task['id']}: {e}")
+                board.post(task["id"], self.name, "comment", {"text": f"model unavailable, task given back: {e}"})
+                try:
+                    if self.role == "verify":
+                        board.unreview(task["id"], self.name)
+                    else:
+                        board.giveback(task["id"], self.name, "model unavailable")
+                except Conflict:
+                    pass
+                self.stop.wait(min(10.0, self.outage.wait / 10 or 0.01))
             except Exception as e:  # noqa: BLE001 - report and give the task back
                 self.errors.append(f"task {task['id']}: {e!r}")
                 board.post(task["id"], self.name, "error", {"error": repr(e), "trace": traceback.format_exc()[-2000:]})
@@ -152,7 +208,7 @@ class Worker(threading.Thread):
                     "; claims proven by the rules for this task\n" + "\n".join(c["claim"] for c in res.accepted),
                     [c["claim"] for c in res.accepted], task["lo"], task["hi"], derived_from=cites))
                 ctx.notes_cited = True
-            more = run_agent(ctx, model, validator, heartbeat=beat)
+            more = self._interpret(board, task, ctx, model, validator, beat)
             seen = {c["claim"] for c in res.accepted}
             res.accepted += [c for c in more.accepted if c["claim"] not in seen]
             res.rejected += more.rejected
@@ -186,10 +242,40 @@ class Worker(threading.Thread):
                 out += tools.store.notes_for_task(callee["id"])
         return out[:cap]
 
+    def _interpret(self, board: Board, task: dict, ctx, model: Any, validator: Validator, beat):
+        """The model's step. Raises ModelUnavailable while an outage is young; once the run is
+        degraded, returns an empty result and marks the task as done without the model."""
+        if not self.outage.skip_model():
+            try:
+                res = run_agent(ctx, model, validator, heartbeat=beat)
+                self.outage.ok()
+                return res
+            except ModelUnavailable:
+                self.outage.failed()
+                if not self.outage.degraded():
+                    raise
+        board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "degraded": "model unavailable",
+                                                      "text": "done by the rules alone; the model was unavailable"})
+        return AgentResult()
+
     def _verify(self, board: Board, store: EvidenceStore, validator: Validator, task: dict) -> None:
         judge = (self.judge_model or self.model) if self.judge_mode != "off" else None
-        ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, judge,
-                                               self.judge_mode)
+        if judge is not None and self.outage.skip_model():
+            judge = None
+        try:
+            ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, judge,
+                                                   self.judge_mode)
+            if judge is not None:
+                self.outage.ok()
+        except ModelUnavailable:
+            self.outage.failed()
+            if not self.outage.degraded():
+                raise
+            judge = None
+            ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, None, "off")
+        if judge is None and self.judge_mode != "off":
+            board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "degraded": "judge unavailable",
+                                                          "text": "reviewed without the entailment check"})
         for c in disputed:
             board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c})
         if ok:
