@@ -169,6 +169,19 @@ a note.
 Approved claims become `note.write` evidence. Callers cite their callees' notes, and the
 rollup cites everything, so understanding builds from the leaves up.
 
+## Flow tasks
+
+After the sweep, the coordinator adds one `flow` task per call to an input source (recv, read,
+fread, fgets, ReadFile, InternetReadFile, getenv, GetCommandLine and others; at most 64). flow.py
+follows the buffer, or the returned pointer, forward in straight-line order by register copies
+and stack slots; a call that receives it as an argument either is a sink (system, exec*,
+CreateProcess, ShellExecute, strcpy, sprintf, memcpy, send, LoadLibrary and others) or, if it is
+a function of the binary, is followed into, up to 6 calls deep and 40 functions. Calls clobber
+the caller-saved registers, so a value that is not kept is dropped and the branch is pruned.
+The `flow.trace` record lists the hops; the rules turn each hop into a claim citing its own
+lines, and the report lists every source that reaches a sink. 64-bit code only: 32-bit
+arguments go on the stack, which this tracker does not follow.
+
 ## The ledger
 
 ledger.py keeps two binary-wide tables next to the board.
@@ -305,6 +318,7 @@ tests/test_memory_safety.py enforces all of this.
 | validator.py | citation rules |
 | board.py | the kanban board |
 | ledger.py | refuted claims and the hypothesis lifecycle |
+| flow.py | input sources followed to sinks across calls |
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |

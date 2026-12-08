@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import flow
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -110,6 +111,12 @@ class Coordinator:
                     pri = 0
                 self.board.add(it["kind"], it["key"], it["lo"], it["hi"], pri,
                                {"name": it["name"], "section": it["section"], "source": it["source"]})
+            srcs = flow.sites(self.binary) if flow.arg_regs(self.binary) else []
+            for site, src in srcs:  # one task per input read: where does it go?
+                self.board.add("flow", f"{site:#x}", None, None, 5,
+                               {"site": f"{site:#x}", "source": src, "name": f"flow_{site:x}"})
+            if srcs:
+                self.log(f"[coordinator] {len(srcs)} input sources: one flow task each")
             data = data_objects(self.binary)
             with tx(self.con):
                 for d in data:

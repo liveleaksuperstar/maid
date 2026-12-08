@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import __version__, cfg, cipherref
+from . import __version__, cfg, cipherref, flow
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
 from .inventory import exec_bytes, function_at, function_starting, inventory
@@ -54,6 +54,7 @@ TOOL_SPECS: dict[str, dict] = {
         "required": ["addr", "size"],
         "additionalProperties": False,
     },
+    "flow.trace": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"], "additionalProperties": False},
     "crypto.keys": {
         "type": "object",
         "properties": {"start": HEX, "end": HEX},
@@ -135,6 +136,8 @@ class Tools:
             if not isinstance(size, int) or not 1 <= size <= MAX_DATA:
                 raise ToolError(f"size must be 1..{MAX_DATA}")
             return [self.data_read(_hex_arg(args, "addr"), size)]
+        if name == "flow.trace":
+            return [self.flow_trace(_hex_arg(args, "addr"))]
         if name == "crypto.keys":
             return [self.crypto_keys(_hex_arg(args, "start"), _hex_arg(args, "end"))]
         if name == "crypto.try":
@@ -389,6 +392,19 @@ class Tools:
             lines.append(line)
         return self.store.put("data.read", VERSION, {"addr": f"{addr:#x}", "size": size}, "\n".join(lines),
                               {"hex": buf.hex()}, addr, addr + len(buf))
+
+    def flow_trace(self, site: int) -> str:
+        """Follow input read at a source call site forward to sinks (see flow.py)."""
+        hops = flow.trace(self.b, site)
+        lines = [f"; flow of input read at {site:#x} ({len(hops)} hops; straight-line order, register and stack-slot "
+                 "tracking)"]
+        for k, h in enumerate(hops, 1):
+            lines.append(f"hop {k} {h.kind} in {h.func}: {h.text} (lines {', '.join(f'{a:#x}' for a in h.lines)})")
+        if not any(h.kind == "sink" for h in hops):
+            lines.append("no sink reached")
+        rows = [{"kind": h.kind, "func": h.func, "func_lo": h.func_lo, "addr": h.addr, "text": h.text, "reg": h.reg,
+                 "target": h.target, "lines": h.lines} for h in hops]
+        return self.store.put("flow.trace", VERSION, {"addr": f"{site:#x}"}, "\n".join(lines), rows)
 
     def crypto_keys(self, start: int, end: int) -> str:
         """Data a function loads that could be key material or ciphertext: not code, not a string, not a

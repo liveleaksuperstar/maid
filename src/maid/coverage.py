@@ -35,6 +35,7 @@ class Coverage:
     rollup_done: bool = False
     blocked: list = field(default_factory=list)
     open_tasks: int = 0
+    flows_open: int = 0
     data_total: int = 0
     data_done: int = 0
 
@@ -53,7 +54,8 @@ class Coverage:
                 and self.inventory_bytes == self.exec_bytes
                 and self.functions_done == self.functions_total
                 and self.bytes_done == self.exec_bytes
-                and self.data_done == self.data_total)
+                and self.data_done == self.data_total
+                and not self.flows_open)
 
     @property
     def complete(self) -> bool:
@@ -91,6 +93,8 @@ def compute(con: sqlite3.Connection) -> Coverage:
     c.functions_total, c.functions_done = r["ft"] or 0, r["fd"] or 0
     c.inventory_bytes, c.bytes_done = r["ib"] or 0, r["bd"] or 0
     c.blocked = [dict(x) for x in con.execute("SELECT id, kind, key FROM tasks WHERE state='blocked'")]
+    c.flows_open = con.execute(
+        "SELECT COUNT(*) n FROM tasks WHERE kind='flow' AND state IN ('backlog','in_progress','review')").fetchone()["n"]
     c.open_tasks = con.execute(
         "SELECT COUNT(*) n FROM tasks WHERE state IN ('backlog','in_progress','review')").fetchone()["n"]
     return c

@@ -579,6 +579,42 @@ class HeuristicModel:
                                              _cite(ev, line.split("  ;")[0], addr)], "medium"))
         return out
 
+    def _flow(self, task, recs):
+        """Each hop of a traced flow, cited by its own lines, then the chain when it ends in a sink."""
+        tr = next((r for r in recs if r["tool"] == "flow.trace"), None)
+        if tr is None:
+            return []
+        pages = [r for r in recs if r["tool"] == "disasm.range"]
+
+        def cite(a):
+            for d in pages:
+                for ln in d["text"].splitlines():
+                    if ln.startswith(f"{a:#x}:"):
+                        return _cite(d["ev_id"], ln.split("  ;")[0] if "<" not in ln else ln, f"{a:#x}")
+            return None
+
+        out, chain = [], []
+        src_cite, src = None, None
+        for h in tr["result"] or []:
+            cites = [c for c in (cite(a) for a in h["lines"]) if c]
+            if not cites:
+                continue
+            f = _fmt_name(h["func"])
+            if h["kind"] == "source":
+                src_cite = cites[0]
+                src = next((t for t in [h["text"].split(" at ")[0]]), "the source")
+                out.append(_claim(f"In {f}, {h['text']}.", "relation", cites, "medium"))
+            elif h["kind"] == "pass":
+                g = _fmt_name(h["target"])
+                chain.append(g)
+                out.append(_claim(f"In {f}, the input from {src} is handed to {g} at {h['addr']:#x} as {h['reg']}.",
+                                  "hypothesis", cites + ([src_cite] if src_cite else []), "medium"))
+            elif h["kind"] == "sink":
+                what = h["text"].split(": it ", 1)[-1]
+                out.append(_claim(f"In {f}, input from {src} reaches {h['target']} at {h['addr']:#x} as {h['reg']}: "
+                                  f"it {what}.", "hypothesis", cites + ([src_cite] if src_cite else []), "medium"))
+        return out
+
     def _region(self, task, recs):
         out, header, mnemonics = self._code_claims(task, recs)
         if header is None:

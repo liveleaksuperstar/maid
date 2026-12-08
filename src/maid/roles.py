@@ -4,7 +4,7 @@ think"), then lets the model add tool calls and write claims ("the model routes 
     triage    : triage, rollup
     disasm    : sweep, region
     strings   : strings, imports
-    function  : func
+    function  : func, flow
     verify    : every task in Review (see verify.py)
 """
 
@@ -42,6 +42,18 @@ def _keys(tools: Tools, t: dict) -> list[str]:
         return []
     ev = tools.crypto_keys(t["lo"], t["hi"])
     return [ev] if tools.store.get(ev)["result"] else []
+
+
+def _flow(tools: Tools, t: dict) -> list[str]:
+    """The trace, then the disassembly of every function on it, so each hop's lines can be cited."""
+    ev = tools.flow_trace(int(t["payload"]["site"], 16))
+    out = [ev]
+    from .inventory import function_starting
+    for lo in dict.fromkeys(r["func_lo"] for r in tools.store.get(ev)["result"] or []):
+        f = function_starting(tools.b, lo)
+        if f is not None:
+            out += tools.disasm_range(f.lo, f.hi)
+    return out
 
 
 def _cfg(tools: Tools, t: dict) -> list[str]:
@@ -115,6 +127,14 @@ KINDS: dict[str, KindSpec] = {
         lambda tools, t: tools.disasm_range(t["lo"], t["hi"]),
         ("disasm.range", "data.read"),
     ),
+    "flow": KindSpec(
+        lambda t: (f"Follow the input that {t['payload'].get('source')} reads at {t['payload'].get('site')}: where it "
+                   "goes, which functions receive it, and whether it reaches a dangerous call. The flow.trace record "
+                   "lists the hops found by code; say what the chain means (command injection, overflow, "
+                   "exfiltration, configuration), citing the hop lines."),
+        lambda tools, t: _flow(tools, t),
+        ("flow.trace", "disasm.range", "cfg.view", "data.read"),
+    ),
     "junk": KindSpec(
         lambda t: (f"Describe the cluster of {t['payload'].get('count')} generated-looking functions at "
                    f"[{_hx(t['lo'])}, {_hx(t['hi'])})."),
@@ -139,7 +159,7 @@ ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
     "disasm": ("sweep", "region", "junk"),
     "strings": ("strings", "imports", "data"),
-    "function": ("func",),
+    "function": ("func", "flow"),
     "verify": (),
 }
 

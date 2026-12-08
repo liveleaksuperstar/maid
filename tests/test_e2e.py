@@ -454,3 +454,25 @@ def test_report_ranks_calls_and_finds_checks_that_exit(tmp_path):
     for head in ("## Anti-analysis checks", "### Checks that end the program", "## Possible decode loops",
                  "## Most-called functions"):
         assert head in md, head
+
+
+def test_flow_tasks_follow_input_to_sinks(tmp_path):
+    """read() -> handle -> run_it -> system, and getenv -> strcpy: each hop cited, the chain reported."""
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    exe = str(tmp_path / "flow")
+    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "flow.c")], check=True)
+    b, c, res = run(exe, tmp_path, timeout=120)
+    assert res.status == "complete", res
+    flows = [r[0] for r in c.con.execute("SELECT key FROM tasks WHERE kind = 'flow' AND state = 'done'")]
+    assert len(flows) == 2, flows
+    claims = [r[0] for r in c.con.execute(
+        "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+    hit = lambda *w: [x for x in claims if all(s in x for s in w)]  # noqa: E731
+    assert hit("read@plt at", "reads input into the buffer"), [x for x in claims if "input" in x]
+    assert hit("is handed to `handle`"), [x for x in claims if "input" in x]
+    assert hit("In `handle`", "handed to `run_it`")
+    assert hit("In `run_it`", "reaches system@plt", "runs a shell command")
+    assert hit("getenv@plt", "reaches strcpy@plt", "without a bound")
+    rejected = [r[0] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'rejected'")]
+    assert not rejected, rejected

@@ -15,7 +15,7 @@ from .anti import EXIT, _base
 from .db import get_meta
 from .evidence import EvidenceStore
 
-ORDER = ["triage", "sweep", "imports", "strings", "func", "junk", "region", "data", "rollup"]
+ORDER = ["triage", "sweep", "imports", "strings", "func", "flow", "junk", "region", "data", "rollup"]
 
 
 def collect(con: sqlite3.Connection) -> dict:
@@ -165,6 +165,7 @@ EXIT_RE = re.compile(r"^In (\S+), when (.*?) it goes to (0x[0-9a-f]+), which cal
 ENTRY_RE = re.compile(r"^Execution starts at the entry point (0x[0-9a-f]+)\.$")
 MAIN_RE = re.compile(r"^(\S+) is probably main:")
 OCCUPIES_RE = re.compile(r"^Function (\S+) occupies \[(0x[0-9a-f]+),")
+SINK_RE = re.compile(r"^In (\S+), input from (\S+) reaches (\S+) at (0x[0-9a-f]+) as (\w+): it (.*)\.$")
 ROOT_NAMES = {"main", "wmain", "WinMain", "wWinMain", "DllMain", "_start", "start", "mainCRTStartup",
               "WinMainCRTStartup", "DllMainCRTStartup"}
 
@@ -177,7 +178,7 @@ def behaviour(data: dict) -> dict:
     edges: dict[str, set] = {}
     callers: dict[str, set] = {}
     sites: dict[str, int] = {}
-    checks, loops, exits = [], [], []
+    checks, loops, exits, sinks = [], [], [], []
     entry, roots, starts = None, set(), {}
     for t in data["tasks"]:
         for c in t["claims"]:
@@ -190,6 +191,9 @@ def behaviour(data: dict) -> dict:
             elif m := ANTI_RE.match(text):
                 checks.append({"function": m[1].strip("`"), "what": m[3], "detail": m[2],
                                "at": (c["cites"][0].get("addr") if c["cites"] else None)})
+            elif m := SINK_RE.match(text):
+                sinks.append({"function": m[1].strip("`"), "source": m[2], "sink": m[3], "at": m[4], "reg": m[5],
+                              "meaning": m[6], "task": t["key"]})
             elif m := LOOP_RE.match(text):
                 loops.append({"function": m[1].strip("`"), "from": m[2], "to": m[3], "breakpoint": m[4]})
             elif (m := EXIT_RE.match(text)) and _base(m[4].strip("`").split("@")[0]) in EXIT:
@@ -227,7 +231,7 @@ def behaviour(data: dict) -> dict:
         c["depth"] = depth.get(c["function"])
     checks.sort(key=lambda c: (c["depth"] is None, c["depth"] or 0, c["function"]))
     return {"most_called": ranked[:15], "checks": checks, "loops": loops, "gated_exits": gated,
-            "roots": sorted(roots)}
+            "roots": sorted(roots), "sinks": sinks}
 
 
 def _behaviour(data: dict) -> list[str]:
@@ -255,6 +259,13 @@ def _behaviour(data: dict) -> list[str]:
             seen.add(key)
             lines.append(f"| {g['function']} | {'-' if g['depth'] is None else g['depth']} | "
                          f"{', '.join(g['checks'])} | {g['when']} (to {g['at']}) | {g['exit']} |")
+    if b["sinks"]:
+        lines += ["", "## Input reaching sensitive calls", "",
+                  "From flow tasks: input read by a source call, followed by register and stack slot through calls.",
+                  "Straight-line tracking: each row is a hypothesis backed by the cited hops above.", "",
+                  "| source | reaches | in function | at | meaning |", "|---|---|---|---|---|"]
+        lines += [f"| {x['source']} | {x['sink']} | {x['function']} | {x['at']} | it {x['meaning']} |"
+                  for x in b["sinks"]]
     if b["loops"]:
         lines += ["", "## Possible decode loops", "",
                   "Loops that XOR a buffer in place. Break right after the loop to read the decoded bytes.", "",

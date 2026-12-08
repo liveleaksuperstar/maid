@@ -350,6 +350,17 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     through address and name indexes: a full scan per task took sqlite3 (2,795 functions, 2,688
     rule hypotheses) from 53 s to 190 s; with the indexes it is back to 53 s.
 
+54. **Flow tasks from sources to sinks (related work P6, deep upgrade #1).** One task per input
+    source call; code follows the value and the model only interprets the chain. FORGE's gain
+    came from decomposing per source and pruning; here the pruning is mechanical (a value no
+    register or slot keeps is dropped) and the caps are hard (64 sources, depth 6, 40
+    functions). Each hop is its own cited claim, so the validator checks the chain hop by hop.
+    The test program's two chains (read -> handle -> run_it -> system; getenv -> strcpy) are
+    found in full. On real binaries: sqlite3 30 flow tasks (one getenv -> memcpy), curl 11,
+    Wine's cmd.exe 23 (two GetEnvironmentVariableW -> memcpy), no rejected claim, and sqlite3
+    still finishes in 55 s. Import calls through the GOT or IAT are indirect calls, which the
+    first version skipped and so found no sources at all on real binaries.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |
