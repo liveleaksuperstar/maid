@@ -142,7 +142,8 @@ def build_messages(ctx: TaskContext) -> list[dict]:
     elif ctx.allowed_tools:
         parts.append("TOOLS you may call: " + ", ".join(ctx.allowed_tools))
     if ctx.feedback:
-        parts.append(f"FEEDBACK FROM REVIEW (fix these):\n{ctx.feedback}")
+        # review reasons quote model claims and tool errors, which can carry sample text (S3)
+        parts.append("FEEDBACK FROM REVIEW (fix these):\n" + fence("review feedback", ctx.feedback))
     if ctx.kinds != KINDS:
         parts.append(f"The mechanical facts are already proven below. Add only {', '.join(ctx.kinds)} claims, "
                      f"at most {ctx.max_claims}: what the code does as a whole and why. If there is nothing "

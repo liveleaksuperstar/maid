@@ -614,6 +614,13 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   always-agree judge; the Qwen 4B and 9B numbers need a run with a model server. The critic is
   not scored yet. Also: a defined symbol is shown as `sym:` only when it contains a whole
   `sub_<hex>` token (so `sub_bytes` keeps its name).
+- **S3.** Task cards name code by address (`sub_11f0`, `data_4010`, "the call at 0x…"); symbol,
+  section and import names reach the model only inside fenced evidence, and a C++ name in its
+  own fence. Review feedback is fenced too, since it quotes claims and tool errors.
+- **S4.** The report puts every quote in a code span (fence longer than any backtick run inside)
+  and escapes claim text outside the claim's own backtick pairs: Markdown punctuation is
+  backslash-escaped and `< > &` become entities. A sample string such as
+  `![x](https://…/beacon.png)` or `<img onerror=…>` renders as text, not as a live image or HTML.
 
 ## Open items
 
