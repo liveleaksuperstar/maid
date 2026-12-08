@@ -293,6 +293,108 @@ def cmd_kb(args) -> int:
     return 0
 
 
+def cmd_feedback(args) -> int:
+    """An analyst's verdicts on a run's claims (feedback.py). Applying them needs the user-only
+    action analyst-verdict: a code typed on this terminal, or a grant made with `maid grant`."""
+    from . import feedback
+    from .db import get_meta
+
+    con = connect(args.db)
+    feedback.ensure(con)
+    if args.action == "list":
+        done = feedback.applied(con)
+        for c in feedback.claims(con, args.task):
+            v = done.get(c["id"])
+            mark = f" [analyst: {v['verdict']}]" if v else ("" if c["kept"] else f" [struck by {c['struck_by']}]")
+            print(f"{c['id']}  task {c['task']} {c['task_kind']} {feedback.plain(c['func'] or c['key'], 60)}"
+                  f"{mark}: {feedback.plain(c['claim']['claim'])}")
+        return 0
+    if args.action == "pending":
+        todo = feedback.rows(con, "pending")
+        print(f"{len(todo)} pending verdict(s)" + (": apply with `maid feedback accept`" if todo else ""))
+        for r in todo:
+            print(feedback.describe(r))
+        return 0
+    if args.action == "export":
+        if not args.out:
+            print("maid: feedback export needs --out", file=sys.stderr)
+            return 2
+        from .accuracy import save
+        rows = feedback.export(con)
+        save(args.out, rows)
+        print(f"{len(rows)} analyst-graded claims to {args.out} (score with `maid accuracy score`)")
+        return 0
+    ids = [int(x) for x in (args.ids or "").split(",") if x.strip()] or None
+    if args.action == "drop":
+        n = feedback.drop(con, ids or [r["id"] for r in feedback.rows(con, "pending")])
+        print(f"dropped {n} pending verdict(s)")
+        return 0
+    try:
+        if args.action == "mark":
+            if not args.target or not args.verdict:
+                print("maid: feedback mark needs a claim ID and right or wrong", file=sys.stderr)
+                return 2
+            ids = feedback.propose(con, [{"claim": args.target, "verdict": args.verdict, "why": args.why,
+                                          "correction": args.correct, "name": args.name}], "cli")
+        elif args.action == "import":
+            if not args.target:
+                print("maid: feedback import needs the verdict file Ghidra wrote", file=sys.stderr)
+                return 2
+            items, bad = feedback.read_file(con, args.target, get_meta(con, "sha256") or "")
+            for msg in bad:
+                print(f"maid: skipped {feedback.plain(msg)}", file=sys.stderr)
+            if bad and not items:
+                return 2
+            ids = feedback.propose(con, items, "ghidra")
+        elif ids is None:  # accept: every pending verdict
+            ids = [r["id"] for r in feedback.rows(con, "pending")]
+    except (feedback.BadVerdict, OSError) as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+    todo = feedback.rows(con, "pending", ids or [])
+    if not todo:
+        print("nothing to apply (no new verdicts)")
+        return 0
+    print("Verdicts to apply:")
+    for r in todo:
+        print(feedback.describe(r))
+    b, kb_con = _feedback_kb(args, con)
+    try:
+        res = feedback.apply(con, [r["id"] for r in todo], b, kb_con)
+    except feedback.Refused:
+        if args.action != "accept":  # a refused mark or import leaves nothing queued behind it
+            feedback.drop(con, [r["id"] for r in todo])
+        raise
+    except feedback.BadVerdict as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+    print(f"applied {res['applied']} verdict(s); knowledge base: {res['kb']} learned"
+          + (f", {res['kb_skipped']} not learned (pass --binary with the analysed file)" if res["kb_skipped"] else ""))
+    print(f"regenerate the report with: maid report --db {args.db}")
+    return 0
+
+
+def _feedback_kb(args, con):
+    """(the analysed binary, the KB) when the binary is at hand: --binary, or the run's own path if
+    the file there still has the run's sha256."""
+    from . import kb
+    from .db import get_meta
+
+    path = args.binary or get_meta(con, "path")
+    if not path or not os.path.exists(path):
+        return None, None
+    try:
+        b = open_binary(path)
+    except (UnsupportedBinary, OSError):
+        return None, None
+    if b.sha256 != get_meta(con, "sha256"):
+        if args.binary:
+            print("maid: --binary is not the file this run analysed; the knowledge base is not updated",
+                  file=sys.stderr)
+        return None, None
+    return b, kb.connect(args.kb, create=True)
+
+
 def cmd_board(args) -> int:
     con = connect(args.db)
     board = Board(con)
@@ -595,6 +697,24 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--run", help="learn: the maid.db of a finished run")
     k.add_argument("--kb", help="the knowledge base file (default ~/.local/share/maid/kb.sqlite or $MAID_KB)")
     k.set_defaults(fn=cmd_kb)
+
+    fb = sub.add_parser("feedback", help="your verdicts on claims: mark right or wrong, correct, import from Ghidra")
+    fb.add_argument("action", choices=["list", "mark", "import", "pending", "accept", "drop", "export"],
+                    help="list: claims with their IDs; mark: one verdict; import: a verdict file from Ghidra; "
+                         "pending: verdicts proposed over MCP; accept/drop: apply or discard them; "
+                         "export: the graded claims as an accuracy bank")
+    fb.add_argument("target", nargs="?", help="mark: the claim ID (c:...); import: the verdict file")
+    fb.add_argument("verdict", nargs="?", choices=["right", "wrong"], help="mark: right or wrong")
+    fb.add_argument("--db", required=True, help="the run's maid.db")
+    fb.add_argument("--why", help="mark: what is wrong (or why it is right)")
+    fb.add_argument("--correct", help="mark: with wrong, what is true instead (becomes a claim citing your verdict)")
+    fb.add_argument("--name", help="mark: the function's real name, kept in the knowledge base for later runs")
+    fb.add_argument("--task", type=int, help="list: only this task's claims")
+    fb.add_argument("--ids", help="accept, drop: only these pending verdicts (comma-separated numbers)")
+    fb.add_argument("--binary", help="the analysed file, so verdicts reach the knowledge base (default: the run's path)")
+    fb.add_argument("--kb", help="the knowledge base file (default ~/.local/share/maid/kb.sqlite or $MAID_KB)")
+    fb.add_argument("--out", help="export: where to write the bank")
+    fb.set_defaults(fn=cmd_feedback)
 
     b = sub.add_parser("board", help="show the kanban board and coverage")
     b.add_argument("--db", required=True)
