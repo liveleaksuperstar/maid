@@ -29,7 +29,7 @@ With a local model behind llama.cpp (any OpenAI-compatible server works):
 ```bash
 llama-server -m Qwen3.5-4B-Q4_K_M.gguf --port 8080 --jinja
 maid run ./some-binary --model openai --endpoint http://127.0.0.1:8080/v1 --model-name qwen3.5-4b
-maid run ./some-binary --model openai --strict     # also run the yes/no entailment judge in review
+maid run ./some-binary --model openai --judge all  # judge every claim, not only interpretations
 ```
 
 ## Evaluation
@@ -129,7 +129,10 @@ A task moves Review → Done only if, for its latest attempt:
 2. every claim re-passes the validator against a fresh read of the evidence store;
 3. (func/region) some claim cites evidence inside the task's address range;
 4. (func/region) the gathered disassembly covers every byte of the range;
-5. (`--strict`) the entailment judge does not dispute any claim.
+5. the entailment judge does not dispute it (`--judge`, default `interpretive` with a real
+   model: behavior, identity and hypothesis claims get a yes/no check; data and relation
+   claims are already checked mechanically). A disputed claim is set aside, shown struck
+   through in the report, and never becomes a note; the task can pass on its other claims.
 
 Approved claims become `note.write` evidence that later tasks (the rollup) cite.
 
