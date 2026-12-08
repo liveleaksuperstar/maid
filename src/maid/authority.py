@@ -24,11 +24,13 @@ of its own; that needs the OS (a separate user, a VM), which is what the sandbox
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import secrets
+import socket
 import sys
 import time
 from dataclasses import dataclass
@@ -76,17 +78,52 @@ def _last_hash(path: str) -> str:
         return "0" * 64
 
 
-def audit(event: str, action: str, detail: str, by: str) -> dict:
-    """Append one entry, chained to the previous one by its hash."""
-    path = audit_path()
-    entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": event, "action": action,
-             "detail": detail[:500], "by": by, "pid": os.getpid(), "prev": _last_hash(path)}
-    entry["hash"] = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+@contextlib.contextmanager
+def _locked():
+    """An exclusive lock on the state folder: audit appends and grant use from several processes
+    (extra `maid worker`s, two runs) must not interleave (docs/REVIEW.md S6)."""
+    fd = os.open(os.path.join(_state_dir(), "state.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        os.write(fd, (json.dumps(entry, sort_keys=True) + "\n").encode())
+        try:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except ImportError:  # Windows: no flock; maid targets Linux and macOS hosts
+            pass
+        yield
     finally:
         os.close(fd)
+
+
+def _head_path() -> str:
+    return os.path.join(_state_dir(), "audit.head")
+
+
+def audit_head() -> dict:
+    """The newest entry's hash and the entry count, kept beside the log so a cut-off tail shows."""
+    try:
+        with open(_head_path()) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"count": 0, "hash": "0" * 64}
+
+
+def audit(event: str, action: str, detail: str, by: str) -> dict:
+    """Append one entry, chained to the previous one by its hash, under the state lock."""
+    path = audit_path()
+    with _locked():
+        entry = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "event": event, "action": action,
+                 "detail": detail[:500], "by": by, "pid": os.getpid(), "prev": _last_hash(path)}
+        entry["hash"] = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (json.dumps(entry, sort_keys=True) + "\n").encode())
+        finally:
+            os.close(fd)
+        head = audit_head()
+        tmp = _head_path() + ".tmp"
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({"count": head.get("count", 0) + 1, "hash": entry["hash"]}, f)
+        os.replace(tmp, _head_path())
     return entry
 
 
@@ -109,7 +146,13 @@ def verify_audit(path: str | None = None) -> tuple[int, list[str]]:
                     problems.append(f"line {n}: entry altered")
                 prev = h
     except FileNotFoundError:
-        return 0, []
+        n = 0
+    if path == audit_path():  # the anchor: entries removed from the end break no link, but change these
+        head = audit_head()
+        if head.get("count", 0) > n:
+            problems.append(f"log ends after {n} entries but {head['count']} were written: the newest were removed")
+        elif head.get("count", 0) == n and n and head.get("hash") != prev:
+            problems.append("the newest entry does not match the recorded head")
     return n, problems
 
 
@@ -147,8 +190,16 @@ def _save_grants(grants: list[dict]) -> None:
     os.replace(tmp, path)
 
 
-def _sign(action: str, expires: int, nonce: str) -> str:
-    return hmac.new(_key(), f"{action}|{expires}|{nonce}".encode(), hashlib.sha256).hexdigest()
+def _sign(action: str, expires: int, nonce: str, scope: str = "") -> str:
+    msg = f"{action}|{expires}|{nonce}" + (f"|{scope}" if scope else "")
+    return hmac.new(_key(), msg.encode(), hashlib.sha256).hexdigest()
+
+
+def scope_of(what: str | None) -> str:
+    """What a grant is for (an endpoint URL, a script), as a hash; empty for an unscoped grant."""
+    if not what:
+        return ""
+    return hashlib.sha256(what.strip().rstrip("/").lower().encode()).hexdigest()
 
 
 @dataclass
@@ -178,49 +229,66 @@ def confirm_on_terminal(action: str, detail: str, terminal: Terminal | None = No
     return answer == code
 
 
-def grant(action: str, terminal: Terminal | None = None, ttl: int = GRANT_TTL) -> dict:
-    """Mint a one-use grant for a later non-interactive run. Needs the terminal itself."""
+# Actions whose grant must name what it is for: a grant for one endpoint is not a grant for any.
+SCOPED = {"remote-endpoint"}
+
+
+def grant(action: str, terminal: Terminal | None = None, ttl: int = GRANT_TTL, for_: str | None = None) -> dict:
+    """Mint a one-use grant for a later non-interactive run. Needs the terminal itself. for_ binds
+    it to one target (an endpoint URL); SCOPED actions need one."""
     if action not in USER_ONLY:
         raise ValueError(f"unknown action {action!r}; one of {', '.join(USER_ONLY)}")
-    if not confirm_on_terminal(action, "grant for the next use, valid "
-                               f"{ttl // 60} minutes", terminal):
+    if action in SCOPED and not for_:
+        raise ValueError(f"{action} needs --for (the exact target it allows, e.g. https://host/v1)")
+    what = f" for {for_}" if for_ else ""
+    if not confirm_on_terminal(action, f"grant for the next use{what}, valid {ttl // 60} minutes", terminal):
         audit("refused", action, "grant not confirmed on the terminal", USER)
         raise Refused(f"{action}: not confirmed on the terminal")
     nonce = secrets.token_hex(8)
-    g = {"action": action, "expires": int(time.time()) + ttl, "nonce": nonce}
-    g["sig"] = _sign(action, g["expires"], nonce)
-    _save_grants([x for x in _load_grants() if x.get("expires", 0) > time.time()] + [g])
-    audit("granted", action, f"one use, until {time.strftime('%H:%M', time.localtime(g['expires']))}", USER)
+    scope = scope_of(for_)
+    g = {"action": action, "expires": int(time.time()) + ttl, "nonce": nonce, "scope": scope}
+    g["sig"] = _sign(action, g["expires"], nonce, scope)
+    with _locked():
+        _save_grants([x for x in _load_grants() if x.get("expires", 0) > time.time()] + [g])
+    audit("granted", action, f"one use{what}, until {time.strftime('%H:%M', time.localtime(g['expires']))}", USER)
     return g
 
 
-def _use_grant(action: str) -> bool:
+def _use_grant(action: str, scope: str = "") -> bool:
+    """Spend one matching grant, atomically across processes. A scoped request needs a grant for
+    the same scope; an unscoped grant never serves a SCOPED action."""
     now = time.time()
-    grants = _load_grants()
-    for g in grants:
-        if g.get("action") != action or g.get("expires", 0) <= now:
-            continue
-        if hmac.compare_digest(g.get("sig", ""), _sign(action, g["expires"], g.get("nonce", ""))):
-            grants.remove(g)  # one use
-            _save_grants([x for x in grants if x.get("expires", 0) > now])
-            return True
+    with _locked():
+        grants = _load_grants()
+        for g in grants:
+            if g.get("action") != action or g.get("expires", 0) <= now:
+                continue
+            gs = g.get("scope", "")
+            if gs != scope or (action in SCOPED and not gs):
+                continue
+            if hmac.compare_digest(g.get("sig", ""), _sign(action, g["expires"], g.get("nonce", ""), gs)):
+                grants.remove(g)  # one use
+                _save_grants([x for x in grants if x.get("expires", 0) > now])
+                return True
     return False
 
 
-def require_user(action: str, detail: str, terminal: Terminal | None = None) -> None:
-    """Return only if the user confirmed this action now, or granted it earlier; raise Refused otherwise."""
+def require_user(action: str, detail: str, terminal: Terminal | None = None, for_: str | None = None) -> None:
+    """Return only if the user confirmed this action now, or granted it earlier (for this target,
+    when for_ is given); raise Refused otherwise."""
     if action not in USER_ONLY:
         raise ValueError(f"unknown user action {action!r}")
     audit("requested", action, detail, CODE)
-    if _use_grant(action):
+    if _use_grant(action, scope_of(for_)):
         audit("allowed", action, f"{detail} (grant used)", USER)
         return
     if confirm_on_terminal(action, detail, terminal):
         audit("allowed", action, f"{detail} (confirmed on the terminal)", USER)
         return
     audit("refused", action, detail, USER)
+    hint = f"maid grant {action}" + (f" --for {for_}" if for_ else "")
     raise Refused(f"{action} needs your confirmation: run it from a terminal and type the code shown, or "
-                  f"run `maid grant {action}` in a terminal first. ({USER_ONLY[action]})")
+                  f"run `{hint}` in a terminal first. ({USER_ONLY[action]})")
 
 
 OPEN, CLOSE = "<<<SAMPLE DATA", "<<<END SAMPLE DATA>>>"
@@ -257,16 +325,31 @@ class NoTerminal(Terminal):
         return None
 
 
-def is_local(url: str) -> bool:
-    """A model endpoint on this machine: loopback only."""
+def is_local(url: str, resolve=socket.getaddrinfo) -> bool:
+    """A model endpoint on this machine: every address the host resolves to is loopback. A name is
+    resolved, not trusted by its spelling (`x.localhost` can point anywhere) (S6)."""
+    import ipaddress
     from urllib.parse import urlsplit
     host = (urlsplit(url).hostname or "").lower()
-    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
-
-
-def main_grant(action: str) -> int:
+    if not host:
+        return False
     try:
-        g = grant(action)
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        pass
+    try:
+        addrs = {ai[4][0] for ai in resolve(host, None)}
+    except (OSError, UnicodeError):
+        return False
+    try:
+        return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_loopback for a in addrs)
+    except ValueError:
+        return False
+
+
+def main_grant(action: str, for_: str | None = None) -> int:
+    try:
+        g = grant(action, for_=for_)
     except (Refused, ValueError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
@@ -276,7 +359,9 @@ def main_grant(action: str) -> int:
 
 def main_audit() -> int:
     n, problems = verify_audit()
-    print(f"{audit_path()}: {n} entries, {'chain intact' if not problems else 'CHAIN BROKEN'}")
+    head = audit_head()
+    print(f"{audit_path()}: {n} entries, {'chain intact' if not problems else 'CHAIN BROKEN'}; head "
+          f"{head.get('hash', '')[:16]} ({head.get('count', 0)} written)")
     for p in problems:
         print("  " + p)
     return 1 if problems else 0

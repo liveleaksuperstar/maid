@@ -26,7 +26,7 @@ def _check_endpoints(args) -> None:
     for k in ("endpoint", "fallback_endpoint", "judge_endpoint", "synth_endpoint"):
         url = getattr(args, k, None)
         if url and not is_local(url) and (k != "endpoint" or args.model != "heuristic"):
-            require_user("remote-endpoint", f"--{k.replace('_', '-')} {url}")
+            require_user("remote-endpoint", f"--{k.replace('_', '-')} {url}", for_=url)
 
 
 def _model(args):
@@ -468,7 +468,8 @@ def main(argv: list[str] | None = None) -> int:
     from .authority import USER_ONLY
     gr = sub.add_parser("grant", help="allow one use of a user-only action (asks on this terminal)")
     gr.add_argument("action", choices=sorted(USER_ONLY))
-    gr.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_grant(a.action))
+    gr.add_argument("--for", dest="for_", help="the exact target the grant allows (remote-endpoint: the URL)")
+    gr.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_grant(a.action, a.for_))
     au = sub.add_parser("audit", help="check the audit log of user-only actions")
     au.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_audit())
 

@@ -16,6 +16,7 @@ from typing import Any, Callable
 from .authority import UNTRUSTED_NOTE, fence, injection
 from .evidence import EvidenceStore
 from .llm import ModelError, ModelUnavailable
+from .names import ALGORITHMS
 from .tools import TOOL_SPECS, ToolError, Tools
 from .validator import CONFIDENCE, KINDS, Validator, norm
 
@@ -65,6 +66,7 @@ class TaskContext:
     max_claims: int = MAX_CLAIMS
     tools_closed: bool = False  # set by the stall breaker: the model must submit claims now
     refuted: list[str] = field(default_factory=list)  # ledger: claims about this code that were refuted
+    refuted_cites: dict[str, set[str]] = field(default_factory=dict)  # what each refuted claim cited
     hypotheses: list[tuple[int, str]] = field(default_factory=list)  # ledger: open hypotheses (id, text)
 
     def add(self, ids: list[str]) -> None:
@@ -386,12 +388,37 @@ def _tokens(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9_@.]+", text.lower())) - _STOP
 
 
-def _restates(text: str, notes: list[str], share: float = 0.7) -> bool:
-    """Most of the claim's words are already in one proven claim: a paraphrase adds nothing."""
+_NEGATIONS = frozenset({"not", "no", "never", "without", "cannot", "neither", "nor", "none", "doesn't", "isn't"})
+_ALG_WORDS = frozenset(a.lower() for a in ALGORITHMS)
+
+
+def _facts(text: str) -> set[str]:
+    """The words that carry a checkable fact: numbers and addresses, names (sub_x, puts@plt,
+    CreateFileW, RC4), algorithm names and negations. A correction changes one of these."""
+    out = set()
+    for w in re.findall(r"[A-Za-z0-9_@.'-]+", text):
+        w = w.strip(".,'-")
+        lw = w.lower()
+        if (re.search(r"\d|[_@]", w) or re.search(r"[A-Z]", w[1:]) or lw in _ALG_WORDS or lw in _NEGATIONS):
+            out.add(lw)
+    return out
+
+
+def _restated(text: str, notes: list[str], share: float = 0.7) -> str | None:
+    """The note this claim only paraphrases: most of its words are in it and it adds no fact the
+    note lacks (docs/REVIEW.md V2: "with XTEA" after a refuted "with RC4" is a correction)."""
     words = _tokens(text)
     if len(words) < 5:
-        return False
-    return any(len(words & _tokens(n)) >= share * len(words) for n in notes)
+        return None
+    facts = _facts(text)
+    for n in notes:
+        if len(words & _tokens(n)) >= share * len(words) and facts <= _facts(n):
+            return n
+    return None
+
+
+def _restates(text: str, notes: list[str], share: float = 0.7) -> bool:
+    return _restated(text, notes, share) is not None
 
 
 VERDICT_RE = re.compile(r"(?i)\b(is|are|looks|appears|seems)( to be)? (benign|harmless|safe|clean|not malicious|"
@@ -404,9 +431,12 @@ def _gate(ctx: TaskContext, claim: Any, rules: bool = False) -> str:
         return ""
     if ctx.kinds != KINDS and claim.get("kind") not in ctx.kinds:
         return f"kind {claim.get('kind')!r} not allowed here: the facts are already proven; add {'/'.join(ctx.kinds)}"
-    if ctx.refuted and not rules and isinstance(claim.get("claim"), str) and (
-            claim["claim"] in ctx.refuted or _restates(claim["claim"], ctx.refuted)):
-        return "restates a claim that was already refuted"
+    if ctx.refuted and not rules and isinstance(claim.get("claim"), str):
+        hit = claim["claim"] if claim["claim"] in ctx.refuted else _restated(claim["claim"], ctx.refuted)
+        cited = {c.get("ev") for c in claim.get("cites") or [] if isinstance(c, dict)}
+        before = ctx.refuted_cites.get(hit) if hit else None
+        if hit and (before is None or cited <= before):  # new evidence may reopen it; the same may not
+            return "restates a claim that was already refuted; cite new evidence to reopen it"
     if ctx.kinds != KINDS and claim.get("claim") in ctx.notes:
         return "repeats a proven claim"
     if ctx.kinds != KINDS and isinstance(claim.get("claim"), str) and _restates(claim["claim"], ctx.notes):

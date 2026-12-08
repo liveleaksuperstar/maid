@@ -54,6 +54,25 @@ def refute(con: sqlite3.Connection, task: dict, claim: dict, reason: str, by: st
     _index(con, cur, addrs, names)
 
 
+def refuted_cites(con: sqlite3.Connection, texts: list[str]) -> dict[str, set[str]]:
+    """What each refuted claim cited, so a later claim citing something new may reopen it (V2)."""
+    out: dict[str, set[str]] = {}
+    for k in range(0, len(texts), 500):
+        chunk = texts[k:k + 500]
+        for r in con.execute(f"SELECT text, cites FROM ledger WHERE kind = 'refuted' AND status = 'refuted' "
+                             f"AND text IN ({','.join('?' * len(chunk))})", chunk):
+            out.setdefault(r["text"], set()).update(e for e in json.loads(r["cites"]) if e)
+    return out
+
+
+def reopen(con: sqlite3.Connection, task: dict, claim: dict) -> bool:
+    """A reviewed claim, citing new evidence, that a refuted row had blocked: the row stops blocking."""
+    cur = con.execute("UPDATE ledger SET status = 'reopened', resolved_by = ?, resolved_cites = ? "
+                      "WHERE kind = 'refuted' AND status = 'refuted' AND text = ?",
+                      (task["id"], json.dumps(_evs(claim)), claim.get("claim")))
+    return cur.rowcount > 0
+
+
 def refutable(errors: list[str]) -> bool:
     """A validator rejection is a refutation only when the claim contradicts its evidence."""
     return any(any(k in e for k in FALSE_ERRORS) for e in errors)
