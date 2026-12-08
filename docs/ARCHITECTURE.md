@@ -424,6 +424,7 @@ tests/test_memory_safety.py enforces all of this.
 | cipherref.py | pure-Python reference ciphers for `crypto.try` (AES, ChaCha20, RC4, TEA, XTEA, XOR) |
 | anti.py | rules for environment checks and in-place XOR loops |
 | payload.py | static payload decoding (repeating XOR from the PE header, rolling XOR, base64, zlib) and RC4's shape |
+| configx.py | config extractors for Lumma, AgentTesla and Emotet, by their published layouts |
 | emulate.py | the confined x86 interpreter behind `decode.emulate`: Python on a copy of the file, no system calls or imports, off unless the user allows it |
 | agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
 | llm.py | model backends, retries, fallback |

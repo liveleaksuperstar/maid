@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import __version__, apihash, cfg, cipherref, emulate, flow, glosses, payload, stackstr, vm
+from . import __version__, apihash, cfg, cipherref, configx, emulate, flow, glosses, payload, stackstr, vm
 from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
@@ -74,6 +74,7 @@ TOOL_SPECS: dict[str, dict] = {
         "additionalProperties": False,
     },
     "payload.scan": {"type": "object", "properties": {}, "additionalProperties": False},
+    "config.extract": {"type": "object", "properties": {}, "additionalProperties": False},
     # offered only when the user turned emulation on for the run (maid run --emulate)
     "decode.emulate": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"],
                        "additionalProperties": False},
@@ -168,6 +169,8 @@ class Tools:
                                     _hex_arg(args, "data"), args["data_len"], iv, args.get("order", "le"))]
         if name == "payload.scan":
             return [self.payload_scan()]
+        if name == "config.extract":
+            return [self.config_extract()]
         if name == "decode.emulate":
             return [self.decode_emulate(_hex_arg(args, "addr"))]
         raise ToolError(name)  # unreachable
@@ -689,6 +692,21 @@ class Tools:
                          "magic": kind, "out_size": len(plain)})
         lines.append(f"decoded={len(rows)}")
         return self.store.put("payload.scan", VERSION, {}, "\n".join(lines), rows)
+
+    def config_extract(self) -> str:
+        """The config layouts of configx.py (Lumma, AgentTesla, Emotet), decoded in this process. Emotet's
+        C2 functions are emulated, so they are tried only when the user turned emulation on."""
+        found = configx.extract(self.b, emulate=self.emulate)
+        lines = ["; config extractors: Lumma (base64 + XOR strings, ChaCha20 slot table), AgentTesla (.NET "
+                 "string table), Emotet (XOR block" + ("; C2 functions, emulated)" if self.emulate else
+                                                       "; C2 functions only with emulation on)")
+                 + ", decoded in this process; the sample is never run"]
+        rows = []
+        for f in found:
+            lines.append(f'{f.family} {f.kind} "{escape(f.value)}" at {f.addr:#x}: {f.how}')
+            rows.append({"family": f.family, "kind": f.kind, "value": f.value, "addr": f.addr, "how": f.how})
+        lines.append(f"found={len(found)}")
+        return self.store.put("config.extract", VERSION, {"emulate": self.emulate}, "\n".join(lines), rows)
 
     def decode_emulate(self, addr: int) -> str:
         """Run the function holding addr in maid's confined interpreter (emulate.py): from each direct

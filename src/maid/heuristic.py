@@ -115,6 +115,7 @@ class HeuristicModel:
                                   [_cite(r["ev_id"], line)], "medium"))
         out += _guard(self._layout, recs)
         out += _guard(self._payloads, recs)
+        out += _guard(self._configs, recs)
         for r in recs:
             if r["tool"] != "bin.info":
                 continue
@@ -207,6 +208,30 @@ class HeuristicModel:
                 out.append(_claim(f"Most of the file is padding ({pad} of {size} bytes): it was probably inflated "
                                   "to slip past scanners and sandbox upload limits.", "hypothesis",
                                   [_cite(r["ev_id"], lines[0])], "medium"))
+        return out
+
+    @staticmethod
+    def _configs(recs):
+        """Indicators a family's config layout decoded (config.extract). The decoding is a fact; that the
+        file is that family is the hypothesis, so the claims say "stored the way X does"."""
+        out = []
+        what = {"c2": "the C2 address", "url": "the URL", "email": "the e-mail address", "smtp": "the mail server",
+                "telegram": "the Telegram bot token"}
+        for r in recs:
+            if r["tool"] != "config.extract":
+                continue
+            for line in r["text"].splitlines():
+                m = re.match(r'(Lumma|AgentTesla|Emotet) (\w+) "(.*)" at (0x[0-9a-f]+): (.+)$', line)
+                if not m or injection(m[3]):
+                    continue
+                cite = [_cite(r["ev_id"], line)]
+                if m[2] == "table":
+                    out.append(_claim(f"The data at {m[4]} decodes as a {m[1]}-style string table ({m[3]}): "
+                                      f"{m[5]}.", "hypothesis", cite, "medium"))
+                elif m[2] in what:
+                    out.append(_claim(f'Decoded with {m[1]}\'s config layout, the data at {m[4]} gives {what[m[2]]} '
+                                      f'"{m[3][:120]}" ({m[5][:160]}): the file stores it the way {m[1]} does.',
+                                      "hypothesis", cite, "medium"))
         return out
 
     @staticmethod

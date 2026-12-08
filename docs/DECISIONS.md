@@ -802,6 +802,19 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   instruction, write, call-depth and time caps. Runs start at a caller's argument set-up, so
   the decoder sees its real buffer, length and key; registers not set there are zero.
 
+- **Config extractors.** `config.extract` decodes three families' published layouts in Python:
+  Lumma (base64 + 32-byte XOR key; from 2025 a ChaCha20 table of 0x80-byte slots, key then
+  8-byte nonce, counter carried across slots: eSentire, Jan 2025; Elastic nightMARE, Oct 2025),
+  AgentTesla v3 (`b ^ (i & 0xff) ^ 0xaa` over one string array, split by the accessor calls'
+  offset and length: G. Orlando, 2022; only for .NET files), and Emotet (an XOR block before
+  2022; per-C2 builder functions from 2022, which need emulation and so wait for `--emulate`:
+  VMware, VMRay 2022). A decoded value is a fact about the data, the family a hypothesis, and the
+  claims say so. Elastic calls Lumma's ChaCha20 "slightly customized"; maid uses the standard
+  cipher, so a build that changed the cipher is missed rather than misread. The fixture
+  (tests/fixtures/configs.c) holds made-up values in these layouts; no real sample of the three
+  families has been run through the extractors yet. On python3, perl, git and libcrypto they find
+  nothing.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).
