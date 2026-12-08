@@ -45,6 +45,27 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     the model labelled format facts `identity` and concluded "looks packed" from ordinary
     entropy. Fixed the kind definitions and the triage card, and added the interpretive
     entailment judge: disputed claims are set aside rather than failing the task.
+11. **Second real-model run**: the model skipped a call (call-graph recall 0.75) and narrated
+    single instructions. The rules now write every mechanical claim (calls, references,
+    strings, layout) first, and the model only adds interpretation on top. Call-graph recall
+    1.0, 4 of 4 edges.
+12. **Third run**: the model still restated rule facts. Once the facts exist, the model's schema
+    allows only behavior / identity / hypothesis claims, at most 4, and a code-side gate drops
+    repeats and single-instruction narration (counted as `dropped`, not as citation failures).
+    Enumeration tasks (sweep, strings, imports) no longer go to the model. 430 s → 240 s.
+13. **The model misnamed djb2** ("double-byte logic"). Small constants are now matched with the
+    operation that uses them (djb2, FNV-1a, sdbm), so the rules make the identity claim. Imports
+    map to capabilities (network, process injection, anti-debug, registry...) as hypotheses.
+14. **Object files**: ELF relocations against the object's own symbols, section symbols
+    included, are resolved, so strings and static calls show up in `.o` disassembly.
+
+Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
+
+| Run | Time | Functions | Call-graph recall | Citation validity |
+|---|---|---|---|---|
+| 1 (initial) | 320 s | 12/12 | 0.75 | 0.982 |
+| 2 (rules first) | 431 s | 12/12 | 1.0 | 0.969 |
+| 3 (interpret only) | 240 s | 12/12 | 1.0 | 0.976 |
 
 ## Open items
 
