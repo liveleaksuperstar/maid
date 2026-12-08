@@ -77,3 +77,35 @@ def test_run_records_rule_hypotheses_and_reports_them(elf_pair, tmp_path):
     hyps = [r for r in data["ledger"] if r["kind"] == "hypothesis"]
     assert hyps and all(r["status"] == "open" for r in hyps)
     assert "## Open hypotheses" in markdown(data)
+
+
+def test_a_correction_is_not_a_restatement():
+    """V2: the review's example passes the gate; an exact paraphrase is still dropped."""
+    from maid.agent import _restates
+    refuted = ["sub_401000 decrypts the config blob at 0x404000 with RC4 using the key at 0x404100"]
+    assert not _restates("sub_401000 decrypts the config blob at 0x404000 with XTEA using the key at 0x404100",
+                         refuted)
+    assert not _restates("sub_401000 does not decrypt the config blob at 0x404000 with RC4 using the key", refuted)
+    assert _restates("sub_401000 decrypts the config blob at 0x404000 using RC4 with the key at 0x404100", refuted)
+
+
+def test_new_evidence_reopens_a_refuted_claim(elf_pair, tmp_path):
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    page = ctx.evidence[0]
+    line = store.get(page)["text"].splitlines()[1]
+    other = store.put("strings.find", "1", {"x": 1}, "0x2000: \"config\"", {})
+    ctx.add([other])
+    wrong = "`main` decrypts its configuration with RC4 before it starts."
+    con = store.con
+    ledger.refute(con, task, {"claim": wrong, "cites": [{"ev": page}]}, "disputed", "test")
+    ctx.refuted = [wrong]
+    ctx.refuted_cites = ledger.refuted_cites(con, ctx.refuted)
+    assert ctx.refuted_cites == {wrong: {page}}
+    same = {"claim": wrong, "kind": "behavior", "confidence": "high", "cites": [{"ev": page, "quote": line}]}
+    fresh = dict(same, cites=[{"ev": page, "quote": line}, {"ev": other, "quote": '0x2000: "config"'}])
+    res = run_agent(ctx, Scripted([{"claims": [same, fresh], "next": "done"}]), Validator(store, b.known_names()))
+    assert len(res.dropped) == 1 and "cite new evidence" in res.dropped[0]["errors"][0]
+    assert [c["claim"] for c in res.accepted] == [wrong]
+    assert ledger.reopen(con, task, fresh)
+    assert ledger.for_task(con, task, set(), everything=True)[0] == []  # it no longer blocks

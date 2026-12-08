@@ -622,6 +622,13 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   backslash-escaped and `< > &` become entities. A sample string such as
   `![x](https://…/beacon.png)` or `<img onerror=…>` renders as text, not as a live image or HTML.
 
+- **V2.** The restatement gate compares facts, not only words: a claim is a paraphrase of a
+  refuted or proven one only if most of its words match and it adds no number, address, name,
+  algorithm or negation the other lacks. The same text with new evidence (an ID the refuted
+  claim did not cite) passes the gate, and once reviewed the ledger row becomes `reopened`, by
+  the rule that lets a task confirm a hypothesis. `ALGORITHMS` moved to names.py so the gate and
+  the judge benchmark use one list.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

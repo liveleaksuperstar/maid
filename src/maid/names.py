@@ -122,3 +122,8 @@ def safe_text(text: str) -> str:
 
 
 _SPLITTERS = frozenset("\r\x0b\x0c\x1c\x1d\x1e") | _LINE_BREAKS
+
+
+# Algorithm names a claim may state; a claim that swaps one for another states a different fact.
+ALGORITHMS = ("AES", "RC4", "ChaCha20", "Salsa20", "XTEA", "TEA", "Blowfish", "DES", "SHA-256", "SHA-1", "MD5",
+              "CRC-32", "djb2", "sdbm", "FNV-1a", "MurmurHash3", "Base64", "SipHash", "Adler-32")

@@ -30,10 +30,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .evidence import EvidenceStore
+from .names import ALGORITHMS
 from .validator import Validator
 
-ALGORITHMS = ("AES", "RC4", "ChaCha20", "Salsa20", "XTEA", "TEA", "Blowfish", "DES", "SHA-256", "SHA-1", "MD5",
-              "CRC-32", "djb2", "sdbm", "FNV-1a", "MurmurHash3", "Base64", "SipHash", "Adler-32")
 _ALG_RE = re.compile(r"(?<![\w-])(" + "|".join(sorted(map(re.escape, ALGORITHMS), key=len, reverse=True)) + r")(?![\w-])")
 _DIRECTION = {" reads ": " writes ", " writes ": " reads ", " takes the address of ": " writes "}
 _REGS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
