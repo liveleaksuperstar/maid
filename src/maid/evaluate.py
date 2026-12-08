@@ -38,6 +38,7 @@ class Scores:
     call_graph_recall: float
     claims_accepted: int
     claims_rejected: int
+    claims_dropped: int
     citation_validity: float
     model_steps: int
     reworked_tasks: int
@@ -93,6 +94,7 @@ def score(con: sqlite3.Connection, truth_path: str, elapsed: float | None = None
             if q and rng[0] <= int(q[1], 16) < rng[1]:
                 found_edges.add((rng[0], int(q[2], 16)))
     acc = rej = steps = 0
+    dropped = con.execute("SELECT COUNT(*) n FROM thread WHERE kind = 'dropped'").fetchone()["n"]
     for r in con.execute("SELECT kind, body FROM thread WHERE kind IN ('claim', 'rejected')"):
         if r["kind"] == "claim":
             acc += 1
@@ -107,6 +109,7 @@ def score(con: sqlite3.Connection, truth_path: str, elapsed: float | None = None
         exact_ranges=_ratio(exact, len(sized)),
         call_edges_true=len(true_edges), call_edges_found=len(found_edges & true_edges),
         call_graph_recall=_ratio(len(found_edges & true_edges), len(true_edges)),
-        claims_accepted=acc, claims_rejected=rej, citation_validity=_ratio(acc, acc + rej),
+        claims_accepted=acc, claims_rejected=rej, claims_dropped=dropped,
+        citation_validity=_ratio(acc, acc + rej),
         model_steps=steps, reworked_tasks=rework, elapsed_s=elapsed,
     )

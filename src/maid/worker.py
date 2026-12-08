@@ -18,7 +18,7 @@ from .evidence import EvidenceStore
 from .heuristic import HeuristicModel
 from .roles import ROLES, make_context
 from .tools import Tools
-from .validator import Validator
+from .validator import INTERPRETIVE, Validator
 from .verify import review, write_notes
 
 
@@ -136,10 +136,13 @@ class Worker(threading.Thread):
         res = run_agent(ctx, RULES, validator, heartbeat=beat)
         if type(model) is not HeuristicModel:  # a real model (or a test double) adds its own claims
             ctx.heuristic_done = False
+            if res.accepted:  # facts are covered: the model may only interpret, briefly
+                ctx.kinds, ctx.max_claims = INTERPRETIVE, 4
             more = run_agent(ctx, model, validator, heartbeat=beat)
             seen = {c["claim"] for c in res.accepted}
             res.accepted += [c for c in more.accepted if c["claim"] not in seen]
             res.rejected += more.rejected
+            res.dropped += more.dropped
             res.tool_errors += more.tool_errors
             res.steps += more.steps
         board.post(task["id"], self.name, "evidence", {"attempt": attempt, "ev": ctx.evidence})
@@ -147,6 +150,8 @@ class Worker(threading.Thread):
             board.post(task["id"], self.name, "claim", {"attempt": attempt, "claim": c})
         for r in res.rejected:
             board.post(task["id"], self.name, "rejected", {"attempt": attempt, **r})
+        for r in res.dropped:
+            board.post(task["id"], self.name, "dropped", {"attempt": attempt, **r})
         for e in res.tool_errors:
             board.post(task["id"], self.name, "error", {"attempt": attempt, "error": e})
         board.submit(task["id"], self.name, {

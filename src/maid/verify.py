@@ -20,7 +20,7 @@ from typing import Any
 
 from .evidence import EvidenceStore
 from .tools import VERSION
-from .validator import Validator
+from .validator import INTERPRETIVE, Validator
 
 
 def latest(thread: list[dict], kind: str, attempt: int) -> list[dict]:
@@ -38,7 +38,6 @@ def covered(ranges: list[tuple[int, int]], lo: int, hi: int) -> bool:
     return cursor >= hi
 
 
-INTERPRETIVE = ("behavior", "identity", "hypothesis")
 
 
 def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Validator,

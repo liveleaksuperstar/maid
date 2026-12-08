@@ -99,3 +99,31 @@ def test_openai_backend_sends_schema_and_disables_thinking():
     body = seen["body"]
     assert body["response_format"]["type"] == "json_schema"
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_interpretive_step_drops_facts_and_narration(elf_pair, tmp_path):
+    """After the rules have written the facts, the model may only interpret, and not line by line."""
+    from maid.validator import INTERPRETIVE
+
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    ctx = make_context(tools, task)
+    ctx.kinds, ctx.max_claims = INTERPRETIVE, 4
+    page = ctx.evidence[0]
+    line = next(ln for ln in store.get(page)["text"].splitlines() if "<puts@plt>" in ln)
+    addr, insn = line.split("  ;")[0].split(": ", 1)
+    q = f"{addr}: {insn}"
+    fact = {"claim": f"`main` calls puts@plt at {addr}.", "kind": "relation", "confidence": "high",
+            "cites": [{"ev": page, "addr": addr, "quote": q}, {"ev": page, "quote": "<puts@plt>"}]}
+    narration = {"claim": f"`main` executes a call at {addr}.", "kind": "behavior", "confidence": "high",
+                 "cites": [{"ev": page, "quote": q}, {"ev": page, "quote": q}]}
+    purpose = {"claim": "`main` prints a message with puts@plt.", "kind": "behavior", "confidence": "medium",
+               "cites": [{"ev": page, "addr": addr, "quote": q}, {"ev": page, "quote": "<puts@plt>"}]}
+    model = Scripted([{"claims": [fact, narration, purpose], "next": "done"}])
+    res = run_agent(ctx, model, Validator(store, b.known_names()))
+    assert [c["claim"] for c in res.accepted] == [purpose["claim"]]
+    assert not res.rejected
+    errors = [e for r in res.dropped for e in r["errors"]]
+    assert any("not allowed" in e for e in errors) and any("single instruction" in e for e in errors)
+    kinds = model.seen[0][1]["anyOf"][0]["properties"]["claims"]["items"]["properties"]["kind"]["enum"]
+    assert set(kinds) == set(INTERPRETIVE)
+    assert "Add only" in model.seen[0][0][-1]["content"]

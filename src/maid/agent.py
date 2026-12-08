@@ -7,6 +7,7 @@ Rejected claims go back to the model once with the validator's errors, then are 
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -54,6 +55,8 @@ class TaskContext:
     notes: list[str] = field(default_factory=list)
     feedback: str = ""
     heuristic_done: bool = False  # used by HeuristicModel
+    kinds: tuple[str, ...] = KINDS  # claim kinds this step may emit
+    max_claims: int = 8
 
     def add(self, ids: list[str]) -> None:
         for i in ids:
@@ -61,12 +64,12 @@ class TaskContext:
                 self.evidence.append(i)
 
 
-def claim_schema(ev_ids: list[str]) -> dict:
+def claim_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS) -> dict:
     return {
         "type": "object",
         "properties": {
             "claim": {"type": "string", "minLength": 1, "maxLength": 400},
-            "kind": {"enum": list(KINDS)},
+            "kind": {"enum": list(kinds)},
             "confidence": {"enum": list(CONFIDENCE)},
             "cites": {
                 "type": "array",
@@ -89,11 +92,11 @@ def claim_schema(ev_ids: list[str]) -> dict:
     }
 
 
-def batch_schema(ev_ids: list[str]) -> dict:
+def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: int = 8) -> dict:
     return {
         "type": "object",
         "properties": {
-            "claims": {"type": "array", "maxItems": 8, "items": claim_schema(ev_ids)},
+            "claims": {"type": "array", "maxItems": max_claims, "items": claim_schema(ev_ids, kinds)},
             "next": {"enum": ["continue", "done"]},
         },
         "required": ["claims", "next"],
@@ -101,8 +104,9 @@ def batch_schema(ev_ids: list[str]) -> dict:
     }
 
 
-def action_schema(allowed_tools: list[str], ev_ids: list[str]) -> dict:
-    variants = [batch_schema(ev_ids)]
+def action_schema(allowed_tools: list[str], ev_ids: list[str], kinds: tuple[str, ...] = KINDS,
+                  max_claims: int = 8) -> dict:
+    variants = [batch_schema(ev_ids, kinds, max_claims)]
     for t in allowed_tools:
         variants.append({
             "type": "object",
@@ -119,6 +123,10 @@ def build_messages(ctx: TaskContext) -> list[dict]:
         parts.append("TOOLS you may call: " + ", ".join(ctx.allowed_tools))
     if ctx.feedback:
         parts.append(f"FEEDBACK FROM REVIEW (fix these):\n{ctx.feedback}")
+    if ctx.kinds != KINDS:
+        parts.append(f"The mechanical facts are already proven below. Add only {', '.join(ctx.kinds)} claims, "
+                     f"at most {ctx.max_claims}: what the code does as a whole and why. If there is nothing "
+                     "to add, reply with an empty claim batch and next done.")
     if ctx.notes:
         parts.append("ALREADY PROVEN (calls, references and layout are covered; do not repeat them, build on "
                      "them):\n" + "\n".join(ctx.notes)[:6000])
@@ -138,6 +146,7 @@ def build_messages(ctx: TaskContext) -> list[dict]:
 class AgentResult:
     accepted: list[dict] = field(default_factory=list)
     rejected: list[dict] = field(default_factory=list)
+    dropped: list[dict] = field(default_factory=list)  # out of scope for the step, not a citation failure
     tool_errors: list[str] = field(default_factory=list)
     steps: int = 0
 
@@ -148,7 +157,7 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
     for _ in range(max_steps):
         res.steps += 1
         heartbeat()
-        schema = action_schema(ctx.allowed_tools, list(ctx.evidence))
+        schema = action_schema(ctx.allowed_tools, list(ctx.evidence), ctx.kinds, ctx.max_claims)
         try:
             out = model.act(build_messages(ctx), schema, ctx)
         except ModelError as e:
@@ -161,7 +170,11 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
                 res.tool_errors.append(str(e))
                 ctx.feedback = f"Tool error: {e}"
             continue
-        for claim in out.get("claims") or []:
+        for claim in (out.get("claims") or [])[:ctx.max_claims]:
+            gate = _gate(ctx, claim)
+            if gate:  # outside what this step may say: dropped without a repair round
+                res.dropped.append({"claim": claim, "errors": [gate]})
+                continue
             v = validator.check(claim)
             if not v.ok:
                 v = _repair(ctx, model, validator, claim, v.errors)
@@ -184,8 +197,29 @@ def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, err
     msgs.append({"role": "user", "content": "That claim was rejected: " + "; ".join(errors)
                  + ". Reply with a corrected claim batch (or an empty one if the evidence cannot support it)."})
     try:
-        out = model.act(msgs, batch_schema(list(ctx.evidence)), ctx)
+        out = model.act(msgs, batch_schema(list(ctx.evidence), ctx.kinds, 1), ctx)
     except ModelError:
         return validator.check(claim)
     fixed = (out.get("claims") or [None])[0]
+    if fixed and _gate(ctx, fixed):
+        fixed = None
     return validator.check(fixed) if fixed else validator.check(claim)
+
+
+_LINE = re.compile(r"^\s*(0x[0-9a-fA-F]+):")
+
+
+def _gate(ctx: TaskContext, claim: Any) -> str:
+    """Code-side limits the schema may not enforce (test doubles, servers without strict mode)."""
+    if not isinstance(claim, dict):
+        return ""
+    if ctx.kinds != KINDS and claim.get("kind") not in ctx.kinds:
+        return f"kind {claim.get('kind')!r} not allowed here: the facts are already proven; add {'/'.join(ctx.kinds)}"
+    if ctx.kinds != KINDS and claim.get("claim") in ctx.notes:
+        return "repeats a proven claim"
+    cites = claim.get("cites") if isinstance(claim.get("cites"), list) else []
+    quotes = [c.get("quote", "") for c in cites if isinstance(c, dict)]
+    lines = {m.group(1).lower() for q in quotes if (m := _LINE.match(q or ""))}
+    if ctx.kinds != KINDS and quotes and len(lines) == 1 and all(_LINE.match(q or "") for q in quotes):
+        return "narrates a single instruction; say what the code does as a whole"
+    return ""
