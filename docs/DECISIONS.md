@@ -817,6 +817,11 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
 
 ## Open items
 
+- Go loaders that decode their payload in obfuscated code (the 4e73... Lumma loader: 32-bit Go,
+  control-flow flattening, opaque predicates, the goroutine pointer read through fs). The
+  interpreter stops at that fs read and at RCR; following Go code needs a modelled g block and
+  stubs for the runtime's allocation calls.
+
 - rizin as a second decompiler source (not installed on this machine).
 - Narrowing virtual-call candidates by the object's type; following shared structures past the first
   branch (hand-offs are read only along a function's straight-line start).
