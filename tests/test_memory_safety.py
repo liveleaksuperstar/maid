@@ -25,8 +25,9 @@ def test_no_unsafe_imports():
 
 
 # serve.py starts the user's own llama-server (an argv list, never a shell) and never sees the
-# binary under analysis; nothing else in maid may start a process.
-LAUNCHERS = {"serve.py"}
+# binary under analysis; procs.py starts only `python -m maid worker` (R5). Nothing else in maid
+# may start a process.
+LAUNCHERS = {"serve.py", "procs.py"}
 
 
 def test_no_eval_exec_or_subprocess():
@@ -47,3 +48,14 @@ def test_dependencies_are_memory_safe():
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
     names = {d.split(">")[0].split("=")[0].split("<")[0].strip().lower() for d in deps}
     assert names <= ALLOWED_DEPS, names - ALLOWED_DEPS
+
+
+def test_procs_starts_only_maid_workers():
+    import sys
+
+    import pytest
+
+    from maid import procs
+    for argv in (["/bin/sh", "-c", "true"], [sys.executable, "-c", "print(1)"], [sys.executable, "-m", "maid", "run"]):
+        with pytest.raises(ValueError):
+            procs.start(argv)

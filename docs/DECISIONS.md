@@ -735,6 +735,14 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   not one repeated byte (a fallback that loads only what the headers describe needs its own
   review, since it changes what "the file" means for coverage).
 
+- **R5.** `maid run --procs N` starts N function workers as `python -m maid worker`
+  processes after the sweep, so rules-only work uses more than one core. Each process loads
+  the file itself (memory is per process, under its own `--max-memory`), which is simpler and
+  safer than sharing parsed state between processes. Only function workers: they hold almost
+  all CPU-bound work. Local model servers only, because a child process cannot ask the
+  terminal for the remote-endpoint grant, and the big-model pass stays in the main process.
+  `maid worker` now refuses a board made for another file.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

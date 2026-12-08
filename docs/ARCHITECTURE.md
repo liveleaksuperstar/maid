@@ -114,6 +114,12 @@ when tasks reach Done (the sweep's inventory becomes func, region and data tasks
 expired leases, adds the rollup when everything else is done, and checks coverage. When the
 model server reports one slot, maid runs one function worker so requests do not queue.
 
+Workers are threads in the coordinator's process, which is enough while they wait on a model.
+The rules are CPU-bound Python, though, and threads share one core, so `maid run --procs N`
+also starts N function workers as `maid worker` processes. They share the board through the
+SQLite file like the threads do, each loads and sweeps the file itself, and the coordinator
+counts them as alive when it reaps, and stops them (SIGINT, then kill) when the run ends.
+
 ## A worker's step
 
 For each task the worker:
@@ -406,6 +412,8 @@ tests/test_memory_safety.py enforces all of this.
 | decompiled.py | import of a decompiler's export as `func.decompile` evidence |
 | inventory.py | functions, regions and data objects that partition the binary |
 | authority.py | permission levels, user-only actions, grants, audit log, fences for sample text |
+| `__main__.py` | `python -m maid`, used to start worker processes (`maid run --procs`) |
+| procs.py | starts and stops maid's own worker processes (`python -m maid worker` only) |
 | doctor.py | `maid doctor`: versions, helper programs, state-folder modes, audit chain |
 | heuristic.py | the rules |
 | cipherref.py | pure-Python reference ciphers for `crypto.try` (AES, ChaCha20, RC4, TEA, XTEA, XOR) |

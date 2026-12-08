@@ -213,3 +213,39 @@ def test_a_failing_enrichment_does_not_end_the_run(elf_pair, tmp_path, monkeypat
     notes = [json.loads(r[0])["text"] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'comment' "
                                                               "AND author = 'coordinator'")]
     assert any("data objects skipped after an error: RuntimeError" in n for n in notes)
+
+
+def test_procs_run_function_tasks_in_worker_processes(elf_pair, tmp_path):
+    """R5: `maid run --procs 2 --workers function=0` leaves every function task to two processes."""
+    out = tmp_path / "out"
+    assert cli(["run", elf_pair[1], "--out", str(out), "--quiet", "--procs", "2", "--workers", "function=0",
+                "--timeout", "240"]) == 0
+    con = connect(str(out / "maid.db"))
+    from maid.db import get_meta
+    assert get_meta(con, "status") == "complete"
+    authors = {r[0] for r in con.execute(
+        "SELECT DISTINCT t.author FROM thread t JOIN tasks k ON k.id = t.task_id "
+        "WHERE k.kind = 'func' AND t.kind = 'claim'")}
+    assert authors and authors <= {"function-p1", "function-p2"}, authors
+
+
+def test_procs_refuse_a_remote_model():
+    """A worker process cannot ask the terminal for the remote-endpoint grant, so none is started."""
+    import argparse
+
+    import pytest
+
+    from maid.cli import _procs
+    a = argparse.Namespace(procs=1, model="openai", endpoint="http://192.0.2.1:8080/v1", judge_endpoint=None,
+                           fallback_endpoint=None, binary="b", max_memory=4.0, strict=False)
+    with pytest.raises(ValueError, match="local model servers"):
+        _procs(a, "x.db")
+    a.endpoint = "http://127.0.0.1:8080/v1"
+    argv = _procs(a, "x.db")[0]
+    assert argv[argv.index("--endpoint") + 1] == a.endpoint and argv[-2:] == ["--name", "function-p1"]
+
+
+def test_a_worker_refuses_a_board_for_another_file(elf_pair, tmp_path):
+    out = tmp_path / "out"
+    assert cli(["run", elf_pair[1], "--out", str(out), "--quiet", "--timeout", "120"]) == 0
+    assert cli(["worker", "--db", str(out / "maid.db"), "--binary", elf_pair[0], "--role", "function"]) == 2
