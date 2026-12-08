@@ -129,6 +129,8 @@ class Binary:
         self.fat_slice: tuple[int, int] | None = None
         self.imports: set[str] = set()
         self.exports: set[str] = set()
+        self.func_ranges: dict[int, int] = {}  # start -> size, from unwind / function-start metadata
+        self.func_range_source = ""
         self.reloc_targets: set[int] = set()  # addends of relative relocations (pointers into the image)
         self._lock = threading.Lock()
         self._sweep: dict[str, list[Insn]] | None = None
@@ -136,6 +138,8 @@ class Binary:
         self._string_starts: list[int] = []
         self._plt_names: dict[int, str] | None = None
         self._inventory = None
+        self._inv_lock = threading.Lock()
+        self._xrefs: dict[int, list[Insn]] | None = None
         loader = next((ld for magic, ld in LOADERS if data.startswith(magic)), None)
         if loader is _load_macho and data.startswith(b"\xca\xfe\xba\xbe") and not macho.is_fat(data):
             loader = None  # a Java class file, not a universal binary
@@ -208,6 +212,25 @@ class Binary:
                         name = symtab.get_symbol(idx).name
                         if name:
                             self.got_names[r["r_offset"]] = name
+        self.sections.sort(key=lambda x: x.addr)
+        self._elf_unwind_ranges(elf)
+
+    def _elf_unwind_ranges(self, elf: ELFFile) -> None:
+        """Function ranges from .eh_frame FDEs: present even in stripped binaries."""
+        try:
+            from elftools.dwarf.callframe import FDE
+
+            dwarf = elf.get_dwarf_info(relocate_dwarf_sections=False)
+            if not dwarf.has_EH_CFI():
+                return
+            for entry in dwarf.EH_CFI_entries():
+                if isinstance(entry, FDE):
+                    start, size = entry.header["initial_location"], entry.header["address_range"]
+                    if size and self.section_for(start) is not None:
+                        self.func_ranges.setdefault(start, size)
+            self.func_range_source = "eh_frame"
+        except Exception:  # noqa: BLE001 - unwind data is a hint; a malformed table is ignored
+            self.func_ranges.clear()
 
     def _load_pe(self) -> None:
         pe = pefile.PE(data=self.data, fast_load=True)
@@ -238,7 +261,14 @@ class Binary:
         pe.parse_data_directories(directories=[
             pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
             pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"],
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXCEPTION"],
         ])
+        for rf in getattr(pe, "DIRECTORY_ENTRY_EXCEPTION", []) or []:  # x64 .pdata RUNTIME_FUNCTIONs
+            st = getattr(rf, "struct", None)
+            if st is not None and st.EndAddress > st.BeginAddress:
+                self.func_ranges.setdefault(base + st.BeginAddress, st.EndAddress - st.BeginAddress)
+        if self.func_ranges:
+            self.func_range_source = "pdata"
         for dll in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
             for imp in dll.imports:
                 name = imp.name.decode("ascii", "replace") if imp.name else f"ord{imp.ordinal}"
@@ -352,6 +382,20 @@ class Binary:
             if self._sweep is None:
                 self._sweep = {s.name: self.decode(s.addr, s.end) for s in self.exec_sections}
             return self._sweep
+
+    def xref_index(self) -> dict[int, list[Insn]]:
+        """target address -> instructions that branch to or reference it (built once)."""
+        sw = self.sweep()
+        with self._lock:
+            if self._xrefs is None:
+                idx: dict[int, list[Insn]] = {}
+                for insns in sw.values():
+                    for ins in insns:
+                        for t in {ins.target, *ins.refs}:
+                            if t is not None:
+                                idx.setdefault(t, []).append(ins)
+                self._xrefs = idx
+            return self._xrefs
 
     def plt_names(self) -> dict[int, str]:
         """Map each PLT stub's start address to the imported name it jumps to via the GOT."""

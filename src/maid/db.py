@@ -115,6 +115,18 @@ def tx(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         con.execute("COMMIT")
 
 
+def to_db(v: int | None) -> int | None:
+    """Store an unsigned 64-bit address in SQLite's signed INTEGER (kernel addresses are >= 2**63)."""
+    if v is None:
+        return None
+    v &= (1 << 64) - 1
+    return v - (1 << 64) if v >= 1 << 63 else v
+
+
+def from_db(v: int | None) -> int | None:
+    return None if v is None else v & ((1 << 64) - 1)
+
+
 def set_meta(con: sqlite3.Connection, k: str, v: str) -> None:
     con.execute("INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
 

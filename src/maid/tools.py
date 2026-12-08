@@ -9,7 +9,7 @@ from __future__ import annotations
 from . import __version__
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
-from .inventory import exec_bytes, inventory
+from .inventory import exec_bytes, function_at, function_starting, inventory
 
 VERSION = f"maid-{__version__}"
 PAGE_INSNS = 64
@@ -195,13 +195,11 @@ class Tools:
     def xrefs_to(self, addr: int) -> str:
         lines = [f"; references to {addr:#x}" + (f" <{self.name(addr)}>" if self.name(addr) else "")]
         rows = []
-        items = [i for i in inventory(self.b) if i.kind == "func"]
-        for sec, insns in self.b.sweep().items():
-            for ins in insns:
-                if ins.target == addr or addr in ins.refs:
-                    owner = next((f.name for f in items if f.lo <= ins.addr < f.hi), sec)
-                    lines.append(f"{ins.addr:#x}: {ins.text} (in {owner})")
-                    rows.append({"from": ins.addr, "kind": ins.flow, "in": owner})
+        for ins in sorted(self.b.xref_index().get(addr, []), key=lambda i: i.addr):
+            f = function_at(self.b, ins.addr)
+            owner = f.name if f else (self.b.section_for(ins.addr).name if self.b.section_for(ins.addr) else "?")
+            lines.append(f"{ins.addr:#x}: {ins.text} (in {owner})")
+            rows.append({"from": ins.addr, "kind": ins.flow, "in": owner})
         lines.append(f"total references={len(rows)}")
         return self.store.put("xrefs.to", VERSION, {"addr": f"{addr:#x}"}, "\n".join(lines), rows)
 
@@ -222,10 +220,8 @@ class Tools:
         n = self.b.name_of(addr)
         if n:
             return n
-        for it in inventory(self.b):
-            if it.kind == "func" and it.lo == addr:
-                return it.name
-        return None
+        f = function_starting(self.b, addr)
+        return f.name if f else None
 
     def render(self, ins) -> str:
         line = f"{ins.addr:#x}: {ins.text}"

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 MH_MAGIC, MH_MAGIC_64, FAT_MAGIC = 0xFEEDFACE, 0xFEEDFACF, 0xCAFEBABE
 CPU_X86, CPU_X86_64 = 7, 0x01000007
 LC_SEGMENT, LC_SEGMENT_64, LC_SYMTAB, LC_DYSYMTAB, LC_UNIXTHREAD, LC_MAIN = 0x1, 0x19, 0x2, 0xB, 0x5, 0x80000028
+LC_FUNCTION_STARTS = 0x26
 S_ZEROFILL, S_NON_LAZY_PTRS, S_LAZY_PTRS, S_SYMBOL_STUBS = 0x1, 0x6, 0x7, 0x8
 S_GB_ZEROFILL, S_THREAD_LOCAL_ZEROFILL = 0xC, 0x12
 S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS = 0x80000000, 0x400
@@ -82,6 +83,8 @@ def load(b: "Binary") -> None:
     sects: list[tuple] = []  # (name, addr, size, fileoff, flags, reserved1, reserved2, reloff, nreloc)
     text_vmaddr, entryoff, thread_rip = None, None, None
     symtab = dysymtab = None
+    fstarts = None
+    text_seg_vmaddr = None
     for _ in range(ncmds):
         cmd, cmdsize = _u(data, "<II", off)
         if cmdsize < 8:
@@ -96,6 +99,7 @@ def load(b: "Binary") -> None:
             seg = segname.rstrip(b"\0").decode("ascii", "replace")
             if seg == "__TEXT" and text_vmaddr is None:
                 text_vmaddr = vmaddr - fileoff
+                text_seg_vmaddr = vmaddr
             for i in range(nsects):
                 f = _u(data, sfmt, sp + i * ssize)
                 sect = f[0].rstrip(b"\0").decode("ascii", "replace")
@@ -105,6 +109,8 @@ def load(b: "Binary") -> None:
             symtab = _u(data, "<IIII", off + 8)
         elif cmd == LC_DYSYMTAB:
             dysymtab = _u(data, "<18I", off + 8)
+        elif cmd == LC_FUNCTION_STARTS:
+            fstarts = _u(data, "<II", off + 8)
         elif cmd == LC_MAIN:
             entryoff = _u(data, "<Q", off + 8)[0]
         elif cmd == LC_UNIXTHREAD:
@@ -135,6 +141,29 @@ def load(b: "Binary") -> None:
         b.entry = thread_rip
     else:
         b.entry = next((s.addr for s in b.sections if s.exec), 0)
+
+    if fstarts and text_seg_vmaddr is not None:  # ULEB128 deltas from the __TEXT segment start
+        dataoff, datasize = fstarts
+        if base + dataoff + datasize > len(data):
+            raise UnsupportedBinary("LC_FUNCTION_STARTS past end of file")
+        blob, addr, i, starts = data[base + dataoff : base + dataoff + datasize], text_seg_vmaddr, 0, []
+        while i < len(blob):
+            val, shift = 0, 0
+            while i < len(blob):
+                byte = blob[i]
+                i += 1
+                val |= (byte & 0x7F) << shift
+                shift += 7
+                if not byte & 0x80 or shift > 63:
+                    break
+            if val == 0:
+                break
+            addr += val
+            starts.append(addr)
+        for a in starts:
+            b.func_ranges.setdefault(a, 0)
+        if starts:
+            b.func_range_source = "LC_FUNCTION_STARTS"
 
     syms: list[str] = []
     if symtab:

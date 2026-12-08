@@ -20,7 +20,7 @@ from typing import Any
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
-from .db import connect, set_meta, tx
+from .db import connect, set_meta, to_db, tx
 from .inventory import exec_bytes
 from .roles import DEFAULT_WORKERS
 from .worker import Worker
@@ -87,7 +87,7 @@ class Coordinator:
                 for it in items:
                     self.con.execute("INSERT OR IGNORE INTO inventory(kind, key, lo, hi, name, section)"
                                      " VALUES(?,?,?,?,?,?)",
-                                     (it["kind"], it["key"], it["lo"], it["hi"], it["name"], it["section"]))
+                                     (it["kind"], it["key"], to_db(it["lo"]), to_db(it["hi"]), it["name"], it["section"]))
             for it in items:
                 # Cheap ranking signal from the design doc: entry first, then most-called, then size.
                 pri = 50 if it["source"] == "entry" else min(40, calls_to.get(it["lo"], 0) * 5)

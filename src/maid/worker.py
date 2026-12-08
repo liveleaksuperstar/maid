@@ -11,14 +11,60 @@ import traceback
 from typing import Any
 
 from .agent import run_agent
-from .binary import Binary
+from .binary import PADDING_MNEMONICS, Binary
 from .board import Board, Conflict
 from .db import connect
 from .evidence import EvidenceStore
+from .heuristic import HeuristicModel
 from .roles import ROLES, make_context
 from .tools import Tools
 from .validator import Validator
 from .verify import review, write_notes
+
+
+class Heartbeat(threading.Thread):
+    """Keeps a claim's lease alive while a slow model thinks, on its own connection."""
+
+    def __init__(self, db_path: str, task_id: int, actor: str, lease: float):
+        super().__init__(daemon=True)
+        self.db_path, self.task_id, self.actor, self.lease = db_path, task_id, actor, lease
+        self.halt = threading.Event()
+        self.lost = False
+
+    def run(self) -> None:
+        con = connect(self.db_path)
+        board = Board(con)
+        try:
+            while not self.halt.wait(self.lease / 3):
+                try:
+                    board.heartbeat(self.task_id, self.actor, self.lease)
+                except Conflict:
+                    self.lost = True
+                    return
+        finally:
+            con.close()
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.halt.set()
+        self.join(timeout=5)
+
+
+def trivial_region(binary: Binary, task: dict) -> bool:
+    """Padding and import-stub regions are classified by rule, not by the model."""
+    if task["kind"] != "region":
+        return False
+    if binary.is_stub_section(binary.section_for(task["lo"])):
+        return True
+    insns = binary.decode(task["lo"], task["hi"], limit=4096)
+    return bool(insns) and all(i.mnemonic in PADDING_MNEMONICS or i.text == "add byte ptr [rax], al"
+                               for i in insns)
+
+
+RULES = HeuristicModel()
 
 
 class Worker(threading.Thread):
@@ -53,10 +99,11 @@ class Worker(threading.Thread):
                 self.stop.wait(self.poll)
                 continue
             try:
-                if self.role == "verify":
-                    self._verify(board, store, validator, task)
-                else:
-                    self._work(board, tools, validator, task)
+                with Heartbeat(self.db_path, task["id"], self.name, self.lease):
+                    if self.role == "verify":
+                        self._verify(board, store, validator, task)
+                    else:
+                        self._work(board, tools, validator, task)
                 self.done += 1
             except Conflict as e:  # lost the lease; someone else has it now
                 self.errors.append(f"task {task['id']}: {e}")
@@ -77,8 +124,12 @@ class Worker(threading.Thread):
             and not m["body"].get("approved")
         )
         ctx = make_context(tools, task, feedback)
-        board.post(task["id"], self.name, "comment", {"attempt": attempt, "text": f"claimed by {self.name}"})
-        res = run_agent(ctx, self.model, validator,
+        if task["kind"] == "func":  # the callees' verified notes, so the model builds on proven facts
+            ctx.evidence = self._callee_notes(board, tools, task) + ctx.evidence
+        model = RULES if trivial_region(self.binary, task) else self.model
+        board.post(task["id"], self.name, "comment", {"attempt": attempt, "text": f"claimed by {self.name}",
+                                                      "model": getattr(model, "name", "?")})
+        res = run_agent(ctx, model, validator,
                         heartbeat=lambda: board.heartbeat(task["id"], self.name, self.lease))
         board.post(task["id"], self.name, "evidence", {"attempt": attempt, "ev": ctx.evidence})
         for c in res.accepted:
@@ -91,6 +142,18 @@ class Worker(threading.Thread):
             "attempt": attempt, "accepted": len(res.accepted), "rejected": len(res.rejected), "steps": res.steps,
             "inventory": _inventory(tools, ctx) if task["kind"] == "sweep" else None,
         })
+
+    def _callee_notes(self, board: Board, tools: Tools, task: dict, cap: int = 12) -> list[str]:
+        targets = []
+        for ins in self.binary.decode(task["lo"], task["hi"]):
+            if ins.flow == "call" and ins.target is not None and ins.target not in targets:
+                targets.append(ins.target)
+        out: list[str] = []
+        for t in targets:
+            callee = board.find("func", f"{t:#x}")
+            if callee and callee["state"] == "done":
+                out += tools.store.notes_for_task(callee["id"])
+        return out[:cap]
 
     def _verify(self, board: Board, store: EvidenceStore, validator: Validator, task: dict) -> None:
         judge = self.model if self.strict else None

@@ -5,6 +5,7 @@ A task passes only if, for the latest attempt:
   2. every claim re-passes the validator on a fresh read of the evidence store;
   3. (func/region) at least one claim cites an address inside the task's range;
   4. (func/region) the disassembly evidence it gathered covers every byte of the range;
+  4b. (func) at least one claim says what the code does or connects to, not only where it is;
   5. (strict mode) the entailment judge does not say any claim is unsupported.
 Passing claims are written back as derived evidence (note.write) that later tasks can cite.
 """
@@ -47,6 +48,9 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
             reasons.append(f"claim failed re-validation: {c.get('claim', '')[:80]!r}: {'; '.join(v.errors)}")
         else:
             checked.append(v.claim)
+    if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked):
+        reasons.append("a function needs at least one behavior, relation, identity or hypothesis claim, "
+                       "not only layout facts")
     if task["kind"] in ("func", "region") and task["lo"] is not None:
         lo, hi = task["lo"], task["hi"]
         in_scope = any(

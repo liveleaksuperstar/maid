@@ -6,6 +6,7 @@ becomes exactly one kanban task, and together they cover every executable byte o
 
 from __future__ import annotations
 
+import bisect
 from dataclasses import asdict, dataclass
 
 from .binary import PADDING_MNEMONICS, Binary
@@ -37,12 +38,29 @@ def discover(b: Binary) -> list[Item]:
     for a in b.symbols:
         if b.in_code(a):
             starts[a] = "symbol"
+    for a in b.func_ranges:  # unwind tables / function-starts: precise, present when stripped
+        if a in boundaries:
+            starts.setdefault(a, b.func_range_source or "metadata")
     for s in b.code_sections:
         if s.name in (".init", ".fini"):  # ELF init/fini sections are single functions
             starts.setdefault(s.addr, "section")
+    # Ranges we trust; weaker heuristics may not split them.
+    known = sorted((a, a + n) for a, n in b.func_ranges.items() if n)
+    known += sorted((a, a + b.symbols[a][1]) for a in b.symbols if b.symbols[a][1])
+    known.sort()
+    known_lo = [k[0] for k in known]
+
+    def inside_known(a: int) -> bool:
+        i = bisect.bisect_right(known_lo, a) - 1
+        return i >= 0 and known[i][0] < a < known[i][1]
+
+    def weak(a: int, source: str) -> None:
+        if a not in starts and not inside_known(a):
+            starts[a] = source
+
     for a in b.data_pointers():
         if a in boundaries:
-            starts.setdefault(a, "data-pointer")
+            weak(a, "data-pointer")
     for s in b.code_sections:
         insns = sweep.get(s.name, [])
         # ret/jmp, then alignment padding, then a 16-aligned instruction: a new function begins
@@ -53,7 +71,7 @@ def discover(b: Binary) -> list[Item]:
                 while j < len(insns) and insns[j].mnemonic in PADDING_MNEMONICS:
                     j += 1
                 if j > i + 1 and j < len(insns) and insns[j].addr % 16 == 0:
-                    starts.setdefault(insns[j].addr, "after-padding")
+                    weak(insns[j].addr, "after-padding")
                 i = j
             else:
                 i += 1
@@ -65,7 +83,7 @@ def discover(b: Binary) -> list[Item]:
                 for r in ins.refs:
                     # small immediates (mov eax, 1) are constants, not code pointers
                     if r in boundaries and (ins.mnemonic == "lea" or r >= 0x1000):
-                        starts.setdefault(r, "pointer")
+                        weak(r, "pointer")
 
     items: list[Item] = []
     for s in b.exec_sections:
@@ -77,8 +95,9 @@ def discover(b: Binary) -> list[Item]:
         for idx, a in enumerate(sec_starts):
             nxt = sec_starts[idx + 1] if idx + 1 < len(sec_starts) else s.end
             end = nxt
-            if a in b.symbols and b.symbols[a][1] and a + b.symbols[a][1] < nxt:
-                end = a + b.symbols[a][1]
+            size = (b.symbols[a][1] if a in b.symbols else 0) or b.func_ranges.get(a, 0)
+            if size and a + size < nxt:
+                end = a + size
             if a > cursor:
                 items.append(Item("region", cursor, a, f"gap in {s.name}", s.name, "gap"))
             name = b.symbols[a][0] if a in b.symbols else f"sub_{a:x}"
@@ -94,6 +113,25 @@ def exec_bytes(b: Binary) -> int:
 
 
 def inventory(b: Binary) -> list[Item]:
-    if b._inventory is None:
-        b._inventory = discover(b)
+    with b._inv_lock:
+        if b._inventory is None:
+            b._inventory = discover(b)
+            funcs = sorted((i for i in b._inventory if i.kind == "func"), key=lambda i: i.lo)
+            b._func_by_start = {f.lo: f for f in funcs}
+            b._func_starts = [f.lo for f in funcs]
+            b._funcs_sorted = funcs
     return b._inventory
+
+
+def function_at(b: Binary, addr: int) -> Item | None:
+    """The function containing addr, in O(log n)."""
+    inventory(b)
+    i = bisect.bisect_right(b._func_starts, addr) - 1
+    if i >= 0 and b._funcs_sorted[i].lo <= addr < b._funcs_sorted[i].hi:
+        return b._funcs_sorted[i]
+    return None
+
+
+def function_starting(b: Binary, addr: int) -> Item | None:
+    inventory(b)
+    return b._func_by_start.get(addr)

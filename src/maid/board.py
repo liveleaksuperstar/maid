@@ -20,7 +20,7 @@ import sqlite3
 import time
 from typing import Any, Iterable
 
-from .db import tx
+from .db import from_db, to_db, tx
 
 BACKLOG, IN_PROGRESS, REVIEW, DONE, BLOCKED = "backlog", "in_progress", "review", "done", "blocked"
 STATES = (BACKLOG, IN_PROGRESS, REVIEW, DONE, BLOCKED)
@@ -44,6 +44,7 @@ def _row(row: sqlite3.Row | None) -> dict | None:
     if row is None:
         return None
     d = dict(row)
+    d["lo"], d["hi"] = from_db(d["lo"]), from_db(d["hi"])
     d["payload"] = json.loads(d["payload"]) if d.get("payload") else {}
     d["result"] = json.loads(d["result"]) if d.get("result") else None
     return d
@@ -72,7 +73,7 @@ class Board:
             self.con.execute(
                 "INSERT OR IGNORE INTO tasks(kind, key, lo, hi, priority, payload, created, updated)"
                 " VALUES(?,?,?,?,?,?,?,?)",
-                (kind, key, lo, hi, priority, json.dumps(payload or {}), now, now),
+                (kind, key, to_db(lo), to_db(hi), priority, json.dumps(payload or {}), now, now),
             )
             tid = self.con.execute("SELECT id FROM tasks WHERE kind=? AND key=?", (kind, key)).fetchone()["id"]
             for d in deps:

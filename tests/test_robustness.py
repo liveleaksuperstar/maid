@@ -1,0 +1,110 @@
+"""Hostile input, slow models, and gaming the coverage rule."""
+
+import random
+import time
+
+import pytest
+
+from macho_builder import build as build_macho
+from maid.binary import Binary, UnsupportedBinary
+from maid.coordinator import Coordinator
+from maid.db import connect
+from maid.evidence import EvidenceStore
+from maid.heuristic import HeuristicModel
+from maid.inventory import inventory
+from maid.tools import Tools
+from pe_builder import build as build_pe
+
+
+def _seeds(elf_pair):
+    return {"elf": open(elf_pair[1], "rb").read(), "pe": build_pe(), "macho": build_macho()}
+
+
+@pytest.mark.parametrize("fmt", ["elf", "pe", "macho"])
+def test_fuzzed_files_fail_cleanly(elf_pair, tmp_path, fmt):
+    """Mutated and truncated files either load or raise UnsupportedBinary: nothing else, no hang."""
+    seed = _seeds(elf_pair)[fmt]
+    rng = random.Random(1234)
+    p = tmp_path / "f"
+    store_db = connect(str(tmp_path / "f.db"))
+    loaded = 0
+    deadline = time.time() + 60
+    for n in range(150):
+        data = bytearray(seed)
+        if n % 5 == 0:
+            data = data[: rng.randrange(4, len(data))]
+        else:
+            for _ in range(rng.randrange(1, 24)):
+                i = rng.randrange(0, min(len(data), 0x800 if n % 2 else len(data)))
+                data[i] = rng.randrange(256)
+        p.write_bytes(bytes(data))
+        try:
+            b = Binary(str(p))
+        except UnsupportedBinary:
+            continue
+        loaded += 1
+        inventory(b)
+        tools = Tools(b, EvidenceStore(store_db, b.sha256))
+        tools.bin_info()
+        tools.imports_list()
+        tools.strings_find()
+        assert time.time() < deadline, "fuzzing is too slow; something is pathological"
+    assert loaded > 0  # mutations that miss the headers must still load
+
+
+def test_unwind_tables_give_function_ranges(elf_pair):
+    b = Binary(elf_pair[1])  # stripped
+    assert b.func_range_source == "eh_frame" and b.func_ranges
+    truth = Binary(elf_pair[0])
+    sizes = {a: n for a, (_, n) in truth.symbols.items() if n}
+    funcs = {i.lo: i.hi - i.lo for i in inventory(b) if i.kind == "func"}
+    for a, n in sizes.items():
+        if a in b.func_ranges:
+            assert funcs[a] == n  # FDE size matches the symbol size from the unstripped build
+
+
+class SlowModel(HeuristicModel):
+    def act(self, messages, schema, ctx):
+        if ctx.task["kind"] == "func":
+            time.sleep(0.6)  # longer than the lease
+        return super().act(messages, schema, ctx)
+
+
+def test_heartbeat_keeps_slow_model_tasks(elf_pair, tmp_path):
+    c = Coordinator(str(tmp_path / "s.db"), Binary(elf_pair[1]), SlowModel(), {"function": 4},
+                    lease=0.3, log=lambda *_: None, timeout=120)
+    res = c.run()
+    assert res.status == "complete"
+    expired = c.con.execute("SELECT COUNT(*) n FROM transitions WHERE note='lease expired'").fetchone()["n"]
+    assert expired == 0
+
+
+class LayoutOnlyModel(HeuristicModel):
+    """Tries to pass function tasks with nothing but 'function X occupies [a, b)'."""
+
+    def _func(self, task, recs):
+        return [c for c in super()._func(task, recs) if c["kind"] == "data"][:1]
+
+
+def test_layout_only_claims_do_not_count_as_coverage(elf_pair, tmp_path):
+    c = Coordinator(str(tmp_path / "l.db"), Binary(elf_pair[1]), LayoutOnlyModel(), log=lambda *_: None,
+                    timeout=60)
+    res = c.run()
+    assert res.status == "stalled" and res.coverage.functions_done == 0
+    reasons = [r["note"] for r in c.con.execute("SELECT note FROM transitions WHERE note LIKE '%layout%'")]
+    assert reasons
+
+
+class ExplodingModel(HeuristicModel):
+    name = "exploding"
+
+    def act(self, messages, schema, ctx):
+        if ctx.task["kind"] == "region":
+            raise AssertionError("trivial regions must not reach the model")
+        return super().act(messages, schema, ctx)
+
+
+def test_padding_and_stub_regions_skip_the_model(elf_pair, tmp_path):
+    c = Coordinator(str(tmp_path / "p.db"), Binary(elf_pair[1]), ExplodingModel(), log=lambda *_: None,
+                    timeout=60)
+    assert c.run().status == "complete"

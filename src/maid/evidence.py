@@ -8,6 +8,8 @@ import sqlite3
 import time
 from typing import Any
 
+from .db import from_db, to_db
+
 
 def canon(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -41,8 +43,8 @@ class EvidenceStore:
                 tool,
                 version,
                 canon(args),
-                lo,
-                hi,
+                to_db(lo),
+                to_db(hi),
                 text,
                 canon(result),
                 canon(derived_from) if derived_from else None,
@@ -56,6 +58,7 @@ class EvidenceStore:
         if row is None:
             return None
         rec = dict(row)
+        rec["lo"], rec["hi"] = from_db(rec["lo"]), from_db(rec["hi"])
         rec["args"] = json.loads(rec["args"])
         rec["result"] = json.loads(rec["result"])
         rec["derived_from"] = json.loads(rec["derived_from"]) if rec["derived_from"] else []
@@ -66,6 +69,12 @@ class EvidenceStore:
             "SELECT ev_id FROM evidence WHERE sha=? AND tool=? ORDER BY created, ev_id", (self.sha, tool)
         ).fetchall()
         return [self.get(r["ev_id"]) for r in rows]  # type: ignore[misc]
+
+    def notes_for_task(self, task_id: int) -> list[str]:
+        rows = self.con.execute(
+            "SELECT ev_id FROM evidence WHERE sha=? AND tool='note.write' AND json_extract(args, '$.task')=?"
+            " ORDER BY created, ev_id", (self.sha, task_id)).fetchall()
+        return [r["ev_id"] for r in rows]
 
     def preview(self, ev_id: str, limit: int = 1500) -> str:
         rec = self.get(ev_id)
