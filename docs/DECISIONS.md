@@ -667,6 +667,12 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   prompt's limits (claims per batch, cites per claim) are generated from the constants the
   schema uses; the fixed "At most 8 claims" left the system prompt.
 
+- **R2, R3, R4.** Leases: a gap between coordinator turns of more than 30 s (or 20 polls)
+  extends every lease by the gap, and a lease that expires under a live worker gives the attempt
+  back. Post-sweep enrichment runs step by step, each failure logged on the board. The loop
+  recomputes coverage only when the board's counts change and backs off to 1 s when idle.
+  Monotonic time measures the gap; leases stay wall-clock, since several processes share them.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

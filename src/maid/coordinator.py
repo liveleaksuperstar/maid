@@ -115,14 +115,22 @@ class Coordinator:
                                      " VALUES(?,?,?,?,?,?)",
                                      (it["kind"], it["key"], to_db(it["lo"]), to_db(it["hi"]), it["name"], it["section"]))
             members: set[int] = set()
-            for group in clusters_of(self.binary, items):  # generated junk: one task, not thousands
-                lo, hi = group[0].lo, group[-1].hi
-                members |= {f.lo for f in group}
-                self.board.add("junk", f"{lo:#x}", lo, hi, 0, {"count": len(group), "name": f"junk_{lo:x}"})
-                self.log(f"[coordinator] {len(group)} generated-looking functions at {lo:#x}-{hi:#x}: one junk task")
+
+            def junk():
+                for group in clusters_of(self.binary, items):  # generated junk: one task, not thousands
+                    lo, hi = group[0].lo, group[-1].hi
+                    members.update(f.lo for f in group)
+                    self.board.add("junk", f"{lo:#x}", lo, hi, 0, {"count": len(group), "name": f"junk_{lo:x}"})
+                    self.log(f"[coordinator] {len(group)} generated-looking functions at {lo:#x}-{hi:#x}: one junk task")
+            self._enrich(task, "junk clusters", junk)
             funcs = [(it["lo"], it["hi"]) for it in items if it["kind"] == "func" and it["lo"] not in members]
-            edges = bottomup.call_edges(sweep_ins, funcs)
-            height = bottomup.heights(edges)
+            edges: dict = {}
+            height: dict = {}
+
+            def graph():
+                edges.update(bottomup.call_edges(sweep_ins, funcs))
+                height.update(bottomup.heights(edges))
+            self._enrich(task, "call-graph heights", graph)
             func_ids: dict[int, int] = {}
             for it in items:
                 if it["kind"] == "func" and it["lo"] in members:
@@ -136,30 +144,52 @@ class Coordinator:
                                      {"name": it["name"], "section": it["section"], "source": it["source"]})
                 if it["kind"] == "func":
                     func_ids[it["lo"]] = tid
-            self._modules(funcs, edges, func_ids)
-            srcs = flow.sites(self.binary) if flow.arg_regs(self.binary) else []
-            for site, src in srcs:  # one task per input read: where does it go?
-                self.board.add("flow", f"{site:#x}", None, None, 5,
-                               {"site": f"{site:#x}", "source": src, "name": f"flow_{site:x}"})
-            if srcs:
-                self.log(f"[coordinator] {len(srcs)} input sources: one flow task each")
-            for it in vm.interpreters(self.binary):
-                self.board.add("vm", f"{it.dispatch:#x}", None, None, 4,
-                               {"dispatch": f"{it.dispatch:#x}", "func": it.func, "name": f"vm_{it.dispatch:x}",
-                                "cases": len(it.targets)})
-                self.log(f"[coordinator] {it.func} looks like a bytecode interpreter: one vm task")
-            data = data_objects(self.binary)
-            with tx(self.con):
+            self._enrich(task, "modules", lambda: self._modules(funcs, edges, func_ids))
+
+            def flows():
+                srcs = flow.sites(self.binary) if flow.arg_regs(self.binary) else []
+                for site, src in srcs:  # one task per input read: where does it go?
+                    self.board.add("flow", f"{site:#x}", None, None, 5,
+                                   {"site": f"{site:#x}", "source": src, "name": f"flow_{site:x}"})
+                if srcs:
+                    self.log(f"[coordinator] {len(srcs)} input sources: one flow task each")
+            self._enrich(task, "flow sites", flows)
+
+            def vms():
+                for it in vm.interpreters(self.binary):
+                    self.board.add("vm", f"{it.dispatch:#x}", None, None, 4,
+                                   {"dispatch": f"{it.dispatch:#x}", "func": it.func, "name": f"vm_{it.dispatch:x}",
+                                    "cases": len(it.targets)})
+                    self.log(f"[coordinator] {it.func} looks like a bytecode interpreter: one vm task")
+            self._enrich(task, "interpreters", vms)
+            data: list = []
+
+            def objects():
+                data.extend(data_objects(self.binary))
+                with tx(self.con):
+                    for d in data:
+                        self.con.execute("INSERT OR IGNORE INTO inventory(kind, key, lo, hi, name, section)"
+                                         " VALUES(?,?,?,?,?,?)",
+                                         ("data", f"{d.lo:#x}", to_db(d.lo), to_db(d.hi), d.name, d.section))
                 for d in data:
-                    self.con.execute("INSERT OR IGNORE INTO inventory(kind, key, lo, hi, name, section)"
-                                     " VALUES(?,?,?,?,?,?)",
-                                     ("data", f"{d.lo:#x}", to_db(d.lo), to_db(d.hi), d.name, d.section))
-            for d in data:
-                self.board.add("data", f"{d.lo:#x}", d.lo, d.hi, 0,
-                               {"name": d.name, "section": d.section, "source": d.source})
+                    self.board.add("data", f"{d.lo:#x}", d.lo, d.hi, 0,
+                                   {"name": d.name, "section": d.section, "source": d.source})
+            self._enrich(task, "data objects", objects)
             self.log(f"[coordinator] inventory: {sum(1 for i in items if i['kind'] == 'func')} functions, "
                      f"{sum(1 for i in items if i['kind'] == 'region')} regions, {len(data)} data objects")
         self.board.mark_processed(task["id"])
+
+    def _enrich(self, task: dict, what: str, step) -> bool:
+        """One optional step after the sweep. A bug in it costs that enrichment, not the run: before
+        R3, an exception here left the sweep Done but unprocessed, and --resume hit it again."""
+        try:
+            step()
+            return True
+        except Exception as e:  # noqa: BLE001 - logged on the board, the run goes on without it
+            msg = f"{what} skipped after an error: {type(e).__name__}: {e}"
+            self.log(f"[coordinator] {msg}")
+            self.board.post(task["id"], "coordinator", "comment", {"attempt": task["attempts"], "text": msg})
+            return False
 
     def _modules(self, funcs: list[tuple[int, int]], edges: dict, func_ids: dict[int, int]) -> None:
         """Module tasks over the functions, then modules of modules, so the rollup reads a few
@@ -208,14 +238,29 @@ class Coordinator:
         self.spawn()
         status = "stalled"
         last = None
+        last_counts = None
+        cov = None
+        pause = self.poll
+        turn = time.monotonic()
         try:
             while True:
-                self.board.reap()
+                gap = time.monotonic() - turn - pause
+                if gap > max(30.0, 20 * pause):  # the machine slept (or was stopped): nobody was slow (R2)
+                    n = self.board.extend_leases(gap)
+                    self.log(f"[coordinator] {gap:.0f} s passed between turns (sleep?): {n} lease(s) extended")
+                turn = time.monotonic()
+                self.board.reap(alive={w.name for w in self.workers if w.is_alive()})
                 for tid, gone in self.board.release_blocked_deps():
                     self.log(f"[coordinator] task {tid} goes on without blocked task(s) {', '.join(map(str, gone))}")
                 for t in self.board.unprocessed_done():
                     self.on_done(t)
-                cov = compute(self.con)
+                counts = self.board.counts()
+                if cov is None or counts != last_counts:  # coverage changes only when a task moves (R4)
+                    cov = compute(self.con)
+                    pause = self.poll
+                else:  # idle: back off to at most 1 s, so the loop does not compete with the workers
+                    pause = min(1.0, pause * 2)
+                last_counts = counts
                 if (cov.functions_total and cov.functions_done == cov.functions_total
                         and get_meta(self.con, "specialists") is None):
                     self._specialists()
@@ -248,7 +293,7 @@ class Coordinator:
                 if self.timeout and time.time() - start > self.timeout:
                     status = "timeout"
                     break
-                time.sleep(self.poll)
+                time.sleep(pause)
         except KeyboardInterrupt:  # Ctrl-C: stop the workers and still return, so the report is written
             status = "interrupted"
         finally:

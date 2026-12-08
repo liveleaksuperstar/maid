@@ -182,3 +182,34 @@ def test_fallback_answers_while_the_primary_is_down():
         assert 0 in fm.down  # the primary is skipped for a while, then tried again
     finally:
         srv.shutdown()
+
+
+def test_a_sleeping_laptop_does_not_cost_attempts(tmp_path):
+    """R2: leases are pushed back by the gap, and a lease that expires under a live worker gives
+    the attempt back."""
+    b = Board(connect(str(tmp_path / "s.db")))
+    tid = b.add("func", "f", 0x1000, 0x1010)
+    t = b.claim(["func"], "w1", lease=60)
+    assert t["id"] == tid and t["attempts"] == 1
+    later = time.time() + 3600  # an hour asleep
+    b.extend_leases(3600)
+    assert b.reap(now=later - 10) == 0  # extended: nothing expired
+    assert b.reap(now=later + 120, alive={"w1"}) == 1
+    t = b.get(tid)
+    assert t["state"] == "backlog" and t["attempts"] == 0
+
+
+def test_a_failing_enrichment_does_not_end_the_run(elf_pair, tmp_path, monkeypatch):
+    """R3: an exception in one post-sweep step is logged on the board; the run still completes."""
+    from maid import coordinator
+    from maid.heuristic import HeuristicModel
+
+    def boom(binary):
+        raise RuntimeError("data scan broke")
+    monkeypatch.setattr(coordinator, "data_objects", boom)
+    c = Coordinator(str(tmp_path / "r3.db"), Binary(elf_pair[0]), HeuristicModel(), log=lambda *_: None, timeout=120)
+    res = c.run()
+    assert res.status == "complete"
+    notes = [json.loads(r[0])["text"] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'comment' "
+                                                              "AND author = 'coordinator'")]
+    assert any("data objects skipped after an error: RuntimeError" in n for n in notes)
