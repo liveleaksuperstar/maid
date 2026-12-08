@@ -20,13 +20,15 @@ from __future__ import annotations
 
 import re
 
+from .names import lookup, strip_decoration
+
 IMPORT_RE = re.compile(r"<([\w.$?@]+?)@(?:iat|plt|stub|got)>|call ([\w.$?@]+?)@(?:iat|plt|stub|got)\b")
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
 
 
 def _base(name: str) -> str:
-    n = name.lstrip("_")
-    return n[:-1] if len(n) > 2 and n[-1] in "AW" and n[-2].islower() else n
+    """The rule-table spelling of an import (shared normalisation: _chk, A/W, @N, __imp_ ...)."""
+    return lookup(name, _KNOWN) or strip_decoration(name)
 
 
 TIMING = {"GetTickCount", "GetTickCount64", "QueryPerformanceCounter", "timeGetTime", "GetSystemTimeAsFileTime",
@@ -60,6 +62,7 @@ def lines_of(recs: list[dict], tools=("disasm.range",)):
                     yield r, line, m
 
 
+_KNOWN = TIMING | SLEEP | LOCALE | DEBUGGER | EXIT
 CLOCK_MIN = 2  # one clock read is ordinary (logging, timeouts); a check reads the clock twice and compares
 SLEEP_MIN = {"Sleep": 30000, "SleepEx": 30000, "sleep": 30, "usleep": 30_000_000}  # 30 s, in each API's unit
 HV_BIT = re.compile(r"(?:bt|shr|test|and) (\w+), (?:0x1f|0x80000000)$")

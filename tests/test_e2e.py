@@ -4,6 +4,7 @@ import subprocess
 import os
 
 import pytest
+from conftest import CC
 
 from maid.binary import Binary, UnsupportedBinary
 from maid.cli import main as cli
@@ -140,10 +141,10 @@ def test_signatures_back_identity_claims(tmp_path):
     import shutil
     import subprocess
 
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     exe = str(tmp_path / "crypto")
-    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe,
+    subprocess.run([CC, "-O1", "-fno-inline", "-o", exe,
                     os.path.join(os.path.dirname(__file__), "fixtures", "crypto.c")], check=True)
     subprocess.run(["strip", exe], check=True)
     b, c, res = run(exe, tmp_path, timeout=60)
@@ -176,10 +177,10 @@ def test_hash_idioms_found_in_their_functions(tmp_path, flags):
     import shutil
     import subprocess
 
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     exe = str(tmp_path / "hashes")
-    r = subprocess.run(["gcc", *flags, "-o", exe, os.path.join(os.path.dirname(__file__), "fixtures", "hashes.c")],
+    r = subprocess.run([CC, *flags, "-o", exe, os.path.join(os.path.dirname(__file__), "fixtures", "hashes.c")],
                        capture_output=True)
     if r.returncode:
         pytest.skip("compiler cannot build this target")
@@ -228,10 +229,10 @@ def test_decompiler_export_becomes_evidence(elf_pair, tmp_path):
 @pytest.mark.parametrize("strip", [False, True], ids=["unstripped", "stripped"])
 def test_globals_are_dissected(tmp_path, strip):
     """Globals code refers to become data tasks: who writes the counter, what the tables point to."""
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     exe = str(tmp_path / "globals")
-    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "globals.c")], check=True)
+    subprocess.run([CC, "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "globals.c")], check=True)
     if strip:
         subprocess.run(["strip", exe], check=True)
     b, c, res = run(exe, tmp_path, timeout=120)
@@ -250,11 +251,11 @@ def test_globals_are_dissected(tmp_path, strip):
 
 def test_function_pointer_table_dispatch(tmp_path):
     """ops[i](a, b): the rules name the table's targets as the indirect call's likely callees."""
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     for bits in ("-m64", "-m32"):
         exe = str(tmp_path / f"globals{bits}")
-        r = subprocess.run(["gcc", bits, "-O1", "-fno-inline", "-o", exe,
+        r = subprocess.run([CC, bits, "-O1", "-fno-inline", "-o", exe,
                             os.path.join(HERE, "fixtures", "globals.c")], capture_output=True)
         if r.returncode:
             continue  # no multilib
@@ -294,10 +295,10 @@ def test_virtual_calls_name_vtable_slots(tmp_path):
 
 def test_structure_fields_through_pointer_argument(tmp_path):
     """bump(n, k): n->count++, n->key = k, n->tag = 'x' -> offsets read and written through rdi."""
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     exe = str(tmp_path / "fields")
-    subprocess.run(["gcc", "-O1", "-o", exe, os.path.join(HERE, "fixtures", "fields.c")], check=True)
+    subprocess.run([CC, "-O1", "-o", exe, os.path.join(HERE, "fixtures", "fields.c")], check=True)
     b, c, res = run(exe, tmp_path, timeout=120)
     assert res.status == "complete", res
     claims = [r[0] for r in c.con.execute(
@@ -312,10 +313,10 @@ def test_structure_fields_through_pointer_argument(tmp_path):
 
 
 def test_structure_fields_through_i386_stack_argument(tmp_path):
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     exe = str(tmp_path / "fields32")
-    r = subprocess.run(["gcc", "-m32", "-O1", "-o", exe, os.path.join(HERE, "fixtures", "fields.c")],
+    r = subprocess.run([CC, "-m32", "-O1", "-o", exe, os.path.join(HERE, "fixtures", "fields.c")],
                        capture_output=True)
     if r.returncode:
         pytest.skip("no 32-bit multilib")
@@ -334,10 +335,10 @@ def test_structure_fields_match_dwarf(tmp_path, bits):
     from maid.fieldcheck import score_fields
     from maid.report import collect
 
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     exe = str(tmp_path / "fields")
-    r = subprocess.run(["gcc", f"-m{bits}", "-O0", "-g", "-o", exe, os.path.join(HERE, "fixtures", "fields.c")],
+    r = subprocess.run([CC, f"-m{bits}", "-O0", "-g", "-o", exe, os.path.join(HERE, "fixtures", "fields.c")],
                        capture_output=True)
     if r.returncode:
         pytest.skip("no multilib")
@@ -349,11 +350,11 @@ def test_structure_fields_match_dwarf(tmp_path, bits):
 
 def test_structure_shared_by_caller_and_callee(tmp_path):
     """outer(r) hands r to inner(scale, r) in rsi: one structure, fields pooled from both."""
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     from maid.report import collect, structures
     exe = str(tmp_path / "shared")
-    subprocess.run(["gcc", "-O1", "-o", exe, os.path.join(HERE, "fixtures", "shared.c")], check=True)
+    subprocess.run([CC, "-O1", "-o", exe, os.path.join(HERE, "fixtures", "shared.c")], check=True)
     b, c, res = run(exe, tmp_path, timeout=120)
     assert res.status == "complete", res
     claims = [r[0] for r in c.con.execute(
@@ -383,11 +384,11 @@ def _junk_source(n: int) -> str:
 
 def test_generated_junk_functions_become_one_task(tmp_path):
     """120 generated stalling functions: one junk task covers them; main is still its own task."""
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     src, exe = tmp_path / "junk.c", str(tmp_path / "junk")
     src.write_text(_junk_source(120))
-    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, str(src)], check=True)
+    subprocess.run([CC, "-O1", "-fno-inline", "-o", exe, str(src)], check=True)
     subprocess.run(["strip", exe], check=True)
     b, c, res = run(exe, tmp_path, timeout=120)
     assert res.status == "complete", res
@@ -409,10 +410,10 @@ def test_real_arithmetic_code_is_not_collapsed(elf_pair, tmp_path):
 
 def test_anti_analysis_checks_and_decode_loop(tmp_path):
     """cpuid, rdtsc, ptrace and a xor loop each become a cited hypothesis; nothing is executed."""
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     exe = str(tmp_path / "anti")
-    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "anti.c")], check=True)
+    subprocess.run([CC, "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "anti.c")], check=True)
     b, c, res = run(exe, tmp_path, timeout=120)
     assert res.status == "complete", res
     claims = [r[0] for r in c.con.execute(
@@ -432,11 +433,11 @@ def test_anti_analysis_checks_and_decode_loop(tmp_path):
 
 def test_report_ranks_calls_and_finds_checks_that_exit(tmp_path):
     """main runs three checks and exits on each: the report lists them with their depth and branch."""
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     from maid.report import behaviour, collect, markdown
     exe = str(tmp_path / "anti")
-    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "anti.c")], check=True)
+    subprocess.run([CC, "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "anti.c")], check=True)
     b, c, res = run(exe, tmp_path, timeout=120)
     assert res.status == "complete", res
     data = collect(c.con)
@@ -458,10 +459,10 @@ def test_report_ranks_calls_and_finds_checks_that_exit(tmp_path):
 
 def test_flow_tasks_follow_input_to_sinks(tmp_path):
     """read() -> handle -> run_it -> system, and getenv -> strcpy: each hop cited, the chain reported."""
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     exe = str(tmp_path / "flow")
-    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "flow.c")], check=True)
+    subprocess.run([CC, "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "flow.c")], check=True)
     b, c, res = run(exe, tmp_path, timeout=120)
     assert res.status == "complete", res
     flows = [r[0] for r in c.con.execute("SELECT key FROM tasks WHERE kind = 'flow' AND state = 'done'")]
@@ -473,17 +474,19 @@ def test_flow_tasks_follow_input_to_sinks(tmp_path):
     assert hit("is handed to `handle`"), [x for x in claims if "input" in x]
     assert hit("In `handle`", "handed to `run_it`")
     assert hit("In `run_it`", "reaches system@plt", "runs a shell command")
-    assert hit("getenv@plt", "reaches strcpy@plt", "without a bound")
+    # glibc fortified builds (Ubuntu, Fedora default) call __strcpy_chk instead of strcpy
+    assert (hit("getenv@plt", "reaches strcpy@plt", "without a bound")
+            or hit("getenv@plt", "reaches __strcpy_chk@plt", "fortified size check")), [x for x in claims if "input" in x]
     rejected = [r[0] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'rejected'")]
     assert not rejected, rejected
 
 
 @pytest.mark.parametrize("opt", ["-O1", "-O2"])
 def test_bytecode_interpreter_gets_a_vm_task(tmp_path, opt):
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     exe = str(tmp_path / "vm")
-    subprocess.run(["gcc", opt, "-o", exe, os.path.join(HERE, "fixtures", "vm.c")], check=True)
+    subprocess.run([CC, opt, "-o", exe, os.path.join(HERE, "fixtures", "vm.c")], check=True)
     b, c, res = run(exe, tmp_path, timeout=120)
     assert res.status == "complete", res
     vms = [r[0] for r in c.con.execute("SELECT state FROM tasks WHERE kind = 'vm'")]
@@ -524,12 +527,12 @@ def test_bottom_up_modules_and_leaves_first(elf_pair, tmp_path, monkeypatch):
 def test_specialists_read_their_domain(tmp_path):
     """After every function is explained: an anti-analysis review over the checking functions and a
     vulnerability review over the system/strcpy callers, each restating cited domain notes."""
-    if shutil.which("gcc") is None:
+    if shutil.which(CC) is None:
         pytest.skip("gcc not available")
     for src, domain, names in (("anti.c", "anti", ("in_vm", "too_slow", "traced")),
                                ("flow.c", "vuln", ("run_it",))):
         exe = str(tmp_path / f"{domain}.bin")
-        subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", src)], check=True)
+        subprocess.run([CC, "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", src)], check=True)
         (tmp_path / domain).mkdir()
         b, c, res = run(exe, tmp_path / domain, timeout=120)
         assert res.status == "complete", res
@@ -546,3 +549,17 @@ def test_report_carries_the_image_base_for_rebasing_tools(elf_pair, tmp_path):
     from maid.report import collect
     b, c, res = run(elf_pair[1], tmp_path, timeout=60)
     assert collect(c.con)["binary"]["image_base"] == f"{b.image_base:#x}"
+
+
+def test_fortified_build_still_finds_flow_to_copy(tmp_path):
+    """-D_FORTIFY_SOURCE=2 turns strcpy into __strcpy_chk; the flow task must still see the sink (T1)."""
+    if shutil.which(CC) is None:
+        pytest.skip("compiler not available")
+    exe = str(tmp_path / "flow_fortified")
+    subprocess.run([CC, "-O2", "-D_FORTIFY_SOURCE=2", "-fno-inline", "-o", exe,
+                    os.path.join(HERE, "fixtures", "flow.c")], check=True)
+    b, c, res = run(exe, tmp_path, timeout=120)
+    claims = [r[0] for r in c.con.execute(
+        "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+    assert [x for x in claims if "getenv" in x and "reaches" in x and "strcpy" in x], \
+        [x for x in claims if "input" in x]

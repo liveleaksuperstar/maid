@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from .names import lookup
+
 CAPABILITIES: dict[str, tuple[str, ...]] = {
     "network communication": (
         "socket", "connect", "bind", "listen", "accept", "send", "recv", "sendto", "recvfrom", "getaddrinfo",
@@ -54,4 +56,5 @@ def normalize(name: str) -> str:
 
 
 def capability_of(name: str) -> str | None:
-    return _INDEX.get(normalize(name).lower())
+    k = lookup(name, _INDEX, fold=True)
+    return _INDEX[k] if k else None

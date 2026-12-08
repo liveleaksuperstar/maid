@@ -554,6 +554,18 @@ New weaknesses found tonight:
    for the reader only; claims keep the mangled names, so a demangling bug cannot make a claim
    wrong.
 
+## Review fixes (docs/REVIEW.md)
+
+Fixes from the independent review, by item ID. Each landed as its own pull request with tests.
+
+- **T1.** Import names go through one normaliser (`names.py`) before rule tables are consulted:
+  `__strcpy_chk`, `_strcpy_s`, `fopen64`, `fread_unlocked`, `__isoc99_`, A/W, `@N`, `__imp_`.
+  A fortified sink is reported "with a fortified size check", not "without a bound", because
+  `__strcpy_chk` aborts on an overflow of a destination whose size the compiler knew. The sdbm
+  idiom also matches gcc 13's `(h << 10) + h << 6 - h`; the jump-table bound check now finds a
+  `cmp` with flag-neutral instructions between it and the `ja`. CI runs the build tests again
+  with clang so a codegen-dependent rule fails by name.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

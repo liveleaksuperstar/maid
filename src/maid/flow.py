@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass, field
 
 from .inventory import function_at, function_starting
+from .names import lookup
 
 SYSV = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 WIN64 = ("rcx", "rdx", "r8", "r9")
@@ -62,6 +63,15 @@ def reg(r: str) -> str:
     if re.fullmatch(r"r\d+[dwb]", r):
         return r[:-1]
     return _R32.get(r, r)
+
+
+def _meaning(name: str | None, key: str) -> str:
+    """What reaching this sink means. A fortified `__X_chk` call checks the copy against the size
+    of the destination the compiler knew, so it is not "without a bound" in the same sense."""
+    m = SINKS[key]
+    if name and "_chk" in name and "without a bound" in m:
+        return m.replace("without a bound", "with a fortified size check")
+    return m
 
 
 def base(name: str | None) -> str:
@@ -114,7 +124,7 @@ def sites(b) -> list[tuple[int, str]]:
             if ins.flow not in ("call", "icall"):
                 continue
             n = callee_name(b, ins)
-            if base(n) in SOURCES:
+            if lookup(n, SOURCES):
                 out.append((ins.addr, n))
                 if len(out) >= MAX_SITES:
                     return out
@@ -139,7 +149,7 @@ class Tracer:
         if k is None:
             return []
         src = callee_name(self.b, insns[k])
-        how = SOURCES.get(base(src))
+        how = SOURCES.get(lookup(src, SOURCES) or "")
         regs: set[str] = set()
         ptr: set[str] = set()  # memory expressions whose address is the buffer
         val: set[str] = set()  # stack slots that hold the buffer pointer
@@ -177,9 +187,9 @@ class Tracer:
             if ins.flow in ("call", "icall"):
                 n = callee_name(self.b, ins)
                 hit = [r for r in self.args if r in regs]
-                if hit and base(n) in SINKS:
+                if hit and (sk := lookup(n, SINKS)):
                     self.hops.append(Hop(f.name, f.lo, ins.addr, "sink", f"input from {src} reaches {n} at {ins.addr:#x} "
-                                         f"as {hit[0]}: it {SINKS[base(n)]}", hit[0], n, [ins.addr]))
+                                         f"as {hit[0]}: it {_meaning(n, sk)}", hit[0], n, [ins.addr]))
                 elif hit and ins.target is not None:
                     g = function_starting(self.b, ins.target)
                     if g is not None and depth < MAX_DEPTH and g.lo not in self.visited and len(self.visited) < MAX_FUNCS:
