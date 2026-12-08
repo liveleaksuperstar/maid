@@ -570,9 +570,13 @@ def test_stack_strings_are_found(tmp_path, opt):
     """Q3: text built by stores into the stack frame is shown in the disassembly and claimed."""
     from conftest import CC
     src = tmp_path / "s.c"
+    # Byte stores into arrays whose address escapes: an initialised array may be copied from
+    # .rodata instead (clang does), and a non-escaping one may be laid out in any order.
     src.write_text("#include <stdio.h>\n"
-                   "__attribute__((noinline)) void run(void) { char s[] = {'c','m','d','.','e','x','e',0}; "
-                   "volatile char w[] = {'n',0,'t',0,'d',0,'l',0,'l',0,0,0}; puts(s); (void)w; }\n"
+                   "__attribute__((noinline)) void run(void) { volatile char s[8], w[12];\n"
+                   + "".join(f"s[{i}] = {ord(ch)}; " for i, ch in enumerate("cmd.exe\0"))
+                   + "".join(f"w[{i}] = {b}; " for i, b in enumerate("ntdll\0".encode("utf-16-le")))
+                   + "\nputs((const char *)s); puts((const char *)w); }\n"
                    "int main(void) { run(); return 0; }\n")
     exe = tmp_path / "s"
     subprocess.run([CC, opt, "-o", str(exe), str(src)], check=True)
