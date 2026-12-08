@@ -57,12 +57,12 @@ class Plan:
 
 
 def darwin_meminfo(vm_stat: str, memsize: int) -> dict[str, int]:
-    """MemTotal and MemAvailable from `vm_stat` text and `sysctl -n hw.memsize`: free, inactive,
-    speculative and purgeable pages can be handed to a new process without swapping."""
+    """MemTotal and MemAvailable from `vm_stat` text and `sysctl -n hw.memsize`: free, inactive and
+    speculative pages can be handed to a new process without swapping."""
     m = re.search(r"page size of (\d+) bytes", vm_stat)
     page = int(m[1]) if m else 16384
     pages = {k.strip().lower(): int(v) for k, v in re.findall(r'^"?([A-Za-z -]+)"?:\s+(\d+)\.', vm_stat, re.M)}
-    avail = sum(pages.get(k, 0) for k in ("pages free", "pages inactive", "pages speculative", "pages purgeable"))
+    avail = sum(pages.get(k, 0) for k in ("pages free", "pages inactive", "pages speculative"))
     return {"MemTotal": memsize, "MemAvailable": avail * page}
 
 

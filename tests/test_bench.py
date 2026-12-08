@@ -108,3 +108,23 @@ def test_clean_controls_report_false_positive_traits():
     assert [h["id"] for h in hits] == ["http_c2"]
     md = bench.markdown([{"sample": "control-curl", "status": "complete", "control": True, "false_traits": hits}])
     assert "Clean controls" in md and "x/http_c2" in md
+
+
+def test_controls_skip_folders_and_keep_alike_names_apart(tmp_path, monkeypatch):
+    """Codex on PR 14: a subfolder of controls crashed the run; two `ls` controls shared one output."""
+    import json
+
+    from maid import cli
+    samples, a, b = tmp_path / "s", tmp_path / "a", tmp_path / "b"
+    for d in (samples, a, b, a / "sub"):
+        d.mkdir()
+    (samples / "x.zip").write_bytes(b"")
+    (a / "ls").write_bytes(b"")
+    (b / "ls").write_bytes(b"")
+    seen = []
+    monkeypatch.setattr(cli, "cmd_run", lambda ns: seen.append(ns.out) or 2)
+    out = tmp_path / "o"
+    assert cli.main(["bench", str(samples), "--control", str(a), "--control", str(b), "--out", str(out)]) == 0
+    rows = json.load(open(out / "bench.json"))
+    assert [r["sample"] for r in rows] == ["x", "control-ls", "control-ls-2"]
+    assert len(set(seen)) == 3

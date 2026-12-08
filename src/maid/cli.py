@@ -198,11 +198,16 @@ def cmd_bench(args) -> int:
         return 2
     clean = []
     for c in args.control or []:  # clean programs that use the same APIs: false positives of the scoring
-        clean += sorted(os.path.join(c, f) for f in os.listdir(c)) if os.path.isdir(c) else [c]
+        clean += sorted(p for p in (os.path.join(c, f) for f in os.listdir(c)) if os.path.isfile(p)) \
+            if os.path.isdir(c) else [c]  # files only: a subfolder is not a program
     rows = []
-    for z in zips + clean:
-        control = z in clean
+    used: set[str] = set()
+    for z, control in [(z, False) for z in zips] + [(c, True) for c in clean]:
         stem = os.path.splitext(os.path.basename(z))[0] if not control else "control-" + os.path.basename(z)
+        base, n = stem, 2
+        while stem in used:  # two controls named alike in different folders keep separate output folders
+            stem, n = f"{base}-{n}", n + 1
+        used.add(stem)
         fam = None if control else args.family or bench.family_of(stem, families)
         out = os.path.join(args.out, stem)
         row = {"sample": stem, "zip": z, "family": "clean" if control else fam, "control": control}

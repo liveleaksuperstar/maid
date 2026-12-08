@@ -61,7 +61,8 @@ Pages purgeable:                          10000.
 def test_darwin_memory_from_vm_stat():
     m = darwin_meminfo(VM_STAT, 16 * GiB)
     assert m["MemTotal"] == 16 * GiB
-    assert m["MemAvailable"] == (61234 + 290000 + 12000 + 10000) * 16384
+    # purgeable pages are already counted among the active and inactive ones (Codex on PR 19)
+    assert m["MemAvailable"] == (61234 + 290000 + 12000) * 16384
 
 
 def test_apple_silicon_counts_gpu_weights_as_ram(tmp_path):

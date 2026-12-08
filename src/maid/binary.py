@@ -376,7 +376,8 @@ class Binary:
         (docs/REVIEW.md C1). Section headers are optional at run time; the loader reads segments."""
         from elftools.elf.dynamic import DynamicSegment
 
-        self.sections = [x for x in self.sections if not x.exec]
+        kept = [x for x in self.sections if not x.exec]
+        self.sections = []
         self.from_segments = True
         self.notes.append("no section headers with code: loaded from program headers")
         k = 0
@@ -390,6 +391,11 @@ class Binary:
                 fl = "A" + ("W" if pf & 2 else "") + ("X" if pf & 1 else "")
                 self.sections.append(Section(f"seg{k}", seg["p_vaddr"], size, off, fl, bool(pf & 1), False))
                 k += 1
+        segs = self.sections
+        # a header-named section inside a loaded segment would answer section_for and read() for the
+        # segment's bytes with its own (non-code) view: the segment is what the loader maps
+        self.sections = segs + [x for x in kept if not any(x.addr < g.addr + g.size and g.addr < x.addr + x.size
+                                                             for g in segs)]
         self.sections.sort(key=lambda x: x.addr)
         for seg in elf.iter_segments():
             if isinstance(seg, DynamicSegment):

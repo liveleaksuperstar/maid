@@ -114,6 +114,20 @@ def test_blocked_tasks_can_be_retried(tmp_path):
     assert b.tasks(state="backlog")[0]["attempts"] == 0
 
 
+def test_a_retried_dependency_is_waited_on_again(tmp_path):
+    """Codex on PR 5: after --retry-blocked, a module ran at once on the deps it had released."""
+    con = connect(str(tmp_path / "d.db"))
+    b = Board(con)
+    f1, f2 = b.add("func", "0x10", 0x10, 0x20), b.add("func", "0x20", 0x20, 0x30)
+    mod = b.add("module", "m", payload={"members": [f1, f2]}, deps=[f1, f2])
+    con.execute("UPDATE tasks SET state='blocked' WHERE id=?", (f1,))
+    con.commit()
+    assert b.release_blocked_deps() == [(mod, [f1])]
+    b.recover(retry_blocked=True)
+    deps = {r[0] for r in con.execute("SELECT dep_id FROM task_deps WHERE task_id=?", (mod,))}
+    assert deps == {f1, f2} and "missing" not in b.get(mod)["payload"]
+
+
 def _server(responses):
     """An HTTP server answering with the given (status, body) pairs in turn, then the last forever."""
     class H(BaseHTTPRequestHandler):

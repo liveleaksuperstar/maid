@@ -29,3 +29,9 @@ def test_a_moved_frame_register_does_not_join_two_strings():
 def test_other_writes_to_the_frame_end_the_string():
     out = run("mov dword ptr [rsp], 0x6c6c6568", "movaps xmmword ptr [rsp], xmm0", "mov dword ptr [rsp+4], 0x6f")
     assert "hello" not in out
+
+
+def test_a_compare_against_the_frame_changes_nothing():
+    """Codex on PR 23: `cmp byte ptr [rsp], 0x63` ended the string as if it had written the frame."""
+    assert run("mov dword ptr [rsp], 0x2e646d63", "cmp byte ptr [rsp], 0x63",
+               "mov dword ptr [rsp+4], 0x657865") == ["cmd.exe"]

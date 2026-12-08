@@ -271,6 +271,28 @@ def test_mcp_open_honours_roots_and_close_frees(elf_pair, tmp_path, monkeypatch)
     _call(s, "maid_open", {"path": elf_pair[0]})
     _call(s, "maid_open", {"path": elf_pair[1]})
     assert len(s.sessions) == 1
+    # Codex on PR 10: a busy session is never closed, so the cap refuses the next binary instead
+    busy = next(iter(s.sessions.values()))
+    busy.run = {"thread": type("T", (), {"is_alive": lambda self: True})()}
+    err, text = _call(s, "maid_open", {"path": elf_pair[0]})
+    assert err and "running a dissection" in text and len(s.sessions) == 1
+    busy.run = None
+
+
+def test_mcp_reopen_finds_the_latest_numbered_workspace(tmp_path, monkeypatch):
+    """Codex on PR 10: a run in `<sha>-2.db` was out of reach once the binary was reopened."""
+    from maid import mcp_server
+
+    monkeypatch.setenv("MAID_HOME", str(tmp_path / "home"))
+    sha = "ab" * 32
+    os.makedirs(mcp_server._home(), exist_ok=True)
+    first = mcp_server._workspace(sha)
+    assert first.endswith(".db") and mcp_server._workspace(sha, fresh=True).endswith("-2.db")
+    open(first, "w").close()
+    second = mcp_server._workspace(sha, fresh=True)
+    open(second, "w").close()
+    assert mcp_server._workspace(sha) == second
+    assert mcp_server._workspace(sha, fresh=True).endswith("-3.db")
 
 
 def test_pe_ordinal_and_delay_imports_keep_their_meaning(tmp_path):

@@ -760,6 +760,15 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   left of the prompt budget. `strcpy_s` and friends are described as taking a destination
   size, and `getenv_s` is read as filling its second argument.
 
+- **Review follow-ups (2).** `--retry-blocked` makes a module wait again on the members it
+  had run without, so it does not finish before they are retried. On the segment fallback, a
+  non-code section header inside a PT_LOAD segment gives way to the segment. macOS available
+  memory no longer adds purgeable pages, which vm_stat already counts as active or inactive.
+  The judge benchmark's true set leaves out claims the judge disputed. `maid_open` reaches the
+  latest numbered workspace, so a run started with a fresh workspace can be resumed after a
+  reopen, and refuses a fifth binary when every open one is running instead of exceeding the
+  cap. `maid bench --control` skips subfolders and gives same-named controls their own folders.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).
