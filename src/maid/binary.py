@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import iced_x86 as ix
 import pefile
 
-from . import coff, macho, sigs
+from . import coff, jumptables, macho, sigs
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -538,6 +538,14 @@ class Binary:
             if self._sweep is None:
                 self._sweep = {s.name: self.decode(s.addr, s.end) for s in self.exec_sections}
             return self._sweep
+
+    def jump_tables(self) -> dict[int, tuple[int, list[int]]]:
+        """Indirect jump address -> (table address, case targets), for recognised switch tables."""
+        if getattr(self, "_jump_tables", None) is None:
+            jt = jumptables.scan(self)
+            with self._lock:
+                self._jump_tables = jt
+        return self._jump_tables
 
     def sig_hits(self):
         """Signature matches over every file-backed section, plus code idioms (computed once)."""

@@ -45,3 +45,36 @@ def test_branch_claims_reach_the_report(elf_pair, tmp_path):
     claims = [c["claim"] for t in data["tasks"] for c in t["claims"]]
     assert any('which calls puts@plt after loading "usage: sample <password>"' in c for c in claims)
     assert any('"Access denied"' in c and c.startswith("In sub_") for c in claims)
+
+
+import shutil
+import subprocess
+
+import pytest
+
+
+@pytest.mark.parametrize("cc,flags", [
+    ("gcc", ["-O2"]), ("gcc", ["-O2", "-fno-pic", "-no-pie"]), ("gcc", ["-O2", "-m32"]),
+    ("gcc", ["-O2", "-m32", "-fno-pic", "-no-pie"]), ("clang", ["-O2"]), ("clang", ["-O2", "-m32"]),
+])
+def test_switch_tables_resolve_to_their_cases(tmp_path, cc, flags):
+    import os
+
+    if shutil.which(cc) is None:
+        pytest.skip(f"{cc} not available")
+    exe = str(tmp_path / "sw")
+    src = os.path.join(os.path.dirname(__file__), "fixtures", "switch.c")
+    if subprocess.run([cc, *flags, "-o", exe, src], capture_output=True).returncode:
+        pytest.skip("cannot build this target")
+    b = Binary(exe)
+    f = next(a for a, (n, _) in b.symbols.items() if n == "f")
+    size = b.symbols[f][1]
+    tables = {a: v for a, v in b.jump_tables().items() if f <= a < f + size}
+    assert len(tables) == 1
+    _, targets = next(iter(tables.values()))
+    assert len(targets) == 7 and all(f <= t < f + size for t in targets)
+    blocks = build(b, f, f + size)
+    switch = next(bl for bl in blocks if bl.insns[-1].flow == "ijump")
+    assert set(switch.succs) == set(targets)  # every case block is reachable in the CFG
+    from maid.inventory import inventory
+    assert not any(i.kind == "func" and i.lo in targets for i in inventory(Binary(exe)))

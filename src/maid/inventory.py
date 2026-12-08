@@ -54,8 +54,10 @@ def discover(b: Binary) -> list[Item]:
         i = bisect.bisect_right(known_lo, a) - 1
         return i >= 0 and known[i][0] < a < known[i][1]
 
+    cases = {t for _, ts in b.jump_tables().values() for t in ts}  # switch cases are not functions
+
     def weak(a: int, source: str) -> None:
-        if a not in starts and not inside_known(a):
+        if a not in starts and a not in cases and not inside_known(a):
             starts[a] = source
 
     # A pointer is only a plausible function start where the code before it cannot fall through:

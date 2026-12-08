@@ -78,6 +78,11 @@ design is the doc *Small-model RE toolkit: architecture and design*.
 22. **Validator rule 6** checks that the claim pairs entities the way the cited lines do.
 23. **Workers sized to model slots** (llama-server /props), so a one-slot server is not
     flooded.
+24. **Switch jump tables** (critique item 2, in part): gcc and clang tables, absolute,
+    PC-relative (x86-64 PIC) and GOT-relative (i386 PIC, both thunk idioms), sized from the
+    bounds check. cfg.view lists the cases, case blocks are never mistaken for functions, and
+    the rules claim each switch. 99 tables in sqlite3. Alignment-only blocks are hidden from the
+    CFG and fall-through skips them.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -114,9 +119,9 @@ Where it is still weak, most important first:
    that wrote them (with a stricter prompt). It caught its own wrong strcmp claim in the 4B run,
    but a shared blind spot passes. Better: judge with rules where a rule exists (rule 6 is a
    start), and with a second model when one is available.
-2. **Indirect control flow is invisible.** Switch jump tables, vtables and callbacks show as
-   "indirect jump/call"; their targets are found as functions only through pointer scans, and
-   the call graph has no edges for them.
+2. **Indirect calls are invisible.** Switch tables are now resolved (24); vtables and callbacks
+   still show as "indirect call", their targets found only through pointer scans, with no
+   call-graph edges.
 3. **"Completely dissected" covers code, not data.** Global variables, structures and tables
    get no tasks of their own; strings and imports are catalogued, nothing else in .data.
 4. **No type or argument recovery.** Claims name calls and strings but not what is passed in
@@ -130,6 +135,6 @@ Where it is still weak, most important first:
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
-- Jump-table recovery; data-section tasks; a second-model judge (see self-critique).
+- Indirect-call targets (vtables, callbacks); data-section tasks; a second-model judge.
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

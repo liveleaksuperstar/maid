@@ -228,6 +228,14 @@ class HeuristicModel:
                 elif block and block not in first and re.match(r"^0x[0-9a-f]+: (call |return)", line):
                     first[block] = line
             for line in r["text"].splitlines():
+                sw = re.match(r"^(0x[0-9a-f]+): switch through the table at (0x[0-9a-f]+) \((\d+) cases\)", line)
+                if sw and len(out) < limit:
+                    targets = len(set(re.findall(r"-> \S+ at (0x[0-9a-f]+)", line)))
+                    out.append(_claim(f"{disp} dispatches a switch at {sw[1]} through the table at {sw[2]}: "
+                                      f"{sw[3]} cases, {targets} distinct targets.", "behavior",
+                                      [_cite(r["ev_id"], line.split(":", 1)[0] + ": switch through the table at "
+                                             + sw[2], sw[1])]))
+                    continue
                 m = re.match(r"^(0x[0-9a-f]+): if \((.+)\) goto (B\d+) at (0x[0-9a-f]+) else (B\d+) at (0x[0-9a-f]+)$",
                              line)
                 if not m or len(out) >= limit:
