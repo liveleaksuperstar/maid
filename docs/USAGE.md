@@ -6,6 +6,7 @@ maid board     show the kanban board and coverage
 maid thread    show one task's thread
 maid worker    run one extra worker process against an existing board
 maid eval      dissect a stripped build and score it against the unstripped build
+maid judgebench  measure the judge: plant false claims with valid citations in a run
 maid evidence  print one evidence record (reopen a citation)
 maid report    regenerate report.md and report.json
 maid serve     start a local llama-server if it fits in memory, under a memory cap
@@ -129,7 +130,7 @@ Keep samples outside the repository (`.gitignore` refuses `*.zip`, and `maid-ben
 ## maid judgebench
 
 ```
-maid judgebench out/maid.db --model openai --endpoint http://127.0.0.1:8081/v1 [--judge-endpoint URL] [--limit 200] [--json FILE]
+maid judgebench out/maid.db --model openai --endpoint http://127.0.0.1:8081/v1 [--judge-endpoint URL] [--limit 200] [--seed 1] [--json FILE]
 ```
 
 Measures the judge. From a finished run's accepted claims it makes false copies with one fact
