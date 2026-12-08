@@ -28,7 +28,7 @@ HEX_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")
 SUB_RE = re.compile(r"\bsub_([0-9a-fA-F]+)\b")
 STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 TICK_RE = re.compile(r"`([^`]+)`")
-AT_RE = re.compile(r"\b([A-Za-z_][\w.]*@(?:plt|got|iat))\b")
+AT_RE = re.compile(r"\b([A-Za-z_][\w.]*@(?:plt|got|iat|stub|reloc))\b")
 
 
 def norm(s: str) -> str:

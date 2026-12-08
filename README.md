@@ -6,6 +6,9 @@ independent verifier checks every result, and the loop stops only when a measura
 rule says the binary is fully dissected. Every claim in the report is cited to concrete tool
 output and checked by code, not by a model.
 
+Targets: **PE, ELF and Mach-O** (thin, fat, executables, libraries, object files) on **x86 and
+x86-64**. Interfaces: an **MCP server** and **Claude Code plugin**, plus a CLI.
+
 It follows the design doc *Small-model RE toolkit: architecture and design*: tools think, the
 model routes and summarises; citations are data, not prose; small context by construction.
 
@@ -27,6 +30,20 @@ llama-server -m Qwen3.5-4B-Q4_K_M.gguf --port 8080 --jinja
 maid run ./some-binary --model openai --endpoint http://127.0.0.1:8080/v1 --model-name qwen3.5-4b
 maid run ./some-binary --model openai --strict     # also run the yes/no entailment judge in review
 ```
+
+## MCP server and plugin
+
+`maid mcp` serves maid over MCP (stdio). Tools: `maid_open`, `maid_tool` (the evidence
+adapters), `maid_evidence`, `maid_validate`, `maid_dissect`, `maid_board`, `maid_thread`,
+`maid_report`. Any MCP client can use it, for example Claude Code:
+
+```bash
+claude mcp add maid -- maid mcp
+```
+
+This repository is also a Claude Code plugin (`.claude-plugin/plugin.json`, `.mcp.json`,
+and the `dissect-binary` skill). Install maid first (`pip install -e .`) so `maid` is on PATH,
+then add the repository as a plugin. Workspaces live in `$MAID_HOME` (default `~/.cache/maid`).
 
 Add more workers to a running board from other processes:
 
@@ -127,11 +144,22 @@ error messages, then is dropped and logged.
 | Question | Default in v0.1 |
 |---|---|
 | Language | Python 3.11+ (confirmed) |
-| Formats | ELF and PE first; Mach-O planned. New formats plug in via `LOADERS` in `binary.py` |
-| Architectures | x86-64 first (x86-32 also decodes). ARM64 next, via the `DECODERS` registry |
-| Model | Qwen3.5-4B via an OpenAI-compatible endpoint, thinking off; `heuristic` offline baseline |
-| Interface | CLI plus Markdown and JSON report |
+| Formats | PE, ELF, Mach-O (decided). New formats plug in via `LOADERS` in `binary.py` |
+| Architectures | x86 and x86-64 only (decided; no ARM, MIPS, APK/DEX) |
+| Use cases | all: malware triage, vulnerability research, CTF, legacy software |
+| Model | Qwen3.5-4B via an OpenAI-compatible endpoint, thinking off; 9B allowed; `heuristic` offline baseline |
+| Interface | MCP server and Claude Code plugin from the start, plus CLI, Markdown and JSON report |
 | Backends | pyelftools / pefile + iced-x86 now; Ghidra decompiler adapter is Phase 2 of the doc |
+
+## Reference hardware
+
+| Machine | Suggested serving |
+|---|---|
+| M2 MacBook | `llama-server` built with Metal; Qwen3.5-4B Q8_0, or 9B Q4_K_M if memory allows |
+| RX 7600 XT, 8 GB VRAM | `llama-server` built with Vulkan (or ROCm/HIP); 4B Q8_0 fully offloaded, or 9B Q4_K_M (~5.5 GB) with a modest context |
+
+maid keeps each prompt near 4K tokens of evidence (about 8K total), so a short context
+(`-c 16384`) is enough and leaves VRAM for the weights.
 
 ## Memory safety
 
@@ -142,6 +170,7 @@ memory-safe:
 |---|---|---|
 | pyelftools | ELF parsing | pure Python |
 | pefile | PE parsing | pure Python |
+| maid.macho | Mach-O parsing | pure Python (`struct`, bounds-checked) |
 | iced-x86 | x86 / x86-64 decoding | Rust |
 | requests | talking to the model server | pure Python |
 
@@ -155,6 +184,8 @@ of that changes. (SQLite via Python's standard library stores only maid's own da
 ```
 src/maid/
   binary.py      format loaders (ELF, PE) and x86 decoding
+  macho.py       Mach-O loader (thin, fat, executables, objects)
+  mcp_server.py  MCP server (stdio JSON-RPC)
   inventory.py   partition of executable bytes into functions and regions
   tools.py       tool adapters; each call writes evidence records
   evidence.py    append-only, content-addressed evidence store

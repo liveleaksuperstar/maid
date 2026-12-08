@@ -1,6 +1,8 @@
-#include <stdio.h>
-#include <string.h>
-#include <stdlib.h>
+/* No system headers, so it also cross-compiles to Mach-O / PE objects on Linux. */
+int puts(const char *);
+int printf(const char *, ...);
+int strcmp(const char *, const char *);
+void exit(int);
 
 static unsigned checksum(const char *s) {
     unsigned h = 5381;

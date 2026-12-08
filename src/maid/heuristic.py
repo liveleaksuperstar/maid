@@ -180,7 +180,7 @@ class HeuristicModel:
                     continue
                 for line in r["text"].splitlines():
                     m = LINE_RE.match(line)
-                    if m and m[2].split()[0] in ("jmp", "bnd") and m[3] and ("@got>" in m[3] or "@iat>" in m[3]):
+                    if m and m[2].split()[0] in ("jmp", "bnd") and m[3] and any(k in m[3] for k in ("@got>", "@iat>")):
                         got = NAME_RE.findall(m[3])[0]
                         stubs.append(_claim(f"The jump at {m[1]} is an import stub through {got}.", "relation",
                                             [_cite(r["ev_id"], f"{m[1]}: {m[2]}", m[1]),

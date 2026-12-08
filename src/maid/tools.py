@@ -230,7 +230,10 @@ class Tools:
     def render(self, ins) -> str:
         line = f"{ins.addr:#x}: {ins.text}"
         notes = []
-        for t in ([ins.target] if ins.target is not None else []) + ins.refs:
+        rel = self.b.reloc_in(ins)
+        if rel:
+            notes.append(f"<{rel}@reloc>")
+        for t in ([ins.target] if ins.target is not None and not rel else []) + ins.refs:
             n = self.name(t)
             if n:
                 notes.append(f"<{n}>")

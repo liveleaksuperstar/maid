@@ -1,0 +1,9 @@
+{
+  "name": "maid",
+  "version": "0.1.0",
+  "description": "Citation-enforced reverse engineering: open PE, ELF or Mach-O (x86/x86-64) binaries, gather evidence, validate every claim, and run a multi-agent kanban dissection.",
+  "author": { "name": "liveleaksuperstar" },
+  "repository": "https://github.com/liveleaksuperstar/maid",
+  "license": "Apache-2.0",
+  "keywords": ["reverse-engineering", "binary-analysis", "mcp", "malware-triage", "ctf"]
+}

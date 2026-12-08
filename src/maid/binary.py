@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 
 import iced_x86 as ix
 import pefile
+
+from . import macho
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -121,6 +123,10 @@ class Binary:
         self.symbols: dict[int, tuple[str, int]] = {}  # addr -> (name, size)
         self.got_names: dict[int, str] = {}  # import slot (ELF GOT / PE IAT) -> imported symbol
         self.slot_suffix = "@got"
+        self.stub_suffix = "@plt"
+        self.stub_names: dict[int, str] = {}  # stub address -> import (Mach-O __stubs; ELF PLT is derived)
+        self.reloc_names: dict[int, str] = {}  # relocated field address -> symbol (object files)
+        self.fat_slice: tuple[int, int] | None = None
         self.imports: set[str] = set()
         self.exports: set[str] = set()
         self.reloc_targets: set[int] = set()  # addends of relative relocations (pointers into the image)
@@ -131,8 +137,10 @@ class Binary:
         self._plt_names: dict[int, str] | None = None
         self._inventory = None
         loader = next((ld for magic, ld in LOADERS if data.startswith(magic)), None)
+        if loader is _load_macho and data.startswith(b"\xca\xfe\xba\xbe") and not macho.is_fat(data):
+            loader = None  # a Java class file, not a universal binary
         if loader is None:
-            raise UnsupportedBinary("unknown format (supported: ELF, PE; Mach-O is planned)")
+            raise UnsupportedBinary("unknown format (supported: ELF, PE, Mach-O)")
         try:
             loader(self)
         except UnsupportedBinary:
@@ -152,8 +160,7 @@ class Binary:
         elif machine == "EM_386":
             self.bitness, self.arch = 32, "x86"
         else:
-            raise UnsupportedBinary(f"ELF architecture {machine} not supported yet (x86 and x86-64 today; "
-                                    "ARM64 is next)")
+            raise UnsupportedBinary(f"ELF architecture {machine} not supported (maid targets x86 and x86-64)")
         self.format = f"ELF{elf.elfclass}"
         self.file_type = elf["e_type"]
         self.entry = elf["e_entry"]
@@ -210,8 +217,7 @@ class Binary:
         elif machine == 0x14C:
             self.bitness, self.arch = 32, "x86"
         else:
-            raise UnsupportedBinary(f"PE machine {machine:#x} not supported yet (x86 and x86-64 today; "
-                                    "ARM64 is next)")
+            raise UnsupportedBinary(f"PE machine {machine:#x} not supported (maid targets x86 and x86-64)")
         self.format = "PE32+" if pe.OPTIONAL_HEADER.Magic == 0x20B else "PE32"
         self.file_type = "DLL" if pe.FILE_HEADER.Characteristics & 0x2000 else "EXE"
         self.slot_suffix = "@iat"
@@ -265,14 +271,17 @@ class Binary:
     def data_pointers(self) -> set[int]:
         """Pointer-sized values stored in non-executable sections, plus relative relocation targets."""
         out = set(self.reloc_targets)
+        if self.file_type == "MH_OBJECT":  # unlinked: pointers live in relocations, raw values are offsets
+            return out
         size = self.bitness // 8
+        lowest = min((s.addr for s in self.exec_sections), default=0)
         for s in self.sections:
             if s.exec or s.nobits:
                 continue
             buf = self.read(s.addr, s.size)
             for off in range(0, len(buf) - size + 1, size):
                 v = int.from_bytes(buf[off : off + size], "little")
-                if v:
+                if v >= max(lowest, 0x1000):  # small values are lengths and flags, not code pointers
                     out.add(v)
         return out
 
@@ -280,10 +289,23 @@ class Binary:
     def exec_sections(self) -> list[Section]:
         return [s for s in self.sections if s.exec and not s.nobits]
 
+    @staticmethod
+    def is_stub_section(s: Section) -> bool:
+        return s.name.startswith(".plt") or s.name in STUB_SECTIONS
+
     @property
     def code_sections(self) -> list[Section]:
-        """Executable sections that hold functions (PLT stubs are handled as regions)."""
-        return [s for s in self.exec_sections if not s.name.startswith(".plt")]
+        """Executable sections that hold functions (import stubs are handled as regions)."""
+        return [s for s in self.exec_sections if not self.is_stub_section(s)]
+
+    def reloc_in(self, ins: "Insn") -> str | None:
+        """Name of the external symbol a relocation inside this instruction refers to."""
+        if not self.reloc_names:
+            return None
+        for a in range(ins.addr, ins.end):
+            if a in self.reloc_names:
+                return self.reloc_names[a]
+        return None
 
     def in_code(self, a: int) -> bool:
         return any(s.contains(a) for s in self.code_sections)
@@ -336,7 +358,7 @@ class Binary:
         with self._lock:
             if self._plt_names is not None:
                 return self._plt_names
-        names: dict[int, str] = {}
+        names: dict[int, str] = dict(self.stub_names)
         sw = self.sweep()
         for s in self.exec_sections:
             if not s.name.startswith(".plt"):
@@ -390,14 +412,15 @@ class Binary:
             return self.symbols[addr][0]
         plt = self.plt_names()
         if addr in plt:
-            return plt[addr] + "@plt"
+            return plt[addr] + self.stub_suffix
         if addr in self.got_names:
             return self.got_names[addr] + self.slot_suffix
         return None
 
     def known_names(self) -> set[str]:
         names = {n for n, _ in self.symbols.values()} | set(self.imports)
-        names |= {n + "@plt" for n in self.plt_names().values()}
+        names |= {n + self.stub_suffix for n in self.plt_names().values()}
+        names |= {n + "@reloc" for n in self.reloc_names.values()}
         names |= {n + self.slot_suffix for n in self.got_names.values()}
         return names
 
@@ -430,5 +453,16 @@ def _utf16_runs(buf: bytes):
 
 
 # Format and decoder registries: add a loader (magic bytes -> method) or a decoder to extend.
-LOADERS = [(b"\x7fELF", Binary._load_elf), (b"MZ", Binary._load_pe)]
+def _load_macho(b: Binary) -> None:
+    macho.load(b)
+
+
+STUB_SECTIONS = ("__stubs", "__stub_helper", "__auth_stubs", "__symbol_stub", "__symbol_stub1")
+LOADERS = [
+    (b"\x7fELF", Binary._load_elf),
+    (b"MZ", Binary._load_pe),
+    (b"\xcf\xfa\xed\xfe", _load_macho),
+    (b"\xce\xfa\xed\xfe", _load_macho),
+    (b"\xca\xfe\xba\xbe", _load_macho),
+]
 DECODERS = {32: "iced-x86", 64: "iced-x86"}

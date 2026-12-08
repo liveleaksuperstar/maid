@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "maid": {
+      "command": "maid",
+      "args": ["mcp"],
+      "env": { "MAID_HOME": "${HOME}/.cache/maid" }
+    }
+  }
+}

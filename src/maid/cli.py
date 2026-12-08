@@ -153,6 +153,9 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--out", default="maid-out")
     rp.set_defaults(fn=cmd_report)
 
+    m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
+    m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
+
     args = p.parse_args(argv)
     return args.fn(args)
 

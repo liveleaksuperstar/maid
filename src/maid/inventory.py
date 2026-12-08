@@ -58,16 +58,18 @@ def discover(b: Binary) -> list[Item]:
             else:
                 i += 1
         for ins in insns:
-            if ins.flow == "call" and ins.target is not None and ins.target in boundaries:
+            if ins.flow == "call" and ins.target is not None and ins.target in boundaries \
+                    and b.reloc_in(ins) is None:  # unrelocated object-file calls point at the next insn
                 starts.setdefault(ins.target, "call")
             if ins.mnemonic in ("lea", "mov", "push"):
                 for r in ins.refs:
-                    if r in boundaries:
+                    # small immediates (mov eax, 1) are constants, not code pointers
+                    if r in boundaries and (ins.mnemonic == "lea" or r >= 0x1000):
                         starts.setdefault(r, "pointer")
 
     items: list[Item] = []
     for s in b.exec_sections:
-        if s.name.startswith(".plt"):
+        if b.is_stub_section(s):
             items.append(Item("region", s.addr, s.end, f"{s.name} stubs", s.name, "plt"))
             continue
         sec_starts = sorted(a for a in starts if s.contains(a))
