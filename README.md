@@ -251,7 +251,7 @@ src/maid/
   static calls are annotated; Mach-O objects resolve external calls only. COFF `.obj` is not
   supported yet.
 - No decompiler yet, so claims are about calls, strings, references, constants and structure.
-- Tested with Qwen3.5-9B (Q4_K_M) on the sample: complete in about 4 minutes, call-graph
-  recall 1.0, about 98% of model claims pass citation checks (docs/DECISIONS.md has the runs).
+- Tested with Qwen3.5-9B (Q4_K_M) on the sample: complete in about 3.5 minutes, call-graph
+  recall 1.0, 99% of model claims pass citation checks (docs/DECISIONS.md has the runs).
   Not yet run with the 4B model. Rules write the mechanical facts; the model adds
   interpretation, so coverage never depends on the model.

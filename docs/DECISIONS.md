@@ -66,6 +66,11 @@ Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server s
 | 1 (initial) | 320 s | 12/12 | 0.75 | 0.982 |
 | 2 (rules first) | 431 s | 12/12 | 1.0 | 0.969 |
 | 3 (interpret only) | 240 s | 12/12 | 1.0 | 0.976 |
+| 4 (idioms, rule-only enumerations) | 200 s | 12/12 | 1.0 | 0.992 |
+
+Run 4 named djb2 correctly and the model built on it ("implements a DJB2 string hash ...,
+returns 0x1505 if the string is empty"). Remaining weakness: the model still spends steps on
+compiler runtime stubs (register_tm_clones and friends) and describes them clumsily.
 
 ## Open items
 
