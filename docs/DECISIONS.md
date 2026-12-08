@@ -690,6 +690,21 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   the cap and the existing `--timeout` cover the same ground with less machinery. The MCP
   server is started through the CLI, so it runs under the cap too.
 
+- **Q1 to Q5.** (Q1) PE imports keep their DLL (`imports.list` shows `dll=` and `delay-load`),
+  ordinals of ws2_32, wsock32 and oleaut32 are named through pefile's own table (ws2_32 115 is
+  `WSAStartup`), delay-load imports are read, and `imports.list` reports the imphash. Import
+  names themselves stay plain, so every rule table still matches them. (Q2) apihash.py: about
+  4,900 hashes of loader and capability API names under seven common schemes; a matching
+  constant of 0x100000 or more is annotated in the disassembly and the rules state a hypothesis
+  that the function resolves that API by hash. (Q3) stackstr.py replays immediate stores (and
+  immediates moved through a register) into a byte map per frame register and annotates each
+  printable ASCII or UTF-16 run of four or more characters; the rules claim it as data. (Q4)
+  For a function whose constants name TEA/XTEA or AES and which loads key and data candidates,
+  the rules try each key on each other candidate (both word orders for TEA) and keep a
+  crypto.try record only when the output is text or starts with MZ, then claim it as a
+  hypothesis. (Q5) specialists' call patterns accept every spelling names.py knows; one table
+  of variants is tested against flow, capabilities, anti and specialists.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

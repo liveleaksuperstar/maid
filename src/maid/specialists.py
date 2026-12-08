@@ -30,9 +30,11 @@ _CRYPTO_SIGS = sorted({r.name for r in RULES if r.category == "crypto"}, key=len
 
 
 def _calls(*names: str) -> str:
-    """A call to any of these imports, as the call notes write it (`name@plt`, name@iat, `name`)."""
-    alt = "(?:_?_?(?:" + "|".join(names) + r")(?:_chk|_s|A|W)?)"  # exact names; spelled variants only
-    return r"(?:`" + alt + r"(?:@\w+)?`|\b" + alt + r"@\w+)"
+    """A call to any of these imports, as the call notes write it (`name@plt`, name@iat, `name`),
+    in every spelling names.py knows (__imp_, __isoc99_, _chk, _s, _unlocked, 64, A/W) (Q5)."""
+    pre = r"(?:__imp_|_imp__|__isoc99_|__isoc23_)?_{0,2}"
+    alt = pre + "(?:" + "|".join(names) + r")(?:_unlocked|_chk|_s|64)*(?:A|W)?"  # exact names; spelled variants
+    return r"(?:`" + alt + r"(?:@\w+)?`|(?<![\w])" + alt + r"@\w+)"
 
 
 @dataclass(frozen=True)

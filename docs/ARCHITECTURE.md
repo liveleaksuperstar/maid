@@ -414,6 +414,8 @@ tests/test_memory_safety.py enforces all of this.
 | samplezip.py | samples read out of password-protected ZIPs (WinZip AES, ZipCrypto) into memory |
 | bench.py | the static malware benchmark: family traits from write-ups, scoring |
 | judgebench.py | the judge benchmark: validator-passing false claims planted next to true ones |
+| apihash.py | precomputed API-name hashes (ror13, djb2, sdbm, FNV-1a, CRC-32, Murmur2): a matching constant is annotated with the API |
+| stackstr.py | stack strings: text built by immediate stores into the stack frame, shown in the disassembly |
 | pin.py | model pinning: server build, sampling, GGUF sha256 and quantisation per model |
 | kb.py | the local knowledge base: two-view MinHash fingerprints, banded lookup, abstention |
 | critic.py | the adversarial critic: alternative readings, a check, a verdict |

@@ -563,3 +563,71 @@ def test_fortified_build_still_finds_flow_to_copy(tmp_path):
         "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
     assert [x for x in claims if "getenv" in x and "reaches" in x and "strcpy" in x], \
         [x for x in claims if "input" in x]
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+def test_stack_strings_are_found(tmp_path, opt):
+    """Q3: text built by stores into the stack frame is shown in the disassembly and claimed."""
+    from conftest import CC
+    src = tmp_path / "s.c"
+    src.write_text("#include <stdio.h>\n"
+                   "__attribute__((noinline)) void run(void) { char s[] = {'c','m','d','.','e','x','e',0}; "
+                   "volatile char w[] = {'n',0,'t',0,'d',0,'l',0,'l',0,0,0}; puts(s); (void)w; }\n"
+                   "int main(void) { run(); return 0; }\n")
+    exe = tmp_path / "s"
+    subprocess.run([CC, opt, "-o", str(exe), str(src)], check=True)
+    out = tmp_path / "out"
+    assert cli(["run", str(exe), "--out", str(out), "--quiet"]) == 0
+    md = open(out / "report.md").read()
+    assert 'builds the string \\"cmd.exe\\" in its stack frame' in md or 'builds the string "cmd.exe"' in md
+    assert "ntdll" in md
+
+
+def test_apis_resolved_by_hash_are_named(tmp_path):
+    """Q2: a function that compares export-name hashes with ror13 constants gets the API names."""
+    from maid import apihash
+    src = tmp_path / "h.c"
+    consts = {n: apihash.ror13(n.encode()) for n in ("LoadLibraryA", "GetProcAddress", "VirtualAlloc")}
+    src.write_text(
+        "#include <stdio.h>\n#include <stdint.h>\n"
+        "__attribute__((noinline)) uint32_t ror13(const char *s) { uint32_t h = 0; "
+        "while (*s) { h = (h >> 13) | (h << 19); h += (unsigned char)*s++; } return h; }\n"
+        "__attribute__((noinline)) int find(const char *name) { uint32_t h = ror13(name);\n"
+        + "".join(f"  if (h == 0x{v:x}u) return {k};\n" for k, v in enumerate(consts.values()))
+        + "  return -1; }\nint main(int c, char **v) { return find(v[c - 1]); }\n")
+    exe = tmp_path / "h"
+    subprocess.run([CC, "-O1", "-o", str(exe), str(src)], check=True)
+    out = tmp_path / "out"
+    assert cli(["run", str(exe), "--out", str(out), "--quiet"]) == 0
+    md = open(out / "report.md").read()
+    for name in consts:
+        assert f"uses the ror13 hash of {name}" in md, name
+
+
+def test_rules_decrypt_a_config_with_the_key_the_function_loads(tmp_path):
+    """Q4: XTEA constants, a key and a blob loaded in one function: the rules try the decryption
+    and claim the readable result, without anyone asking for crypto.try."""
+    from maid.cipherref import xtea_encrypt_block
+    key = bytes(range(1, 17))
+    plain = b"http://c2.example.test/gate.php\0"
+    blob = b"".join(xtea_encrypt_block(key, plain[i:i + 8]) for i in range(0, 32, 8))
+    arr = lambda b: ", ".join(f"0x{b[i]:02x}" for i in range(len(b)))  # noqa: E731
+    src = tmp_path / "x.c"
+    src.write_text(
+        "#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n"
+        f"unsigned char KEY[16] = {{{arr(key)}}};\n"
+        f"static const unsigned char BLOB[32] = {{{arr(blob)}}};\n"
+        "__attribute__((noinline)) void config(char *out) {\n"
+        "  uint32_t k[4]; memcpy(k, KEY, 16);\n"
+        "  for (int b = 0; b < 32; b += 8) { uint32_t v[2]; memcpy(v, BLOB + b, 8);\n"
+        "    uint32_t s = 0x9E3779B9u * 32;\n"
+        "    for (int i = 0; i < 32; i++) { v[1] -= (((v[0] << 4) ^ (v[0] >> 5)) + v[0]) ^ (s + k[(s >> 11) & 3]);\n"
+        "      s -= 0x9E3779B9u; v[0] -= (((v[1] << 4) ^ (v[1] >> 5)) + v[1]) ^ (s + k[s & 3]); }\n"
+        "    memcpy(out + b, v, 8); } }\n"
+        "int main(void) { char c[33] = {0}; config(c); puts(c); return 0; }\n")
+    exe = tmp_path / "x"
+    subprocess.run([CC, "-O1", "-o", str(exe), str(src)], check=True)
+    out = tmp_path / "out"
+    assert cli(["run", str(exe), "--out", str(out), "--quiet"]) == 0
+    md = open(out / "report.md").read()
+    assert "with xtea" in md and "http://c2.example.test/gate.php" in md
