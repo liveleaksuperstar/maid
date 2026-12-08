@@ -400,7 +400,13 @@ class Binary:
         for seg in elf.iter_segments():
             if isinstance(seg, DynamicSegment):
                 try:
-                    syms = list(seg.iter_symbols())
+                    tables = [list(t.iter_relocations()) for t in seg.get_relocation_tables().values()]
+                    # pyelftools counts dynamic symbols from DT_GNU_HASH, which leaves out every symbol
+                    # below symoffset when nothing is hashed (a PIE that exports nothing: count 1). The
+                    # relocations name the indexes they need, so read at least that many.
+                    need = max((r["r_info_sym"] + 1 for t in tables for r in t), default=0)
+                    count = min(max(seg.num_symbols(), need), MAX_SYMBOLS, len(self.data) // 16)  # Elf32_Sym is 16 bytes
+                    syms = [seg.get_symbol(i) for i in range(count)]
                     for sym in syms:
                         if not sym.name:
                             continue
@@ -409,8 +415,8 @@ class Binary:
                         elif sym["st_info"]["type"] == "STT_FUNC" and sym["st_value"]:
                             self.symbols.setdefault(sym["st_value"], (sym.name, sym["st_size"]))
                             self.exports.add(sym.name)
-                    for table in seg.get_relocation_tables().values():
-                        for r in table.iter_relocations():
+                    for table in tables:
+                        for r in table:
                             i = r["r_info_sym"]
                             if i and i < len(syms) and syms[i].name:
                                 self.got_names[r["r_offset"]] = syms[i].name
@@ -775,12 +781,29 @@ class Binary:
         """Linear sweep of every executable section, computed once and shared."""
         with self._lock:
             if self._sweep is None:
-                self._sweep = {s.name: self.decode(s.addr, s.end) for s in self.exec_sections}
+                self._sweep = {s.name: self._sweep_section(s) for s in self.exec_sections}
                 for sec in self.exec_sections:  # the cap is a memory bound; where it cut, say so (C2)
                     insns = self._sweep[sec.name]
                     if len(insns) >= MAX_SWEEP_INSNS and insns[-1].end < sec.end:
                         self.sweep_cut[sec.name] = (insns[-1].end, sec.end)
             return self._sweep
+
+    def _sweep_section(self, sec: Section) -> list[Insn]:
+        """Linear sweep that restarts at every known function start (symbols, unwind ranges, entry).
+        Data placed in code just before a function (a string, a jump table) would otherwise shift the
+        decoding into the function and hide its first instructions (gcc 16 no longer pads `main`)."""
+        starts = sorted({a for a in (*self.func_ranges, *self.symbols, self.entry)
+                         if a is not None and sec.addr < a < sec.end})
+        out: list[Insn] = []
+        lo = sec.addr
+        for hi in (*starts, sec.end):
+            if hi <= lo:
+                continue
+            out += self.decode(lo, hi, limit=MAX_SWEEP_INSNS - len(out))
+            if len(out) >= MAX_SWEEP_INSNS:
+                break
+            lo = hi
+        return out
 
     def jump_tables(self) -> dict[int, tuple[int, list[int]]]:
         """Indirect jump address -> (table address, case targets), for recognised switch tables."""
