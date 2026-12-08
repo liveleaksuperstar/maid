@@ -680,8 +680,20 @@ def cmd_judgebench(args) -> int:
     sha = get_meta(con, "sha256")
     cases = judgebench.build(con, sha, seed=args.seed, limit=args.limit)
     judge = _judge_model(args) or _model(args)
-    res = judgebench.score(cases, judge, EvidenceStore(con, sha)).as_dict()
+    store = EvidenceStore(con, sha)
+    res = judgebench.score(cases, judge, store).as_dict()
     print(judgebench.markdown(res, getattr(judge, "name", args.model_name or "?")))
+    if args.critic_bench:
+        tools = None
+        if args.binary:
+            from .tools import Tools
+            b = open_binary(args.binary)
+            if b.sha256 != sha:
+                print("maid judgebench: --binary is not the file this run analysed", file=sys.stderr)
+                return 2
+            tools = Tools(b, store)
+        res["critic"] = judgebench.score_critic(cases, _model(args), judge, store, tools).as_dict()
+        print(judgebench.critic_markdown(res["critic"]))
     if args.json:
         with open(args.json, "w") as f:
             json.dump(res, f, indent=2)
@@ -1419,6 +1431,9 @@ def main(argv: list[str] | None = None) -> int:
     jb.add_argument("--limit", type=int, default=200, help="cases (true and planted together)")
     jb.add_argument("--seed", type=int, default=1)
     jb.add_argument("--json", help="also write the scores here")
+    jb.add_argument("--critic-bench", action="store_true",
+                    help="also score the adversarial critic on the same cases (the author challenges, the judge decides)")
+    jb.add_argument("--binary", help="with --critic-bench: the analysed file, so the critic's read-only check can run")
     model_opts(jb)
     jb.set_defaults(fn=cmd_judgebench)
 
