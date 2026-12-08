@@ -226,6 +226,18 @@ refuses a model server's redirect. Grants and log appends hold a lock, so two pr
 spend one grant or fork the chain, and `audit.head` records the newest entry, so a log cut short
 at the end shows too.
 
+## maid doctor
+
+```
+maid doctor
+```
+
+Lists the Python and dependency versions, which helper programs are on the PATH
+(`llama-server`, `gcc`, `clang`, `upx`), whether the state folder and grant key are private to
+you, and whether the audit chain is intact. It starts and sends nothing. It exits 1 when
+something must be fixed (a missing dependency, a state folder others can open, a broken audit
+log); a missing helper program is only a warning.
+
 ## maid mcp
 
 Serves maid over MCP on stdio. See [MCP.md](MCP.md).

@@ -151,6 +151,24 @@ def ram_models(proc: str = "/proc", platform: str | None = None) -> list[str]:
     return found
 
 
+# Arguments that change neither memory nor where the server listens: no confirmation needed (D1.2).
+# --jinja uses the model's own chat template (needed for Qwen's tool and JSON formats); -fa picks
+# flash attention, which only lowers memory.
+PLAIN_EXTRA = (("--jinja",), ("-fa", "on"), ("-fa", "auto"), ("-fa", "off"), ("--flash-attn", "on"),
+               ("--flash-attn", "auto"), ("--flash-attn", "off"))
+
+
+def plain_extra(extra: list[str] | None) -> bool:
+    """True when every extra argument is one of PLAIN_EXTRA (or there are none)."""
+    rest = list(extra or [])
+    while rest:
+        hit = next((p for p in PLAIN_EXTRA if tuple(rest[:len(p)]) == p), None)
+        if hit is None:
+            return False
+        rest = rest[len(hit):]
+    return True
+
+
 def plan(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int = CACHE_RAM_MIB,
          server: str = "llama-server", allow_second: bool = False, extra: list[str] | None = None,
          mem: dict[str, int] | None = None, others: list[str] | None = None, platform: str | None = None,
@@ -243,7 +261,7 @@ def serve(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int
         return 0
     beyond = [why for cond, why in (
         (allow_second, "a second model in RAM"), (cache_ram_mib > CACHE_RAM_MIB, f"cache {cache_ram_mib} MiB"),
-        (bool(extra), f"extra arguments {' '.join(extra or [])}"),
+        (not plain_extra(extra), f"extra arguments {' '.join(extra or [])}"),
         (server != (shutil.which("llama-server") or "llama-server"), f"server binary {server}")) if cond]
     if beyond:  # outside the default plan: the user decides, not a model or a script
         try:

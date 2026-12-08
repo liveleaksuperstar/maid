@@ -271,3 +271,19 @@ def test_mcp_open_honours_roots_and_close_frees(elf_pair, tmp_path, monkeypatch)
     _call(s, "maid_open", {"path": elf_pair[0]})
     _call(s, "maid_open", {"path": elf_pair[1]})
     assert len(s.sessions) == 1
+
+
+def test_mcp_open_reads_a_sample_zip_in_memory(pe_path, tmp_path, monkeypatch):
+    """P3: maid_open, like maid run, reads a password-protected sample ZIP without writing it out."""
+    import hashlib
+
+    from maid import samplezip
+    raw = open(pe_path, "rb").read()
+    z = tmp_path / "sample.zip"
+    z.write_bytes(samplezip.write_aes({"tiny.exe": raw}))
+    s = _mcp(tmp_path, monkeypatch)
+    err, text = _call(s, "maid_open", {"path": str(z)})
+    assert not err, text
+    assert hashlib.sha256(raw).hexdigest() in text
+    written = [f for _, _, fs in os.walk(tmp_path) for f in fs]
+    assert "tiny.exe" not in written

@@ -587,6 +587,13 @@ report says so.
 Dynamic results become ordinary maid evidence records, with the same content-derived IDs, so
 claims cite them exactly as they cite disassembly today.
 
+Trace text is written by the sample. API arguments, file and registry names, mutexes, window
+titles and network payloads are all chosen by its author, exactly like the symbol names of
+docs/REVIEW.md S1. Every such field goes through the same escaping as static names
+(`names.safe_name` / `safe_text`: control characters, line breaks and maid's own delimiters
+escaped, length capped) before it becomes record text, and rules read the structured `result`,
+never the rendered line.
+
 ### New evidence tools
 
 | Tool | One record per | `text` shown to the model | Address range (`lo`, `hi`) |

@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from . import __version__
 from .authority import NoTerminal, Refused, fence, is_local, require_user
-from .binary import Binary, UnsupportedBinary
+from .binary import Binary, UnsupportedBinary, open_binary
 from .board import STATES, Board
 from .coordinator import Coordinator
 from .coverage import compute
@@ -149,7 +149,7 @@ class Server:
         if roots and not any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
             raise ToolError("path is outside MAID_ROOTS")  # the user's allowlist of sample folders
         try:
-            b = Binary(path)
+            b = open_binary(path)
         except (UnsupportedBinary, OSError) as e:
             raise ToolError(str(e)) from e
         os.makedirs(_home(), exist_ok=True)

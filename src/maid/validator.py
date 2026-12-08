@@ -67,7 +67,9 @@ IDENT_RE = re.compile(r"[a-z][A-Z]|_|\d")  # CreateRemoteThread, my_helper, md5:
 
 
 def norm(s: str) -> str:
-    return " ".join(s.split())
+    """Whitespace collapsed, and the fence's stand-ins for <<< and >>> (authority.fence) read back,
+    so a model that quotes a line as it was shown matches the record's own text (P3)."""
+    return " ".join(s.replace("\u2039\u2039\u2039", "<<<").replace("\u203a\u203a\u203a", ">>>").split())
 
 
 @dataclass

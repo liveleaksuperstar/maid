@@ -8,7 +8,7 @@ import os
 import sys
 import threading
 
-from .binary import Binary, UnsupportedBinary
+from .binary import Binary, UnsupportedBinary, open_binary
 from .board import STATES, Board
 from .coordinator import Coordinator
 from .coverage import compute
@@ -77,22 +77,6 @@ def _workers(spec: str | None) -> dict[str, int]:
             raise SystemExit(f"unknown role {role!r}; roles: {', '.join(ROLES)}")
         out[role] = int(n)
     return out
-
-
-def open_binary(path: str) -> Binary:
-    """A file, or a sample inside a password-protected ZIP (password "infected"), read into memory:
-    the sample is never written to disk."""
-    import zipfile
-
-    from .samplezip import SampleZipError, read
-
-    if path.lower().endswith(".zip") and zipfile.is_zipfile(path):
-        try:
-            name, data = read(path)
-        except (SampleZipError, zipfile.BadZipFile) as e:
-            raise UnsupportedBinary(f"{path}: {e}") from e
-        return Binary(f"{path}!{name}", data)
-    return Binary(path)
 
 
 def cmd_run(args) -> int:
@@ -279,7 +263,7 @@ def cmd_thread(args) -> int:
 
 
 def cmd_worker(args) -> int:
-    binary = Binary(args.binary)
+    binary = open_binary(args.binary)
     stop = threading.Event()
     w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
                lease=args.lease, poll=0.5, strict=_judge(args), judge_model=_judge_model(args),
@@ -493,6 +477,8 @@ def main(argv: list[str] | None = None) -> int:
     gr.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_grant(a.action, a.for_))
     au = sub.add_parser("audit", help="check the audit log of user-only actions")
     au.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_audit())
+    dr = sub.add_parser("doctor", help="check Python, dependencies, tools, the state folder and the audit log")
+    dr.set_defaults(fn=lambda a: __import__("maid.doctor").doctor.main())
 
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])

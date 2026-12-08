@@ -209,7 +209,9 @@ class FallbackModel:
     def _call(self, method: str, *args):
         err: ModelUnavailable | None = None
         now = time.time()
-        order = [k for k in range(len(self.models)) if self.down.get(k, 0) <= now] or list(range(len(self.models)))
+        with self.lock:  # other workers' threads write `down` under the lock (P3)
+            down = dict(self.down)
+        order = [k for k in range(len(self.models)) if down.get(k, 0) <= now] or list(range(len(self.models)))
         for k in order:
             try:
                 out = getattr(self.models[k], method)(*args)

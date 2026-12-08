@@ -25,18 +25,25 @@ def collect(con: sqlite3.Connection) -> dict:
     out = []
     for t in tasks:
         th = board.thread(t["id"])
-        claims = [m["body"]["claim"] for m in th
+        claims = [dict(m["body"]["claim"], by=m["body"].get("by", "model")) for m in th
                   if m["kind"] == "claim" and m["body"].get("attempt") == t["attempts"]] if t["state"] == "done" else []
+        degraded = sorted({m["body"]["degraded"] for m in th if m["kind"] == "comment"
+                           and m["body"].get("attempt") == t["attempts"] and m["body"].get("degraded")})
         reviews = [m["body"] for m in th if m["kind"] == "review"]
         disputed = [m["body"]["claim"] for m in th
                     if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
         if t["state"] == "done":
             gone = {d["claim"] for d in disputed}
             claims = [c for c in claims if c["claim"] not in gone]
+            lowered = {m["body"]["downgraded"]["claim"]: m["body"]["downgraded"] for m in th
+                       if m["kind"] == "comment" and m["body"].get("attempt") == t["attempts"]
+                       and isinstance(m["body"].get("downgraded"), dict)}
+            claims = [dict(c, kind=lowered[c["claim"]]["kind"], confidence=lowered[c["claim"]]["confidence"])
+                      if c["claim"] in lowered else c for c in claims]
         out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
-                    "missing": t["payload"].get("missing") or [],
+                    "missing": t["payload"].get("missing") or [], "degraded": degraded,
                     "last_review": reviews[-1] if reviews else None})
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256"),
                        "image_base": get_meta(con, "image_base")},
@@ -167,10 +174,13 @@ def markdown(data: dict) -> str:
         rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
         title = t["name"] or t["key"]
         lines += ["", f"### {_md(title)}{rng} — {t['state']}"]
+        if t.get("degraded"):  # done without the model or without the entailment check (D1.3)
+            lines.append(f"_Done in degraded mode: {'; '.join(t['degraded'])}._")
         if t["state"] != "done" and t["last_review"] and not t["last_review"].get("approved"):
             lines.append(f"_Last review: {_md('; '.join(t['last_review'].get('reasons', [])))}_")
         for c in t["claims"]:
-            lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')})_")
+            lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}, "
+                         f"by {c.get('by', 'model')})_")
             for ci in c["cites"]:
                 lines.append(f"  - {_cite(ci)}")
         for c in t.get("disputed", []):

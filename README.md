@@ -23,8 +23,9 @@ interprets; it never gets to invent a fact.
   optional second model as judge. Works fully offline without a model.
 - **Interfaces:** CLI, MCP server and Claude Code plugin; Markdown and JSON reports with every
   citation linked to the tool output behind it.
-- **Safe by construction:** Python with pure-Python or Rust parsers only, the target is never
-  executed, model servers are started inside a memory budget, and a crashed or killed run
+- **Safe by construction:** Python with no third-party native parser (pyelftools and pefile
+  are pure Python, the decoder is Rust); CPython's own C code still touches sample bytes
+  (zlib for sample ZIPs, `re`, `hashlib`, SQLite). The target is never executed, model servers are started inside a memory budget, and a crashed or killed run
   picks up where it stopped.
 
 ## Install
@@ -34,9 +35,15 @@ Python 3.11 or newer.
 ```bash
 git clone https://github.com/liveleaksuperstar/maid && cd maid
 python -m venv .venv && . .venv/bin/activate
-pip install -e '.[dev]'
-pytest
+pip install --require-hashes -r requirements.lock   # the exact, hash-checked dependencies
+pip install --no-deps -e . && pip install pytest
+maid doctor && pytest
 ```
+
+`requirements.lock` pins every dependency, including the parsers that read untrusted files,
+to versions whose hashes were checked when it was made (`uv pip compile pyproject.toml
+--generate-hashes --universal --python-version 3.11 -o requirements.lock`), so a new upload to
+PyPI cannot reach the analysis process without a change to this file.
 
 ## Quick start
 
@@ -51,7 +58,7 @@ maid evidence --db out/maid.db ev:1a2b3c4d5e6f   # the exact tool output behind 
 With a local model:
 
 ```bash
-maid serve Qwen3.5-9B-Q4_K_M.gguf --port 8080 -- --jinja      # starts only if it fits in memory
+maid serve Qwen3.5-9B-Q4_K_M.gguf --port 8080 -- --jinja      # starts only if it fits; --jinja and -fa need no confirmation
 maid run ./some-binary --model openai --endpoint http://127.0.0.1:8080/v1 --model-name qwen3.5-9b
 ```
 
