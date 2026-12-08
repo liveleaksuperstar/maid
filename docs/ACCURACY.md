@@ -158,20 +158,20 @@ claims a single 4B answer catches are often the ones a second answer lets go.
 
 Full run with `--judge-votes 2` (993.5 s, 43 of 43 functions, 93 model claims accepted, quote
 validity 0.912), all 93 accepted claims graded (`bench/accuracy/combo-4b-20261208-iter2.jsonl`):
-51 of 61 kept claims true (84%), 17 of 27 false struck, 15 of 66 true struck. Against the PR 27
+50 of 61 kept claims true (82%), 17 of 28 false struck, 15 of 65 true struck. Against the PR 27
 run (44 of 50, 88%; 28 of 72 true struck) it keeps more true claims and drops fewer, but its kept
 truth rate is lower.
 
 Decision: `--judge-votes` stays at 1 by default. Kept truth is the number this log tracks, and a
 second vote lowered it on both banks. Use 2 when coverage matters more than precision.
 
-The ten false claims kept show where to go next, since the judge passed them all:
+The eleven false claims kept show where to go next, since the judge passed them all:
 
 - Roles invented from names or shape: walk read as a validator, main as a "challenge sequence",
   the canary as defensive programming, ptrace(TRACEME) as debugging another process.
 - Data flow misread: strcpy into "the same buffer" (it is a different one), the rdtsc threshold
   attributed to clock_gettime, decode's length read as the key length, "combined input" printed.
-- Argument roles: an int read as a pointer (main_switch), the second argument as the first.
+- Argument roles: an int read as a pointer (main_switch), inner's second argument called its first.
 
 ## Log
 
@@ -189,4 +189,4 @@ of the report would be misled by; "true struck" is what the gate threw away.
 | 2026-12-08 | iter 2 replay, baseline bank, judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 40/53 (75%) | 13 | 60/100 (60%) | 27/40 | 20/60 |
 | 2026-12-08 | iter 2 replay, PR 27 bank, judge votes 1 | qwen3.5-4b Q4_K_M | combo (42 functions) | 52/60 (87%) | 8 | 72/100 (72%) | 20/28 | 20/72 |
 | 2026-12-08 | iter 2 replay, PR 27 bank, judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 65/76 (86%) | 11 | 72/100 (72%) | 17/28 | 7/72 |
-| 2026-12-08 | iter 2 full run (PR 30), judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 51/61 (84%) | 10 | 66/93 (71%) | 17/27 | 15/66 |
+| 2026-12-08 | iter 2 full run (PR 30), judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 50/61 (82%) | 11 | 65/93 (70%) | 17/28 | 15/65 |
