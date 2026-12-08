@@ -145,3 +145,30 @@ def load(b: "Binary") -> None:
         nxt = next((s for s in starts[n + 1:] if sec.contains(s)), sec.end)
         name, _ = b.symbols[a]
         b.symbols[a] = (name, nxt - a)
+
+
+def image_symbols(data: bytes, symptr: int, nsym: int, bases: list[int]) -> list[tuple[str, int, bool]]:
+    """COFF symbol table of a linked PE image (mingw keeps one; lld-link /debug:symtab writes one).
+    bases[i] is the address of section i+1. Returns (name, address, typed as a function)."""
+    out: list[tuple[str, int, bool]] = []
+    if not symptr or not 0 < nsym <= MAX_SYMBOLS or symptr + 18 * nsym > len(data):
+        return out
+    strtab = symptr + 18 * nsym
+    i = 0
+    while i < nsym:
+        off = symptr + 18 * i
+        raw = data[off:off + 8]
+        value, secnum, typ, cls, naux = _u(data, "<IhHBB", off + 8)
+        i += 1 + naux
+        if not 0 < secnum <= len(bases) or cls not in (SYM_CLASS_EXTERNAL, SYM_CLASS_STATIC):
+            continue
+        if raw[:4] == b"\0\0\0\0":
+            soff = strtab + struct.unpack_from("<I", raw, 4)[0]
+            end = data.find(b"\0", soff, soff + 4096)
+            name = data[soff:end if end >= 0 else soff + 4096].decode("utf-8", "replace")
+        else:
+            name = raw.rstrip(b"\0").decode("utf-8", "replace")
+        if not name or name.startswith((".", "$")):
+            continue
+        out.append((name, bases[secnum - 1] + value, (typ >> 4) == 2))
+    return out

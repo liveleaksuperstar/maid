@@ -32,7 +32,7 @@ class Scores:
     functions_found: int
     boundary_precision: float
     boundary_recall: float
-    exact_ranges: float
+    exact_ranges: float | None
     call_edges_true: int
     call_edges_found: int
     call_graph_recall: float
@@ -106,7 +106,7 @@ def score(con: sqlite3.Connection, truth_path: str, elapsed: float | None = None
     return Scores(
         functions_true=len(true_funcs), functions_found=len(found),
         boundary_precision=_ratio(len(hit), len(found)), boundary_recall=_ratio(len(hit), len(true_funcs)),
-        exact_ranges=_ratio(exact, len(sized)),
+        exact_ranges=_ratio(exact, len(sized)) if sized else None,  # None: the answer key has no sizes
         call_edges_true=len(true_edges), call_edges_found=len(found_edges & true_edges),
         call_graph_recall=_ratio(len(found_edges & true_edges), len(true_edges)),
         claims_accepted=acc, claims_rejected=rej, claims_dropped=dropped,

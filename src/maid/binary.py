@@ -303,6 +303,7 @@ class Binary:
         self.format = "PE32+" if pe.OPTIONAL_HEADER.Magic == 0x20B else "PE32"
         self.file_type = "DLL" if pe.FILE_HEADER.Characteristics & 0x2000 else "EXE"
         self.slot_suffix = "@iat"
+        self.stub_suffix = "@stub"  # import thunks: jmp [__imp_name]
         base = pe.OPTIONAL_HEADER.ImageBase
         self.entry = base + pe.OPTIONAL_HEADER.AddressOfEntryPoint
         for sec in pe.sections:
@@ -334,6 +335,12 @@ class Binary:
                 self.imports.add(name)
                 if imp.address:
                     self.got_names[imp.address] = name
+        bases = [base + sec.VirtualAddress for sec in pe.sections]
+        for name, addr, is_func in coff.image_symbols(self.data, pe.FILE_HEADER.PointerToSymbolTable,
+                                                      pe.FILE_HEADER.NumberOfSymbols, bases):
+            sec = next((x for x in self.sections if x.contains(addr)), None)
+            if sec is not None and sec.exec and (is_func or not name.startswith("__")):
+                self.symbols.setdefault(addr, (name, 0))
         exp = getattr(pe, "DIRECTORY_ENTRY_EXPORT", None)
         for sym in (exp.symbols if exp else []):
             if sym.name and sym.address:
@@ -566,6 +573,15 @@ class Binary:
                 return self._plt_names
         names: dict[int, str] = dict(self.stub_names)
         sw = self.sweep()
+        if self.format.startswith("PE"):  # import thunks anywhere in code: jmp [IAT slot] after a boundary
+            for insns in sw.values():
+                prev = None
+                for ins in insns:
+                    if ins.flow == "ijump" and (prev is None or prev.pad or prev.flow in ("ret", "jump", "ijump")):
+                        slot = next((r for r in ins.refs if r in self.got_names), None)
+                        if slot is not None:
+                            names.setdefault(ins.addr, self.got_names[slot])
+                    prev = ins
         for s in self.exec_sections:
             if not s.name.startswith(".plt"):
                 continue

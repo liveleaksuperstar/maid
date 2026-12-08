@@ -15,6 +15,6 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Toolchains for test fixtures (64- and 32-bit ELF, Mach-O objects)
-        run: sudo apt-get update && sudo apt-get install -y gcc-multilib clang
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib clang lld llvm
       - run: pip install -e '.[dev]'
       - run: pytest -q
