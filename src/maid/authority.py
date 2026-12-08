@@ -40,7 +40,7 @@ USER_ONLY: dict[str, str] = {
     "sandbox-enable": "turn on the on-host sandbox",
     "memory-limits": "start a model server outside the default memory plan (second model, larger "
                      "cache, extra server arguments, another server binary)",
-    "big-model-pass": "send evidence to a large model outside this machine",
+    "big-model-pass": "send the final summary's evidence to a larger model (the big-model pass)",
     "delete-data": "delete runs, evidence or reports",
     "ghidra-script": "run a Ghidra script that is not in the vetted set",
     "remote-endpoint": "send evidence to a model endpoint that is not on this machine",

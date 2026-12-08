@@ -69,6 +69,16 @@ class OpenAICompatModel:
         if api_key:
             self.session.headers["Authorization"] = f"Bearer {api_key}"
 
+    def props(self) -> dict | None:
+        """The server's /props (llama-server): model file, build, defaults; None when it has none."""
+        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+        try:
+            r = self.session.get(root + "/props", timeout=5)
+            out = r.json() if r.ok else None
+        except (requests.RequestException, ValueError):
+            return None
+        return out if isinstance(out, dict) else None
+
     def slots(self) -> int | None:
         """Parallel request slots the server offers (llama-server /props), or None if unknown."""
         root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url

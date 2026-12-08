@@ -23,7 +23,7 @@ from .worker import Worker
 def _check_endpoints(args) -> None:
     """Evidence leaves this machine only with the user's confirmation."""
     from .authority import is_local, require_user
-    for k in ("endpoint", "fallback_endpoint", "judge_endpoint"):
+    for k in ("endpoint", "fallback_endpoint", "judge_endpoint", "synth_endpoint"):
         url = getattr(args, k, None)
         if url and not is_local(url) and (k != "endpoint" or args.model != "heuristic"):
             require_user("remote-endpoint", f"--{k.replace('_', '-')} {url}")
@@ -47,6 +47,18 @@ def _judge_model(args):
         return None
     return OpenAICompatModel(args.judge_endpoint or args.endpoint, args.judge_model_name or args.model_name,
                              os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
+
+
+def _synth_model(args):
+    """The optional big-model pass for the rollup: off unless named, and the user must allow it."""
+    if not getattr(args, "synth_endpoint", None):
+        return None
+    from .authority import require_user
+    require_user("big-model-pass", f"--synth-endpoint {args.synth_endpoint} --synth-model-name "
+                                   f"{args.synth_model_name or args.model_name}")
+    return OpenAICompatModel(args.synth_endpoint, args.synth_model_name or args.model_name,
+                             os.environ.get("MAID_SYNTH_API_KEY") or os.environ.get("MAID_API_KEY"),
+                             max_tokens=4096)
 
 
 def _judge(args) -> str:
@@ -118,7 +130,7 @@ def cmd_run(args) -> int:
     coord = Coordinator(db, binary, model, workers, lease=args.lease,
                         timeout=args.timeout, strict=_judge(args), log=log,
                         judge_model=_judge_model(args), model_wait=args.model_wait,
-                        critic=getattr(args, "critic", "headline"))
+                        critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args))
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -313,6 +325,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--critic", choices=["off", "headline", "all"], default="headline",
                         help="challenge the model's headline claims with an alternative reading and a check "
                              "(needs the judge; default headline)")
+        sp.add_argument("--synth-endpoint", help="a larger model for the final summary only (the big-model pass); "
+                                                 "needs your confirmation every run (maid grant big-model-pass)")
+        sp.add_argument("--synth-model-name")
         sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
                         help="OpenAI-compatible endpoint of a second model that judges claims")
         sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))

@@ -15,12 +15,13 @@ Task graph:
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import bottomup, flow, specialists, vm
+from . import bottomup, flow, pin, specialists, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -45,11 +46,12 @@ class Coordinator:
     def __init__(self, db_path: str, binary: Binary, model: Any, workers: dict[str, int] | None = None,
                  lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool | str = False,
                  log=print, judge_model: Any = None, model_wait: float = 600.0,
-                 critic: str = "headline"):
+                 critic: str = "headline", synth_model: Any = None):
         self.db_path = db_path
         self.outage = Outage(wait=model_wait)
         self.judge_model = judge_model
         self.critic = critic
+        self.synth_model = synth_model  # the optional big-model pass: the rollup only, user-approved
         self.binary = binary
         self.model = model
         self.counts = dict(DEFAULT_WORKERS, **(workers or {}))
@@ -69,6 +71,12 @@ class Coordinator:
             set_meta(self.con, "path", self.binary.path)
             set_meta(self.con, "exec_bytes", str(exec_bytes(self.binary)))
             set_meta(self.con, "model", getattr(self.model, "name", "?"))
+            pins = {"author": pin.describe(self.model)}
+            if self.judge_model is not None:
+                pins["judge"] = pin.describe(self.judge_model)
+            if self.synth_model is not None:
+                pins["synthesis"] = pin.describe(self.synth_model)
+            set_meta(self.con, "model_pin", json.dumps(pins))
             if self.judge_model is not None:
                 set_meta(self.con, "judge_model", getattr(self.judge_model, "name", "?"))
         self.board.add("triage", "binary", priority=100)
@@ -78,7 +86,7 @@ class Coordinator:
             for i in range(n):
                 w = Worker(f"{role}-{i + 1}", role, self.db_path, self.binary, self.model, self.stop,
                            self.lease, self.poll, self.strict, judge_model=self.judge_model, outage=self.outage,
-                           critic=self.critic)
+                           critic=self.critic, synth_model=self.synth_model)
                 w.start()
                 self.workers.append(w)
 

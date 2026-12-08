@@ -393,6 +393,7 @@ tests/test_memory_safety.py enforces all of this.
 | vm.py | bytecode interpreters and their handler tables |
 | samplezip.py | samples read out of password-protected ZIPs (WinZip AES, ZipCrypto) into memory |
 | bench.py | the static malware benchmark: family traits from write-ups, scoring |
+| pin.py | model pinning: server build, sampling, GGUF sha256 and quantisation per model |
 | kb.py | the local knowledge base: two-view MinHash fingerprints, banded lookup, abstention |
 | critic.py | the adversarial critic: alternative readings, a check, a verdict |
 | specialists.py | domain reviews (crypto, network, vulnerabilities, anti-analysis) |

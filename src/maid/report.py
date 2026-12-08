@@ -38,7 +38,8 @@ def collect(con: sqlite3.Connection) -> dict:
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
                     "last_review": reviews[-1] if reviews else None})
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256")},
-            "model": get_meta(con, "model"), "coverage": compute(con).as_dict(), "tasks": out,
+            "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
+            "coverage": compute(con).as_dict(), "tasks": out,
             "ledger": ledger.rows(con)}
 
 
@@ -51,6 +52,20 @@ def _cite(c: dict) -> str:
     return f"[`{c['ev']}`]({_ev_file(c['ev'])}){a}: “{c['quote']}”"
 
 
+def _pin_lines(pins: dict | None) -> list[str]:
+    """One line per model a run used: the weights and server build that produced the claims."""
+    out = []
+    for role, p in (pins or {}).items():
+        for m in p.get("models", [p]):
+            srv = m.get("server", {})
+            bits = [x for x in (m.get("quant"), m.get("gguf_sha256", "")[:16] and f"sha256 {m['gguf_sha256'][:16]}...",
+                                srv.get("build") and f"llama.cpp {srv['build']}") if x]
+            if bits:
+                out.append(f"- {role} model: {os.path.basename(srv.get('model_path') or m.get('name', '?'))} "
+                           f"({', '.join(bits)})")
+    return out
+
+
 def markdown(data: dict) -> str:
     cov = data["coverage"]
     lines = [
@@ -58,6 +73,7 @@ def markdown(data: dict) -> str:
         "",
         f"- sha256: `{data['binary']['sha256']}`",
         f"- model: {data['model']}",
+        *_pin_lines(data.get("model_pin")),
         f"- status: **{'fully dissected' if cov['complete'] else 'incomplete'}**",
         "",
         "## Coverage",

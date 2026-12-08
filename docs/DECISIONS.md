@@ -458,6 +458,18 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     Recall is modest (inflate itself is missed: its build differs), precision is what matters
     for an identity claim.
 
+61. **Model pinning and the big-model pass (related work P8, deep upgrade #6).** Each run
+    records, per model (author, judge, synthesis), what llama-server says it serves (model file,
+    build, context, default sampling), what maid asks for (temperature, max_tokens, thinking off,
+    JSON schema), the quantisation from the file name, and the GGUF's sha256 when the endpoint is
+    local (hashed once per file version, cached in the state folder: 5 GiB takes seconds, every
+    run would be waste). Nothing is guessed: a remote server's weights are not hashed. It goes
+    to report.json (`model_pin`) and one line per model in report.md. The big-model pass is a
+    model for the rollup only (`--synth-endpoint`), the one task where breadth of synthesis
+    matters most and the evidence is already verified notes; it obeys the same validator and
+    judge. It is a user-only action every run (decision 51: models never pick
+    which model sees the evidence), and a remote endpoint needs the remote-endpoint grant too.
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |

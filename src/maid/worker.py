@@ -118,7 +118,8 @@ RULES_ONLY = frozenset({"sweep", "strings", "imports", "data", "junk"})
 class Worker(threading.Thread):
     def __init__(self, name: str, role: str, db_path: str, binary: Binary, model: Any,
                  stop: threading.Event, lease: float = 120.0, poll: float = 0.05, strict: bool | str = False,
-                 judge_model: Any = None, outage: Outage | None = None, critic: str = "headline"):
+                 judge_model: Any = None, outage: Outage | None = None, critic: str = "headline",
+                 synth_model: Any = None):
         super().__init__(name=name, daemon=True)
         if role not in ROLES:
             raise ValueError(f"unknown role {role!r}")
@@ -132,6 +133,7 @@ class Worker(threading.Thread):
         self.judge_mode = {True: "all", False: "off", None: "off"}.get(strict, strict)  # type: ignore[arg-type]
         self.judge_model = judge_model  # a second model, so the author does not grade its own claims
         self.critic = critic
+        self.synth_model = synth_model
         self.done = 0
         self.errors: list[str] = []
         self.outage = outage or Outage()
@@ -193,6 +195,8 @@ class Worker(threading.Thread):
         ctx.refuted, ctx.hypotheses = ledger.for_task(board.con, task, _names(task, tools, ctx),
                                                       everything=task["kind"] == "rollup")
         model = RULES if task["kind"] in RULES_ONLY or trivial_region(self.binary, task) else self.model
+        if task["kind"] == "rollup" and self.synth_model is not None:  # the big-model pass, if the user allowed it
+            model = self.synth_model
         board.post(task["id"], self.name, "comment", {"attempt": attempt, "text": f"claimed by {self.name}",
                                                       "model": getattr(model, "name", "?")})
         beat = lambda: board.heartbeat(task["id"], self.name, self.lease)  # noqa: E731
