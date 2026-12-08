@@ -329,6 +329,10 @@ class Worker(threading.Thread):
                                                     self.judge_model or judge, self.critic)
         for entry in log:
             board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "critic": entry})
+        for c in downgraded:  # the report reads the thread, so a downgrade must be written there
+            board.post(task["id"], self.name, "comment", {"attempt": task["attempts"],
+                                                          "downgraded": {"claim": c["claim"], "kind": c["kind"],
+                                                                         "confidence": c["confidence"]}})
         for c, why in refuted:
             board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c,
                                                            "by": "critic", "alternative": why})

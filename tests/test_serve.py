@@ -110,3 +110,11 @@ def test_supervisor_stops_a_server_over_its_cap():
     t = supervise(proc, cap=GiB, poll=0.05, measure=lambda pid: 2 * GiB)
     t.join(15)
     assert proc.poll() is not None
+
+
+def test_template_and_flash_attention_flags_need_no_confirmation():
+    """D1.2: the README's `-- --jinja` and MODELS.md's `-fa on` are inside the default plan."""
+    from maid.serve import plain_extra
+    assert plain_extra(None) and plain_extra(["--jinja"]) and plain_extra(["--jinja", "-fa", "on"])
+    assert not plain_extra(["--host", "0.0.0.0"]) and not plain_extra(["--jinja", "--mlock"])
+    assert not plain_extra(["-fa"])  # a flag without its value is not one of the known pairs

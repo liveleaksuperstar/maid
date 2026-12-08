@@ -66,3 +66,45 @@ def test_selection_skips_rules_low_confidence_and_caps():
     assert [c["claim"] for c in critic.selected(task, cl, set(), "all")] == ["c3", "c1"]
     assert critic.selected({"kind": "rollup"}, cl, {"c1", "c3"}, "headline")[0]["claim"] == "c0"
     assert critic.selected(task, cl, set(), "off") == []
+
+
+def test_a_neither_verdict_lowers_the_claim_in_the_report(elf_pair, tmp_path):
+    """P3: critic.run returns downgraded copies, and the downgrade is written to the thread so the
+    report shows the claim as a low-confidence hypothesis."""
+    from maid.report import collect
+
+    class Unsure(Claimant):
+        def critique(self, messages, schema):
+            out = super().critique(messages, schema)
+            if out.get("verdict") == "claim":
+                out["verdict"] = "neither"
+            return out
+
+    c = Coordinator(str(tmp_path / "c.db"), Binary(elf_pair[1]), Unsure(), log=lambda *_: None, timeout=90,
+                    strict="interpretive", critic="all")
+    assert c.run().status == "complete"
+    shown = [x for t in collect(c.con)["tasks"] for x in t["claims"] if "parser routine" in x["claim"]]
+    assert shown and all(x["kind"] == "hypothesis" and x["confidence"] == "low" for x in shown)
+    posted = [json.loads(r[0])["claim"] for r in c.con.execute("SELECT body FROM thread WHERE kind='claim'")]
+    assert any("parser routine" in p["claim"] and p["confidence"] == "high" for p in posted)  # not mutated
+
+
+def test_run_does_not_change_the_callers_claims():
+    class Store:
+        def preview(self, ev, n):
+            return "text"
+
+    class Tools:
+        def call(self, tool, args):
+            return []
+
+    class Model:
+        def critique(self, messages, schema):
+            if "alternative" in schema["properties"]:
+                return {"alternative": "something else", "check": {"tool": "xrefs.to", "args": {}}}
+            return {"verdict": "neither"}
+
+    claims = [{"claim": "f is a parser.", "kind": "identity", "confidence": "high", "cites": [{"ev": "ev:1"}]}]
+    kept, refuted, lowered, log = critic.run({"kind": "func"}, claims, set(), Store(), Tools(), Model(), None, "all")
+    assert lowered and lowered[0]["kind"] == "hypothesis"
+    assert claims[0]["kind"] == "identity" and claims[0]["confidence"] == "high"

@@ -255,3 +255,19 @@ def test_model_server_redirect_is_refused():
     with pytest.raises(ModelError, match="redirected"):
         m._post({})
     assert seen["allow_redirects"] is False
+
+
+def test_doctor_reports_a_shared_state_folder_and_a_broken_audit_log(tmp_path, monkeypatch):
+    """P3: maid doctor names what is wrong and exits 1."""
+    from maid import authority, doctor
+    monkeypatch.setenv("MAID_STATE_DIR", str(tmp_path / "st"))
+    rows = {w: s for s, w, _ in doctor.checks()}
+    assert rows["state folder"] == "ok" and rows["audit log"] == "ok" and rows["python"] == "ok"
+    authority.audit("test", "remote-endpoint", "x", "me")
+    with open(authority.audit_path(), "a") as f:
+        f.write("not json\n")
+    os.chmod(tmp_path / "st", 0o777)
+    rows = {w: (s, d) for s, w, d in doctor.checks()}
+    assert rows["state folder"][0] == "fail" and "chmod 700" in rows["state folder"][1]
+    assert rows["audit log"][0] == "fail"
+    assert doctor.main() == 1

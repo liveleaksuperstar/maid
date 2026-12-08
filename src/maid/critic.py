@@ -115,6 +115,7 @@ def run(task: dict, claims: list[dict], by_rules: set[str], store, tools, author
     critic, referee = author, judge or author
     if not hasattr(critic, "critique") or not hasattr(referee, "critique"):
         return claims, [], [], []
+    claims = [dict(c) for c in claims]  # a downgrade changes the copy, never the caller's claim (P3)
     refuted: list[tuple[dict, str]] = []
     downgraded: list[dict] = []
     log: list[dict] = []

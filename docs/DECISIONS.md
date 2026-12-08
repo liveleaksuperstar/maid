@@ -718,6 +718,23 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   hypothesis. (Q5) specialists' call patterns accept every spelling names.py knows; one table
   of variants is tested against flow, capabilities, anti and specialists.
 
+- **D1, P3.** Docs and small fixes. README says "no third-party native parser" and lists what
+  CPython's own C code (zlib, re, hashlib, sqlite3) does with sample bytes; the quick start's
+  `--jinja` and `-fa` no longer ask for the terminal code (`serve.PLAIN_EXTRA`: flags that only
+  change templating or attention kernels). The report says who wrote each claim (rules or
+  model), marks tasks done in degraded mode, and shows a claim the critic left undecided as a
+  low-confidence hypothesis (the downgrade is now written to the thread; before, it changed
+  only an in-memory dict). The injection filters are documented as a signal, not a control.
+  SANDBOX.md says trace text needs the S1 escaping. `maid worker` and MCP `maid_open` read
+  sample ZIPs like `maid run`. String scans are compiled regexes (4x faster, same runs, checked
+  against the old loops); entropy stays a loop, since `Counter` and `bytes.count` were no
+  faster. Quote matching reads the fence's `‹‹‹`/`›››` back as `<<<`/`>>>`. `critic.run`
+  returns copies; `FallbackModel` reads its cool-downs under its lock. `maid doctor` checks
+  versions, helpers, state-folder modes and the audit chain. `requirements.lock` pins every
+  dependency with hashes. Left open: `inflate` still refuses a pumped file whose padding is
+  not one repeated byte (a fallback that loads only what the headers describe needs its own
+  review, since it changes what "the file" means for coverage).
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

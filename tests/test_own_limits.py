@@ -85,3 +85,40 @@ def test_the_cli_caps_its_own_memory():
     if not sys.platform.startswith("linux"):
         pytest.skip("RLIMIT_DATA is enforced on Linux")
     assert subprocess.run([sys.executable, "-c", code]).returncode == 7
+
+
+def test_string_scans_match_a_byte_loop():
+    """P3: the regex scans give the same runs as the plain loops they replaced."""
+    import random
+    from maid import binary as B
+
+    def ascii_loop(buf):
+        out, start = [], None
+        for i, b in enumerate(buf + b"\x00"):
+            ok = 0x20 <= b < 0x7F or b == 0x09
+            if ok and start is None:
+                start = i
+            elif not ok and start is not None:
+                if i - start >= B.MIN_STRING:
+                    out.append((start, buf[start:i].decode("ascii")))
+                start = None
+        return out
+
+    def utf16_loop(buf):
+        out, i, n = [], 0, len(buf) - 1
+        while i < n:
+            j = i
+            while j < n and 0x20 <= buf[j] < 0x7F and buf[j + 1] == 0:
+                j += 2
+            if (j - i) // 2 >= B.MIN_STRING:
+                out.append((i, buf[i:j].decode("utf-16-le")))
+                i = j
+            else:
+                i += 2 if j > i else 1
+        return out
+
+    rnd = random.Random(7)
+    for _ in range(5000):
+        buf = bytes(rnd.choice(b"ab\x00\x00\t\x01 Z") for _ in range(rnd.randint(0, 50)))
+        assert list(B._ascii_runs(buf)) == ascii_loop(buf), buf
+        assert list(B._utf16_runs(buf)) == utf16_loop(buf), buf

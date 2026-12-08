@@ -293,3 +293,17 @@ def test_pe_ordinal_and_delay_imports_keep_their_meaning(tmp_path):
     text = store.get(Tools(b, store).imports_list())["text"]
     assert "import WSAStartup" in text and "dll=ws2_32.dll" in text and "delay-load" in text
     assert f"imphash={b.imphash}" in text
+def test_mcp_open_reads_a_sample_zip_in_memory(pe_path, tmp_path, monkeypatch):
+    """P3: maid_open, like maid run, reads a password-protected sample ZIP without writing it out."""
+    import hashlib
+
+    from maid import samplezip
+    raw = open(pe_path, "rb").read()
+    z = tmp_path / "sample.zip"
+    z.write_bytes(samplezip.write_aes({"tiny.exe": raw}))
+    s = _mcp(tmp_path, monkeypatch)
+    err, text = _call(s, "maid_open", {"path": str(z)})
+    assert not err, text
+    assert hashlib.sha256(raw).hexdigest() in text
+    written = [f for _, _, fs in os.walk(tmp_path) for f in fs]
+    assert "tiny.exe" not in written
