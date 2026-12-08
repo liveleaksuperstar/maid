@@ -20,6 +20,8 @@ NAME_RE = re.compile(r"<([^>]+)>")
 LIT_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 TABLE_RE = re.compile(r"\{table: ([^}]+)\}")
 VIRTUAL_RE = re.compile(r"\{virtual slot (\d+): ([^}]+)\}")
+APIHASH_RE = re.compile(r"\{api hash ([\w-]+): ([\w.]+)\}")
+STACK_RE = re.compile(r'\{stack string "((?:[^"\\]|\\.)*)"\}')
 CALL_TARGET_RE = re.compile(r"^call 0x[0-9a-f]+$")
 HEADER_RE = re.compile(r"^; (function|region) (.+?) \[(0x[0-9a-f]+), (0x[0-9a-f]+)\)")
 MAX_CLAIMS = 24
@@ -334,7 +336,7 @@ class HeuristicModel:
 
     def _code_claims(self, task, recs):
         """Shared by func and region tasks: read disassembly pages and xrefs."""
-        out, calls, lits, mnemonics = [], {}, {}, []
+        out, calls, lits, mnemonics, stacks, hashes = [], {}, {}, [], {}, {}
         tables, indirect, virtual = {}, [], []
         header = None
         for r in recs:
@@ -355,7 +357,11 @@ class HeuristicModel:
                 for n in NAME_RE.findall(note):
                     if insn.startswith("call") and not through_table:
                         calls.setdefault(n, (r["ev_id"], quote, addr))
-                for lit in LIT_RE.findall(note):
+                for alg, api in APIHASH_RE.findall(note):
+                    hashes.setdefault(api, (r["ev_id"], quote, addr, alg))
+                for st in STACK_RE.findall(note):  # built in the frame, not referenced from data (Q3)
+                    stacks.setdefault(st, (r["ev_id"], quote, addr))
+                for lit in LIT_RE.findall(STACK_RE.sub("", note)):
                     lits.setdefault(lit, (r["ev_id"], quote, addr))
                 if tm:
                     tables.setdefault(addr, (r["ev_id"], quote, tm[1].split(", ")))
@@ -405,6 +411,14 @@ class HeuristicModel:
             if not calls:
                 out.append(_claim(f"{disp} makes no direct calls in [{lo}, {hi}).", "behavior",
                                   [_cite(ev, hline)], "medium"))
+            for api, (hev, q, a, alg) in list(hashes.items())[:8]:
+                out.append(_claim(f"{disp} uses the {alg} hash of {api} as a constant at {a}, so it probably "
+                                  f"looks {api} up by hash at run time instead of importing it.", "hypothesis",
+                                  [_cite(hev, q, a), _cite(hev, f"{{api hash {alg}: {api}}}")], "medium"))
+            for st, (sev, q, a) in list(stacks.items())[:6]:
+                out.append(_claim(f'{disp} builds the string "{st}" in its stack frame, one store at a time '
+                                  f"(the last store is at {a}), so the text is not in the file's strings.", "data",
+                                  [_cite(sev, q, a), _cite(sev, f'{{stack string "{st}"}}')]))
             for lit, (lev, q, a) in list(lits.items())[:6]:
                 out.append(_claim(f'{disp} references the string "{lit}" at {a}.', "data",
                                   [_cite(lev, q, a), _cite(lev, f'"{lit}"')]))
@@ -446,6 +460,29 @@ class HeuristicModel:
         out += _guard(self._fields, disp, recs, arg_regs=self._arg_regs)
         out += _guard(self._anti, disp, recs, GO_STD.match(header[3] or "") is not None)
         out += _guard(self._keys, disp, recs)
+        out += _guard(self._decrypted, disp, recs)
+        return out
+
+    @staticmethod
+    def _decrypted(disp, recs):
+        """A decryption the rules tried that came out as text (crypto.try, Q4)."""
+        out = []
+        page = next((d for d in recs if d["tool"] == "disasm.range"), None)  # names the function
+        own = [_cite(page["ev_id"], page["text"].splitlines()[0])] if page else []
+        for r in recs:
+            if r["tool"] != "crypto.try":
+                continue
+            lines = r["text"].splitlines()
+            head = lines[0]
+            m = re.match(r"^; ([\w-]+) key (0x[0-9a-f]+) \((\d+) bytes, (\w+)\) data (0x[0-9a-f]+) \((\d+) bytes\)", head)
+            text = next((ln for ln in lines if ln.startswith("output text: ")), None)
+            if not m or text is None:
+                continue
+            shown = LIT_RE.search(text)
+            snippet = shown[1][:60].rstrip("\\") if shown else ""
+            out.append(_claim(f"Decrypting the {m[6]} bytes at {m[5]} with {m[1]}, using the {m[3]} bytes at {m[2]}, "
+                              f'gives readable text ("{snippet}"), so {disp} probably decrypts data stored at {m[5]}.',
+                              "hypothesis", [_cite(r["ev_id"], head), _cite(r["ev_id"], text[:200])] + own, "medium"))
         return out
 
     @staticmethod

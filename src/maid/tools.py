@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import __version__, cfg, cipherref, flow, vm
+from . import __version__, apihash, cfg, cipherref, flow, stackstr, vm
 from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
@@ -274,11 +274,17 @@ class Tools:
                 line += f" slot={got:#x}"
             if plt is not None:
                 line += f" plt={plt:#x}"
+            dll = b.import_dlls.get(name)
+            if dll:
+                line += f" dll={dll}"
+            if name in b.delay_imports:
+                line += " delay-load"
             lines.append(line)
-            rows.append({"name": name, "got": got, "plt": plt})
+            rows.append({"name": name, "got": got, "plt": plt, "dll": dll, "delay": name in b.delay_imports})
         for name in sorted(b.exports):
             lines.append(f"export {name}")
-        lines.append(f"total imports={len(b.imports)} exports={len(b.exports)}")
+        lines.append(f"total imports={len(b.imports)} exports={len(b.exports)}"
+                     + (f" imphash={b.imphash}" if b.imphash else ""))
         return self.store.put("imports.list", VERSION, {}, "\n".join(lines),
                               {"imports": rows, "exports": sorted(b.exports)})
 
@@ -334,10 +340,16 @@ class Tools:
             raise ToolError("nothing to disassemble")
         label = label or self._label(start, end)
         pages = [insns[i : i + PAGE_INSNS] for i in range(0, len(insns), PAGE_INSNS)]
+        built = stackstr.find(insns)  # text assembled by stores into the stack frame (Q3)
         ids = []
+
+        def extra(k: int) -> str | None:
+            notes = [self._virtual_note(insns, k)] + [f'{{stack string "{escape(t)}"}}'
+                                                       for t in built.get(insns[k].addr, [])]
+            return " ".join(n for n in notes if n) or None
         for n, page in enumerate(pages):
             lines = [f"; {label} [{start:#x}, {end:#x}) page {n + 1}/{len(pages)}"]
-            lines += [self.render(i, self._virtual_note(insns, n * PAGE_INSNS + j)) for j, i in enumerate(page)]
+            lines += [self.render(i, extra(n * PAGE_INSNS + j)) for j, i in enumerate(page)]
             ids.append(self.store.put(
                 "disasm.range", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}", "page": n},
                 "\n".join(lines),
@@ -554,6 +566,42 @@ class Tools:
         return self.store.put("crypto.try", VERSION, args, "\n".join(lines),
                               {"printable": round(p, 3), "hex": out.hex()}, data, data + data_len)
 
+    def auto_decrypt(self, sig_names: set[str], candidates: list[dict], data_len: int = 256,
+                     limit: int = 3) -> list[str]:
+        """Try the cipher a function's constants name, with each key candidate it loads, on each
+        other candidate it loads: at most a few hundred small decryptions, in this process. Only
+        results that read as text or start with MZ are stored (as crypto.try records), so a
+        loader's C2 list or second stage is shown without anyone asking (docs/REVIEW.md Q4)."""
+        algs = []
+        if any(n.startswith("TEA") for n in sig_names):
+            algs += [("xtea", 16), ("tea", 16)]
+        if any(n.startswith("AES") for n in sig_names):
+            algs += [("aes-ecb", 16), ("aes-ecb", 32)]
+        out: list[str] = []
+        addrs = [c["addr"] for c in candidates][:12]
+        for alg, klen in algs:
+            for k in addrs:
+                key = self.b.read(k, klen)
+                if len(key) != klen:
+                    continue
+                for d in addrs:
+                    if d == k:
+                        continue
+                    sec = self.b.section_for(d)
+                    n = min(data_len, (sec.end - d) if sec else 0) // 16 * 16
+                    if n < 16:
+                        continue
+                    for order in ("le", "be") if alg in ("tea", "xtea") else ("le",):
+                        try:
+                            plain = cipherref.decrypt(alg, key, self.b.read(d, n), b"", "<" if order == "le" else ">")
+                        except ValueError:
+                            continue
+                        if cipherref.printable(plain) >= 0.85 or plain.startswith(b"MZ"):
+                            out.append(self.crypto_try(alg, k, klen, d, n, None, order))
+                            if len(out) >= limit:
+                                return out
+        return out
+
     # ------------------------------------------------------------------ helpers
     def name(self, addr: int) -> str | None:
         n = self.b.name_of(addr)
@@ -599,6 +647,11 @@ class Tools:
             p = self.b.got_pointer(t)  # an unnamed GOT slot holding the address of local code (PIE)
             if p is not None and self.name(p):
                 notes.append(f"<{self.name(p)}>")
+        for imm in ins.imms:  # an API name's hash, compared or stored as a constant (Q2)
+            v = imm & 0xFFFFFFFF if (imm >> 32) in (0, 0xFFFFFFFF, -1) else None
+            hit = apihash.lookup(v) if v is not None and v not in ins.refs else None
+            if hit:
+                notes.append(f"{{api hash {hit[0]}: {hit[1]}}}")
         if ins.pad and ins.mnemonic not in ("nop", "int3"):
             notes.append("(padding)")
         if notes:

@@ -48,7 +48,11 @@ def _keys(tools: Tools, t: dict) -> list[str]:
     if not rec or not any(h.get("category") == "crypto" for h in rec["result"] or []):
         return []
     ev = tools.crypto_keys(t["lo"], t["hi"])
-    return [ev] if tools.store.get(ev)["result"] else []
+    cands = tools.store.get(ev)["result"]
+    if not cands:
+        return []
+    names = {h.get("rule", "") for h in rec["result"] or [] if h.get("category") == "crypto"}
+    return [ev] + tools.auto_decrypt(names, cands)  # the rules try the obvious decryptions (Q4)
 
 
 def _flow(tools: Tools, t: dict) -> list[str]:

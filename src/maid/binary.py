@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 import iced_x86 as ix
 import pefile
+from pefile import ordlookup
 
 from . import coff, gopclntab, inflate, jumptables, macho, sigs
 from elftools.elf.constants import SH_FLAGS
@@ -147,6 +148,9 @@ class Binary:
         self.fat_slice: tuple[int, int] | None = None
         self.image_base: int | None = None  # where other tools put RVA 0 (ELF lowest PT_LOAD, PE ImageBase)
         self.imports: set[str] = set()
+        self.import_dlls: dict[str, str] = {}  # import -> the DLL it comes from (PE)
+        self.delay_imports: set[str] = set()  # PE delay-load imports
+        self.imphash: str | None = None
         self.exports: set[str] = set()
         self.func_ranges: dict[int, int] = {}  # start -> size, from unwind / function-start metadata
         self.func_range_source = ""
@@ -215,6 +219,8 @@ class Binary:
         self.stub_names = {a: safe_name(n) for a, n in self.stub_names.items()}
         self.reloc_names = {a: safe_name(n) for a, n in self.reloc_names.items()}
         self.imports = {safe_name(n) for n in self.imports}
+        self.import_dlls = {safe_name(n): safe_name(d) for n, d in self.import_dlls.items()}
+        self.delay_imports = {safe_name(n) for n in self.delay_imports}
         self.exports = {sym(n) for n in self.exports}
         renamed = {}
         seen: dict[str, int] = {}
@@ -501,6 +507,7 @@ class Binary:
             pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
             pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"],
             pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXCEPTION"],
+            pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"],
         ])
         for rf in getattr(pe, "DIRECTORY_ENTRY_EXCEPTION", []) or []:  # x64 .pdata RUNTIME_FUNCTIONs
             st = getattr(rf, "struct", None)
@@ -508,12 +515,28 @@ class Binary:
                 self.func_ranges.setdefault(base + st.BeginAddress, st.EndAddress - st.BeginAddress)
         if self.func_ranges:
             self.func_range_source = "pdata"
-        for dll in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
-            for imp in dll.imports:
-                name = imp.name.decode("ascii", "replace") if imp.name else f"ord{imp.ordinal}"
-                self.imports.add(name)
-                if imp.address:
-                    self.got_names[imp.address] = name
+        # Q1: keep each import's DLL, name well-known ordinals (ws2_32 115 is WSAStartup), and read
+        # delay-load imports, which are as much a part of what the program calls as the rest.
+        for delayed, entries in ((False, getattr(pe, "DIRECTORY_ENTRY_IMPORT", None) or []),
+                                 (True, getattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT", None) or [])):
+            for dll in entries:
+                dname = (dll.dll or b"").decode("ascii", "replace").lower()
+                for imp in dll.imports:
+                    if imp.name:
+                        name = imp.name.decode("ascii", "replace")
+                    else:
+                        known = ordlookup.ordLookup(dll.dll or b"", imp.ordinal, make_name=False)
+                        name = known.decode("ascii", "replace") if known else f"ord{imp.ordinal}"
+                    self.imports.add(name)
+                    self.import_dlls.setdefault(name, dname)
+                    if delayed:
+                        self.delay_imports.add(name)
+                    if imp.address:
+                        self.got_names[imp.address] = name
+        try:
+            self.imphash = pe.get_imphash() or None
+        except Exception:  # noqa: BLE001 - a hash for triage, never a reason to refuse the file
+            self.imphash = None
         bases = [base + sec.VirtualAddress for sec in pe.sections]
         for name, addr, is_func in coff.image_symbols(self.data, pe.FILE_HEADER.PointerToSymbolTable,
                                                       pe.FILE_HEADER.NumberOfSymbols, bases):

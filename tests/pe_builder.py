@@ -11,7 +11,9 @@ def _rip(insn_rva: int, insn_len: int, target_rva: int) -> bytes:
     return struct.pack("<i", target_rva - (insn_rva + insn_len))
 
 
-def build() -> bytes:
+def build(ordinal: bool = False, delay: bool = False) -> bytes:
+    """ordinal: also import WS2_32 ordinal 115 (WSAStartup) by number; delay: also delay-load
+    ADVAPI32!RegOpenKeyExA (docs/REVIEW.md Q1)."""
     code = bytearray()
 
     def emit(b: bytes):
@@ -38,6 +40,21 @@ def build() -> bytes:
     rdata[0xD0:0xDE] = b"\0\0ExitProcess\0"
     rdata[0xF0:0x100] = b"\0\0WriteConsoleA\0"
     vsize_rdata = 0x100
+    import_size = 40
+    if ordinal:
+        struct.pack_into("<IIIII", rdata, 0x34, RDATA_RVA + 0x110, 0, 0, RDATA_RVA + 0x130, RDATA_RVA + 0x120)
+        struct.pack_into("<QQ", rdata, 0x110, (1 << 63) | 115, 0)  # ILT: by ordinal
+        struct.pack_into("<QQ", rdata, 0x120, (1 << 63) | 115, 0)  # IAT
+        rdata[0x130:0x13B] = b"WS2_32.dll\0"
+        import_size, vsize_rdata = 60, 0x200
+    if delay:
+        struct.pack_into("<IIIIIIII", rdata, 0x140, 1, RDATA_RVA + 0x180, RDATA_RVA + 0x1D0, RDATA_RVA + 0x1C0,
+                         RDATA_RVA + 0x190, 0, 0, 0)
+        rdata[0x180:0x18D] = b"ADVAPI32.dll\0"
+        struct.pack_into("<QQ", rdata, 0x190, RDATA_RVA + 0x1A0, 0)  # delay INT
+        rdata[0x1A0:0x1B0] = b"\0\0RegOpenKeyExA\0"
+        struct.pack_into("<QQ", rdata, 0x1C0, BASE + TEXT_RVA, 0)  # delay IAT (points at a stub before binding)
+        vsize_rdata = 0x200
 
     dos = bytearray(0x40)
     dos[0:2] = b"MZ"
@@ -51,7 +68,9 @@ def build() -> bytes:
     opt += struct.pack("<QQQQ", 0x100000, 0x1000, 0x100000, 0x1000)
     opt += struct.pack("<II", 0, 16)
     dirs = [(0, 0)] * 16
-    dirs[1] = (RDATA_RVA + 0x20, 40)  # import directory
+    dirs[1] = (RDATA_RVA + 0x20, import_size)  # import directory
+    if delay:
+        dirs[13] = (RDATA_RVA + 0x140, 64)  # delay-load import directory
     dirs[12] = (RDATA_RVA + 0xA0, 24)  # IAT
     opt += b"".join(struct.pack("<II", *d) for d in dirs)
     assert len(opt) == 0xF0
