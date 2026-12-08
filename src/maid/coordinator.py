@@ -5,7 +5,8 @@ leases, and stops the loop when the coverage rule says the binary is fully disse
 
 Task graph:
     triage ──► sweep ──► one func task per function (leaves first), one region task per
-           │             non-function region, flow and vm tasks, data tasks
+           │             non-function region, flow and vm tasks, data tasks; generated junk and
+           │             Go runtime/std runs get one junk or library task each, not one per function
            │             └─► module tasks over the functions (each waits for its members),
            │                 then modules of modules, until a handful remain
            ├─► strings
@@ -15,6 +16,7 @@ Task graph:
 
 from __future__ import annotations
 
+import bisect
 import json
 import threading
 import time
@@ -27,8 +29,9 @@ from .board import Board
 from .coverage import Coverage, compute
 from .db import connect, get_meta, set_meta, to_db, tx
 from .inventory import exec_bytes
-from .inventory import data_objects
+from .inventory import data_objects, function_at
 from .roles import DEFAULT_WORKERS
+from .tools import MAX_LIB
 from .worker import Outage, Worker
 from .junk import clusters as _clusters
 from .inventory import inventory as _inventory
@@ -138,6 +141,18 @@ class Coordinator:
                     self.board.add("junk", f"{lo:#x}", lo, hi, 0, {"count": len(group), "name": f"junk_{lo:x}"})
                     self.log(f"[coordinator] {len(group)} generated-looking functions at {lo:#x}-{hi:#x}: one junk task")
             self._enrich(task, "junk clusters", junk)
+
+            def library():
+                runs = library_runs(self.binary, items, members)
+                for group in runs:  # Go runtime and std: one task per run, so model time goes to own code
+                    lo, hi = group[0]["lo"], group[-1]["hi"]
+                    members.update(it["lo"] for it in group)
+                    self.board.add("library", f"{lo:#x}", lo, hi, 1, {"count": len(group), "name": f"golib_{lo:x}"})
+                if runs:
+                    n = sum(len(g) for g in runs)
+                    self.log(f"[coordinator] {n} Go runtime and standard-library functions: {len(runs)} library "
+                             "task(s), no function task each")
+            self._enrich(task, "Go library functions", library)
             funcs = [(it["lo"], it["hi"]) for it in items if it["kind"] == "func" and it["lo"] not in members]
             edges: dict = {}
             height: dict = {}
@@ -163,6 +178,7 @@ class Coordinator:
 
             def flows():
                 srcs = flow.sites(self.binary) if flow.arg_regs(self.binary) else []
+                srcs = [(site, src) for site, src in srcs if not self._in_library(site)]
                 for site, src in srcs:  # one task per input read: where does it go?
                     self.board.add("flow", f"{site:#x}", None, None, 5,
                                    {"site": f"{site:#x}", "source": src, "name": f"flow_{site:x}"})
@@ -172,6 +188,8 @@ class Coordinator:
 
             def vms():
                 for it in vm.interpreters(self.binary):
+                    if self._in_library(it.dispatch):  # the Go runtime's own switch tables
+                        continue
                     self.board.add("vm", f"{it.dispatch:#x}", None, None, 4,
                                    {"dispatch": f"{it.dispatch:#x}", "func": it.func, "name": f"vm_{it.dispatch:x}",
                                     "cases": len(it.targets)})
@@ -193,6 +211,13 @@ class Coordinator:
             self.log(f"[coordinator] inventory: {sum(1 for i in items if i['kind'] == 'func')} functions, "
                      f"{sum(1 for i in items if i['kind'] == 'region')} regions, {len(data)} data objects")
         self.board.mark_processed(task["id"])
+
+    def _in_library(self, addr: int) -> bool:
+        """addr is inside a Go runtime or standard-library function: its flows and interpreters are
+        the toolchain's, not the program's, and a library task already covers the function."""
+        lib = getattr(self.binary, "go_library", None)
+        f = function_at(self.binary, addr) if lib else None
+        return bool(f and f.lo in lib)
 
     def _enrich(self, task: dict, what: str, step) -> bool:
         """One optional step after the sweep. A bug in it costs that enrichment, not the run: before
@@ -322,6 +347,37 @@ class Coordinator:
         return RunResult(status, compute(self.con), time.time() - start,
                          {w.name: {"done": w.done, "errors": w.errors} for w in self.workers}
                          | {n: {"process": p.pid, "exit": p.returncode} for n, p in self.procs.items()})
+
+
+def library_runs(binary: Binary, items: list[dict], taken: set[int]) -> list[list[dict]]:
+    """Runs of adjacent Go runtime and standard-library functions (Binary.go_library), each at
+    most MAX_LIB long. A run never spans a function of the program's own, so a library task's
+    range covers library functions only."""
+    lib = getattr(binary, "go_library", None)
+    if not lib:
+        return []
+    starts = sorted(lib)
+
+    def inside(a: int) -> bool:  # a start, or an entry point inside one (runtime.duffzero is called mid-way)
+        if a in lib:
+            return True
+        k = bisect.bisect_right(starts, a) - 1
+        return k >= 0 and a < starts[k] + binary.symbols.get(starts[k], ("", 0))[1]
+    out: list[list[dict]] = []
+    run: list[dict] = []
+    for it in sorted((i for i in items if i["kind"] == "func"), key=lambda i: i["lo"]):
+        if inside(it["lo"]) and it["lo"] not in taken and (not run or run[-1]["section"] == it["section"]):
+            run.append(it)
+            if len(run) == MAX_LIB:
+                out.append(run)
+                run = []
+            continue
+        if run:
+            out.append(run)
+        run = [it] if inside(it["lo"]) and it["lo"] not in taken else []
+    if run:
+        out.append(run)
+    return out
 
 
 def clusters_of(binary: Binary, items: list[dict]):

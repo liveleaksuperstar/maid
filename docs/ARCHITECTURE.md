@@ -99,7 +99,7 @@ triage ──► sweep ──► func (one per function, leaves first) ──►
 | Role | Task kinds | Default instances |
 |---|---|---|
 | triage | triage, rollup | 1 |
-| disasm | sweep, region, junk | 1 |
+| disasm | sweep, region, junk, library | 1 |
 | strings | strings, imports, data | 1 |
 | function | func, flow, vm, module, special | 3 |
 | verify | any task in Review | 2 |
@@ -108,6 +108,12 @@ A run of 64 or more adjacent functions that look generated (no symbol names, no 
 no string references, almost all arithmetic, and either many large random immediates or many
 functions of the same shape) becomes a single `junk` task instead of one task per function, so
 thousands of stalling functions do not swamp the model or the board.
+
+In a Go binary the pclntab names every function, stripped or not, and each name says whose code
+it is (`golib.py`): the runtime, the standard library and compiler-generated helpers are some 95%
+of a small program. Each run of adjacent such functions (at most 400) becomes one rules-only
+`library` task, listed by `lib.view`, so the model's time goes to the program's own functions
+(`main.*`, its module, third-party packages). Their flow sites and switch tables are skipped too.
 
 The coordinator is the only component that creates tasks. It seeds the triage task, reacts
 when tasks reach Done (the sweep's inventory becomes func, region and data tasks), reaps
@@ -297,7 +303,7 @@ ledger.py keeps two binary-wide tables next to the board.
 |---|---|
 | C1 | triage, sweep, strings and imports are Done |
 | C2 | the inventory partitions every executable byte |
-| C3 | every function in the inventory is Done, or lies in a Done junk cluster |
+| C3 | every function in the inventory is Done, or lies in a Done junk cluster or Go library run |
 | C4 | every executable byte lies in a Done func or region task |
 | C5 | the rollup is Done |
 | C6 | no task is Blocked |
@@ -403,6 +409,7 @@ tests/test_memory_safety.py enforces all of this.
 | binary.py | loaders, sections, symbols, decoding, function starts |
 | inflate.py | padding runs, cutting inflated files |
 | junk.py | clusters of generated junk functions, collapsed into one task |
+| golib.py, gopclntab.py | Go function names from the pclntab; which are runtime and standard library |
 | macho.py, coff.py | Mach-O and COFF object loaders |
 | gopclntab.py | Go function names from pclntab |
 | cfg.py, jumptables.py | basic blocks, branch conditions, switch tables |
