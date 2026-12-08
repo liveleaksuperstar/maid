@@ -181,6 +181,17 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     1,024 tokens (four claims with quoted cites run long), which can never parse. The default
     budget is now 2,048, and a reply the server reports as cut off (`finish_reason: length`)
     is requested once more with twice the room before it counts as a failed step.
+38. **Structures shared across functions.** At each direct call in the straight-line start of a
+    function, an argument register still holding the caller's own argument gives a rule claim
+    "f calls g at A with its rdi in rsi" (true as dataflow, whatever g's arity). The report then
+    pools field claims: (f, rdi) and (g, rsi) join only when g uses rsi (it reads fields through
+    it or hands it on), so a leftover copy in an unused register joins nothing; groups are listed
+    under "Shared structures" with the offsets read and written by all members. Checked against
+    DWARF on stb_image built six ways (gcc/clang, -O0 to -O2, x86-64): 249 of 254 scorable
+    hand-offs connect parameters of the same type (the rest: `&s->img_x` at offset 0 passed as
+    `int *`, a hidden result pointer), and 17 of 18 groups hold a single structure type, the
+    18th being a clone the scorer cannot map. On gcc -O0 the `stbi_io_callbacks` group (seven
+    functions, reads 0, 8, 0x10) and the `stbi__context` group come out whole.
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -262,7 +273,7 @@ New weaknesses found tonight:
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
-- Narrowing virtual-call candidates by the object's type; structure layouts across functions (types shared by
-  callers and callees).
+- Narrowing virtual-call candidates by the object's type; following shared structures past the first
+  branch (hand-offs are read only along a function's straight-line start).
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

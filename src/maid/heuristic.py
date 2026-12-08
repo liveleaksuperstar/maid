@@ -298,6 +298,9 @@ class HeuristicModel:
         delta, frame = 0, None  # bytes pushed since entry; delta when ebp was set from esp
         prev = ""
         slots: dict[str, str] = {}  # -O0 spills: [rbp-0x18] -> what the argument register held
+        passes: list[tuple[str, str, str, str, str, str]] = []  # (arg, callee reg, callee, ev, line, addr)
+        wide = any(re.search(r"\br(?:[abcd]x|[sd]i|[sb]p|\d+)\b", r["text"]) for r in recs
+                   if r["tool"] == "disasm.range")  # x86-64: arguments travel in registers
         for r in recs:
             if r["tool"] != "disasm.range":
                 continue
@@ -308,7 +311,7 @@ class HeuristicModel:
                 addr, insn = m[1], m[2]
                 op, _, rest = insn.partition(" ")
                 if op in ("ret", "jmp", "ud2", "hlt") or op.startswith("int"):
-                    return _fields_out(disp, seen, limit)
+                    return _fields_out(disp, seen, limit, passes)
                 ops = [x.strip() for x in rest.split(",")] if rest else []
                 for k, o in enumerate(ops):
                     fm = re.search(r"\[(r[a-z0-9]+|e[a-z]{2})(?:\+(0x[0-9a-f]+|\d+))?\]", o)
@@ -323,6 +326,12 @@ class HeuristicModel:
                             rw[0].add("reads")  # add [m], 1 reads the field first
                 after_call, prev = prev == "call", op
                 if op == "call":
+                    callee = (m[3] or "").strip("<>")
+                    if wide and callee and "@" not in callee and " " not in callee and "+" not in callee:
+                        for reg in arg_regs:  # an argument handed on unchanged: caller and callee share its type
+                            a = alias.get(reg)  # skip a register merely left alone and never used
+                            if a in arg_regs and (a != reg or a in seen) and len(passes) < 4:
+                                passes.append((alias[reg], reg, callee, r["ev_id"], f"{addr}: {insn}", addr))
                     for c in clobbered:
                         alias.pop(c, None)
                     continue
@@ -371,7 +380,7 @@ class HeuristicModel:
                         alias[full] = alias[_REG32.get(src, src)]
                     else:
                         alias.pop(full, None)
-        return _fields_out(disp, seen, limit)
+        return _fields_out(disp, seen, limit, passes)
 
     @staticmethod
     def _branches(disp, recs, limit: int = 4):
@@ -507,8 +516,11 @@ def _off(o: int) -> str:
     return f"{o:#x}" if o >= 10 else str(o)
 
 
-def _fields_out(disp, seen, limit):
+def _fields_out(disp, seen, limit, passes=()):
     out = []
+    for arg, reg, callee, ev, line, addr in passes:
+        out.append(_claim(f"{disp} calls {_fmt_name(callee)} at {addr} with its {arg} in {reg}.",
+                          "hypothesis", [_cite(ev, line, addr)], "medium"))
     for reg, offs in list(seen.items())[:limit]:
         if len(offs) < 2:
             continue  # one access says little about a layout

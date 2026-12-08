@@ -87,12 +87,70 @@ def markdown(data: dict) -> str:
                 lines.append(f"  - {_cite(ci)}")
         for c in t.get("disputed", []):
             lines.append(f"- ~~{c['claim']}~~ _(disputed by the entailment check; not verified)_")
+    groups = structures(data)
+    if groups:
+        lines += ["", "## Shared structures", "",
+                  "Pointer arguments handed on unchanged from caller to callee point to the same structure, so",
+                  "their field accesses are pooled. Each row rests on the verified claims above.", "",
+                  "| structure | used by | offsets read | offsets written |", "|---|---|---|---|"]
+        for k, g in enumerate(groups, 1):
+            lines.append(f"| S{k} | {', '.join(f'{f} ({r})' for f, r in g['members'])} | "
+                         f"{', '.join(g['reads']) or '-'} | {', '.join(g['writes']) or '-'} |")
     names = _cpp_names("\n".join(lines))
     if names:
         lines += ["", "## C++ names", "", "Mangled names as they appear above, with their demangled form.", "",
                   "| mangled | demangled |", "|---|---|"]
         lines += [f"| `{m}` | `{d}` |" for m, d in names]
     return "\n".join(lines) + "\n"
+
+
+FIELDS_RE = re.compile(r"^(\S+) treats (rdi|rsi|rdx|rcx|r8|r9) as a pointer to a structure or array: it (.*)\.$")
+PASS_RE = re.compile(r"^(\S+) calls (\S+) at 0x[0-9a-f]+ with its (rdi|rsi|rdx|rcx|r8|r9) in (rdi|rsi|rdx|rcx|r8|r9)\.$")
+
+
+def structures(data: dict) -> list[dict]:
+    """Pool field claims across functions joined by "passes its R unchanged to g as R'" claims."""
+    parent: dict[tuple, tuple] = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    fields: dict[tuple, tuple[set, set]] = {}
+    passes = []
+    for t in data["tasks"]:
+        for c in t["claims"]:
+            if m := FIELDS_RE.match(c["claim"]):
+                rd, wr = fields.setdefault((m[1], m[2]), (set(), set()))
+                for part in m[3].split(" and "):
+                    offs = re.findall(r"\b(0x[0-9a-f]+|\d+)\b", part)
+                    (wr if part.startswith("writes") else rd).update(int(o, 0) for o in offs)
+                find((m[1], m[2]))
+            elif m := PASS_RE.match(c["claim"]):
+                passes.append(((m[1], m[3]), (m[2], m[4])))
+    # A register still holding a value at a call is an argument only if the callee uses it: it
+    # reads fields through it or hands it on in turn. Leftover copies in higher registers join nothing.
+    used = set(fields) | {src for src, _ in passes}
+    for src, dst in passes:
+        if dst in used:
+            parent[find(src)] = find(dst)
+    groups: dict[tuple, list] = {}
+    for node in list(parent):
+        groups.setdefault(find(node), []).append(node)
+    out = []
+    for members in groups.values():
+        used = [n for n in members if n in fields]
+        if len(members) < 2 or not used:
+            continue
+        rd = set().union(*(fields[n][0] for n in used))
+        wr = set().union(*(fields[n][1] for n in used))
+        out.append({"members": sorted(members), "reads": [f"{o:#x}" for o in sorted(rd)],
+                    "writes": [f"{o:#x}" for o in sorted(wr)]})
+    out.sort(key=lambda g: -len(g["members"]))
+    return out
 
 
 def _cpp_names(text: str) -> list[tuple[str, str]]:

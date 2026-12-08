@@ -345,3 +345,22 @@ def test_structure_fields_match_dwarf(tmp_path, bits):
     sc = score_fields(exe, collect(c.con)["tasks"], int(bits))
     assert sc.scored >= 1 and sc.offsets >= 3, sc
     assert sc.precision == 1.0, sc.wrong
+
+
+def test_structure_shared_by_caller_and_callee(tmp_path):
+    """outer(r) hands r to inner(scale, r) in rsi: one structure, fields pooled from both."""
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    from maid.report import collect, structures
+    exe = str(tmp_path / "shared")
+    subprocess.run(["gcc", "-O1", "-o", exe, os.path.join(HERE, "fixtures", "shared.c")], check=True)
+    b, c, res = run(exe, tmp_path, timeout=120)
+    assert res.status == "complete", res
+    claims = [r[0] for r in c.con.execute(
+        "SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind = 'claim'") if r[0]]
+    assert any(x.startswith("`outer` calls `inner` at ") and x.endswith("with its rdi in rsi.") for x in claims), \
+        [x for x in claims if "with its" in x]
+    groups = structures(collect(c.con))
+    g = next(g for g in groups if ("`outer`", "rdi") in g["members"])
+    assert ("`inner`", "rsi") in g["members"]
+    assert "0x8" in g["reads"] and "0x14" in g["reads"] and "0x10" in g["writes"] and "0x0" in g["writes"], g

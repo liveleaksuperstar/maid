@@ -110,14 +110,23 @@ def _params(path: str) -> dict[int, list]:
 
 
 def _resolve(param):
+    for _ in range(4):  # an inlined or out-of-line copy keeps its type on the abstract origin
+        if "DW_AT_type" in param.attributes or "DW_AT_abstract_origin" not in param.attributes:
+            break
+        param = param.get_DIE_from_attribute("DW_AT_abstract_origin")
     t = _strip(param.get_DIE_from_attribute("DW_AT_type")) if "DW_AT_type" in param.attributes else None
     info = {"type": t.tag if t is not None else None, "name": None, "struct": None}
+    if t is not None and "DW_AT_byte_size" in t.attributes:
+        info["size"] = t.attributes["DW_AT_byte_size"].value
     if t is not None and "DW_AT_name" in t.attributes:
         info["name"] = t.attributes["DW_AT_name"].value.decode(errors="replace")
     if t is not None and t.tag == "DW_TAG_pointer_type" and "DW_AT_type" in t.attributes:
         pointee = _strip(t.get_DIE_from_attribute("DW_AT_type"))
         if pointee is not None and pointee.tag in ("DW_TAG_structure_type", "DW_TAG_union_type", "DW_TAG_class_type"):
             info["struct"] = _layout(pointee)
+        if pointee is not None:
+            info["pointee"] = (pointee.tag, pointee.attributes["DW_AT_name"].value.decode(errors="replace")
+                               if "DW_AT_name" in pointee.attributes else pointee.offset)
     return info
 
 
@@ -156,4 +165,59 @@ def score_fields(debug_binary: str, tasks: list[dict], bits: int) -> FieldScore:
                     sc.correct += 1
                 else:
                     sc.wrong.append(f"{t.get('name')}: offset {o} ({c['claim']})")
+    return sc
+
+
+PASS_RE = re.compile(r"calls (?:sub_([0-9a-f]+)|`?([^` ]+)`?) at 0x[0-9a-f]+ with its (rdi|rsi|rdx|rcx|r8|r9) "
+                     r"in (rdi|rsi|rdx|rcx|r8|r9)\.$")
+
+
+@dataclass
+class PassScore:
+    claims: int = 0
+    scored: int = 0  # both parameters found in the DWARF
+    same: int = 0  # caller's and callee's parameter have the same type
+    wrong: list[str] = field(default_factory=list)
+
+
+def _compatible(a, b) -> bool:
+    """C lets the same value change type on the way: int/unsigned, and any pointer to void *."""
+    base = "DW_TAG_base_type"
+    if a["type"] == b["type"] == base:
+        return a.get("size") == b.get("size")
+    ptr = "DW_TAG_pointer_type"
+    return a["type"] == b["type"] == ptr and (a.get("pointee") is None or b.get("pointee") is None)
+
+
+def score_passes(debug_binary: str, tasks: list[dict]) -> PassScore:
+    """x86-64 only: "f calls g at A with its rdi in rsi" is scored when g has a parameter in rsi:
+    it holds when the two parameters' types match in the DWARF (same pointee or base type)."""
+    params = _params(debug_binary)
+    names = {t.get("name"): t["lo"] for t in tasks if t.get("kind") == "func" and t.get("lo") is not None}
+    sc = PassScore()
+
+    def arg(lo, reg):
+        ints = [p for p in params.get(lo, []) if p["name"] not in FLOAT_TYPES]
+        k = ARG_REGS.index(reg)
+        return ints[k] if k < len(ints) else None
+
+    for t in tasks:
+        if t.get("kind") != "func" or t.get("lo") is None:
+            continue
+        for c in t.get("claims", []):
+            m = PASS_RE.search(c["claim"])
+            if not m:
+                continue
+            sc.claims += 1
+            callee = int(m[1], 16) if m[1] else names.get(m[2])
+            a, b = arg(t["lo"], m[3]), arg(callee, m[4]) if callee is not None else None
+            if a is None or b is None:
+                continue
+            sc.scored += 1
+            ka = (a["type"], a["name"], a.get("pointee"))
+            kb = (b["type"], b["name"], b.get("pointee"))
+            if ka == kb or _compatible(a, b):
+                sc.same += 1
+            else:
+                sc.wrong.append(f"{c['claim']} ({ka} vs {kb})")
     return sc

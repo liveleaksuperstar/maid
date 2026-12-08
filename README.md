@@ -271,5 +271,7 @@ src/maid/
 - Indirect calls (function-pointer tables, C++ virtual calls) get likely callees as
   hypotheses, not call-graph edges; virtual-call candidates are not narrowed by type.
 - C++ names (Itanium and MSVC) are demangled in the report; claims keep the exact mangled names.
+- Structure fields are pooled across callers and callees that hand the same pointer on
+  (x86-64, along each function's straight-line start); the report lists them as shared structures.
 - Tested with Qwen3.5-9B and 4B (Q4_K_M); docs/DECISIONS.md has the runs. Rules write the
   mechanical facts; the model adds interpretation, so coverage never depends on the model.
