@@ -150,3 +150,43 @@ def function_at(b: Binary, addr: int) -> Item | None:
 def function_starting(b: Binary, addr: int) -> Item | None:
     inventory(b)
     return b._func_by_start.get(addr)
+
+
+NOT_DATA = (".got", ".got.plt", ".plt.got", ".dynamic", ".eh_frame", ".eh_frame_hdr", ".gcc_except_table",
+            ".idata", ".pdata", ".xdata", ".reloc", "__got", "__la_symbol_ptr", "__nl_symbol_ptr",
+            "__unwind_info", "__eh_frame")
+MAX_OBJECT = 4096
+
+
+def data_objects(b: Binary) -> list[Item]:
+    """Global variables and tables: data addresses that code references, plus data symbols.
+
+    Strings are catalogued by the strings task, import slots by the imports task and switch
+    tables belong to their function, so none of those become objects here.
+    """
+    tables = {t for t, _ in b.jump_tables().values()}
+    addrs: set[int] = set()
+    for s in b.code_sections:
+        for ins in b.sweep().get(s.name, []):
+            for t in ins.refs:
+                addrs.add(t)
+    addrs |= set(b.data_symbols)
+    objs: dict[str, list[int]] = {}
+    for a in addrs:
+        sec = b.section_for(a)
+        if sec is None or sec.exec or sec.name in NOT_DATA or a in b.got_names or a in tables:
+            continue
+        if b.string_at(a) and a not in b.data_symbols:
+            continue
+        objs.setdefault(sec.name, []).append(a)
+    items: list[Item] = []
+    for name, lst in objs.items():
+        sec = next(x for x in b.sections if x.name == name)
+        lst.sort()
+        for k, a in enumerate(lst):
+            nxt = lst[k + 1] if k + 1 < len(lst) else sec.end
+            size = b.data_symbols.get(a, ("", 0))[1] or (nxt - a)
+            size = max(1, min(size, nxt - a, MAX_OBJECT))
+            label = b.data_symbols[a][0] if a in b.data_symbols else f"data_{a:x}"
+            items.append(Item("data", a, a + size, label, name, "symbol" if a in b.data_symbols else "xref"))
+    return items

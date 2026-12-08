@@ -254,11 +254,30 @@ class Tools:
         buf = self.b.read(addr, min(size, MAX_DATA))
         if not buf:
             raise ToolError(f"{addr:#x} is not in a file-backed section")
-        lines = []
+        n = self.name(addr)
+        lines = [f"; {len(buf)} bytes at {addr:#x}" + (f" <{n}>" if n else "")]
+        width = self.b.bitness // 8
         for off in range(0, len(buf), 16):
             chunk = buf[off : off + 16]
             asc = "".join(chr(c) if 0x20 <= c < 0x7F else "." for c in chunk)
-            lines.append(f"{addr + off:#x}: {chunk.hex(' ')}  |{asc}|")
+            line = f"{addr + off:#x}: {chunk.hex(' ')}  |{asc}|"
+            notes = []  # aligned words that point at something known: function tables, string tables
+            for w in range(0, len(chunk) - width + 1, width):
+                slot = addr + off + w
+                if slot % width:
+                    continue
+                p = self.b.pointer_at(slot)
+                if not p:
+                    continue
+                n = self.name(p)
+                s = None if n else self.b.string_at(p)
+                if n:
+                    notes.append(f"[{slot:#x}] -> <{n}>")
+                elif s:
+                    notes.append(f'[{slot:#x}] -> "{escape(s[:60])}"')
+            if notes:
+                line += "  ; " + " ".join(notes)
+            lines.append(line)
         return self.store.put("data.read", VERSION, {"addr": f"{addr:#x}", "size": size}, "\n".join(lines),
                               {"hex": buf.hex()}, addr, addr + len(buf))
 

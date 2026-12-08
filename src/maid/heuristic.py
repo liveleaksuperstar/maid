@@ -116,6 +116,41 @@ class HeuristicModel:
                                       [_cite(r["ev_id"], line, m[1])]))
         return out
 
+    def _data(self, task, recs):
+        """Who reads, writes or takes the address of a global, and what pointers it holds."""
+        name, lo = task["payload"].get("name") or f"data_{task['lo']:x}", f"{task['lo']:#x}"
+        label = f"`{name}` ({lo})" if not name.startswith("data_") else f"the data object {lo}"
+        out, by_owner = [], {}
+        for r in recs:
+            if r["tool"] == "xrefs.to":
+                for line in r["text"].splitlines():
+                    m = re.match(r"^(0x[0-9a-f]+): (\S+)\s*(.*) \(in (.+)\)$", line)
+                    if m:
+                        op, ops = m[2], m[3]
+                        dst = ops.split(",")[0]
+                        if op == "lea" or ("[" not in ops):
+                            verb = "takes the address of"
+                        elif "[" in dst and op not in ("cmp", "test", "push"):
+                            verb = "writes"
+                        else:
+                            verb = "reads"
+                        by_owner.setdefault((m[4], verb), []).append((r["ev_id"], line, m[1]))
+                    elif line == "total references=0":
+                        out.append(_claim(f"No instruction refers directly to {label}.", "data",
+                                          [_cite(r["ev_id"], line)], "medium"))
+            elif r["tool"] == "data.read":
+                for line in r["text"].splitlines():
+                    for slot, tgt in re.findall(r"\[(0x[0-9a-f]+)\] -> (<[^>]+>|\"[^\"]*\")", line):
+                        what = f"the function or symbol {tgt[1:-1]}" if tgt.startswith("<") else f"the string {tgt}"
+                        head = r["text"].splitlines()[0]
+                        cites = [_cite(r["ev_id"], line)] + ([_cite(r["ev_id"], head)] if "<" in head else [])
+                        out.append(_claim(f"The pointer stored at {slot} in {label} points to {what}.", "data", cites))
+        for (owner, verb), hits in by_owner.items():
+            o = owner if owner.startswith("sub_") or "@" in owner else f"`{owner}`"
+            out.insert(0, _claim(f"{o} {verb} {label}, from {', '.join(a for _, _, a in hits[:3])}.",
+                                 "relation", [_cite(ev, line, a) for ev, line, a in hits[:3]]))
+        return out[:MAX_CLAIMS]
+
     def _imports(self, task, recs):
         out, caps = [], {}
         for r in recs:

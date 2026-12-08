@@ -51,6 +51,16 @@ def _decompiled(tools: Tools, t: dict) -> list[str]:
     return [ev] if ev else []
 
 
+
+def _data_gather(tools, t):
+    """xrefs always; the bytes only where the file holds them (.bss has none)."""
+    sec = tools.b.section_for(t["lo"])
+    out = []
+    if sec is not None and not sec.nobits:
+        out.append(tools.data_read(t["lo"], max(1, min(t["hi"] - t["lo"], 64))))
+    out.append(tools.xrefs_to(t["lo"]))
+    return out
+
 KINDS: dict[str, KindSpec] = {
     "triage": KindSpec(
         lambda t: ("State the file format, architecture and entry point (kind data), and any signature "
@@ -89,6 +99,13 @@ KINDS: dict[str, KindSpec] = {
         lambda tools, t: tools.disasm_range(t["lo"], t["hi"]),
         ("disasm.range", "data.read"),
     ),
+    "data": KindSpec(
+        lambda t: (f"Describe the data object {t['payload'].get('name')} at [{_hx(t['lo'])}, {_hx(t['hi'])}) in "
+                   f"{t['payload'].get('section')}: which functions read, write or take its address, and what "
+                   "it holds (pointers to functions or strings, constants)."),
+        lambda tools, t: _data_gather(tools, t),
+        ("data.read", "xrefs.to"),
+    ),
     "rollup": KindSpec(
         lambda t: "Summarise the whole binary from the validated notes: main behaviours and the call graph.",
         lambda tools, t: [r["ev_id"] for r in tools.store.by_tool("note.write")],
@@ -99,7 +116,7 @@ KINDS: dict[str, KindSpec] = {
 ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
     "disasm": ("sweep", "region"),
-    "strings": ("strings", "imports"),
+    "strings": ("strings", "imports", "data"),
     "function": ("func",),
     "verify": (),
 }

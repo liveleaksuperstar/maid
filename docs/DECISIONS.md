@@ -83,6 +83,13 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     bounds check. cfg.view lists the cases, case blocks are never mistaken for functions, and
     the rules claim each switch. 99 tables in sqlite3. Alignment-only blocks are hidden from the
     CFG and fall-through skips them.
+25. **Data objects as tasks** (critique item 3): every data address code refers to, plus every
+    ELF data symbol, becomes a "data" task (import slots, strings, jump tables and unwind data
+    excluded; size runs to the next object, at most 4 KiB). Rules claim who reads, writes or
+    takes the address of each object and what its pointer words point to; data.read now names
+    the object it reads, and data symbols name globals in disassembly. Coverage rule C7: a run
+    is complete only when every data task is done. sqlite3: 1025 objects, 38 s in all; stb_image
+    corpus unchanged (16/16 complete).
 
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
@@ -122,8 +129,8 @@ Where it is still weak, most important first:
 2. **Indirect calls are invisible.** Switch tables are now resolved (24); vtables and callbacks
    still show as "indirect call", their targets found only through pointer scans, with no
    call-graph edges.
-3. **"Completely dissected" covers code, not data.** Global variables, structures and tables
-   get no tasks of their own; strings and imports are catalogued, nothing else in .data.
+3. **"Completely dissected" covers code, not data.** Fixed in 25: globals and tables that code
+   refers to are tasks now. Structure layouts (field offsets) are still not recovered.
 4. **No type or argument recovery.** Claims name calls and strings but not what is passed in
    registers beyond the strings loaded before a call.
 5. **The kanban helps less than it looks with one model slot.** Rule work is instant; model
@@ -135,6 +142,6 @@ Where it is still weak, most important first:
 
 - Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
-- Indirect-call targets (vtables, callbacks); data-section tasks; a second-model judge.
+- Indirect-call targets (vtables, callbacks); a second-model judge; structure layouts.
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.

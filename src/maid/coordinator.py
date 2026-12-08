@@ -22,6 +22,7 @@ from .board import Board
 from .coverage import Coverage, compute
 from .db import connect, set_meta, to_db, tx
 from .inventory import exec_bytes
+from .inventory import data_objects
 from .roles import DEFAULT_WORKERS
 from .worker import Worker
 
@@ -95,8 +96,17 @@ class Coordinator:
                     pri = 0
                 self.board.add(it["kind"], it["key"], it["lo"], it["hi"], pri,
                                {"name": it["name"], "section": it["section"], "source": it["source"]})
+            data = data_objects(self.binary)
+            with tx(self.con):
+                for d in data:
+                    self.con.execute("INSERT OR IGNORE INTO inventory(kind, key, lo, hi, name, section)"
+                                     " VALUES(?,?,?,?,?,?)",
+                                     ("data", f"{d.lo:#x}", to_db(d.lo), to_db(d.hi), d.name, d.section))
+            for d in data:
+                self.board.add("data", f"{d.lo:#x}", d.lo, d.hi, 0,
+                               {"name": d.name, "section": d.section, "source": d.source})
             self.log(f"[coordinator] inventory: {sum(1 for i in items if i['kind'] == 'func')} functions, "
-                     f"{sum(1 for i in items if i['kind'] == 'region')} regions")
+                     f"{sum(1 for i in items if i['kind'] == 'region')} regions, {len(data)} data objects")
         self.board.mark_processed(task["id"])
 
     def run(self) -> RunResult:

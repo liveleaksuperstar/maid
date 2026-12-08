@@ -140,6 +140,8 @@ class Binary:
         self.func_ranges: dict[int, int] = {}  # start -> size, from unwind / function-start metadata
         self.func_range_source = ""
         self.reloc_targets: set[int] = set()  # addends of relative relocations (pointers into the image)
+        self.relative_slots: dict[int, int] = {}  # slot -> value a relative relocation stores there
+        self.data_symbols: dict[int, tuple[str, int]] = {}  # global variables: addr -> (name, size)
         self._lock = threading.Lock()
         self._sweep: dict[str, list[Insn]] | None = None
         self._strings: list[tuple[int, str, str]] | None = None
@@ -214,6 +216,8 @@ class Binary:
                     if shndx == "SHN_UNDEF":
                         if st in ("STT_FUNC", "STT_NOTYPE", "STT_OBJECT"):
                             self.imports.add(sym.name)
+                    elif st == "STT_OBJECT" and not relocatable and sym["st_value"]:
+                        self.data_symbols.setdefault(sym["st_value"], (sym.name, sym["st_size"]))
                     elif st == "STT_FUNC":
                         value = sym["st_value"]
                         if relocatable:
@@ -231,6 +235,7 @@ class Binary:
                     for r in sec.iter_relocations():
                         if r.is_RELA() and r["r_addend"]:
                             self.reloc_targets.add(r["r_addend"])
+                            self.relative_slots[r["r_offset"]] = r["r_addend"]
                     continue
                 symtab = elf.get_section(link)
                 if not isinstance(symtab, SymbolTableSection):
@@ -241,6 +246,7 @@ class Binary:
                 for r in sec.iter_relocations():
                     if not relocatable and not r["r_info_sym"] and r.is_RELA() and r["r_addend"]:
                         self.reloc_targets.add(r["r_addend"])
+                        self.relative_slots[r["r_offset"]] = r["r_addend"]
                     idx = r["r_info_sym"]
                     if not idx:
                         continue
@@ -488,6 +494,14 @@ class Binary:
                    ix.Register.ESP, ix.Register.EBP, ix.Register.ESI, ix.Register.EDI)
     _WRITES = (ix.OpAccess.WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.READ_COND_WRITE)
 
+    def pointer_at(self, addr: int) -> int | None:
+        """The pointer-sized value stored at addr once loaded (relative relocations applied)."""
+        if addr in self.relative_slots:
+            return self.relative_slots[addr]
+        width = self.bitness // 8
+        raw = self.read(addr, width) if self.section_for(addr) is not None else b""
+        return int.from_bytes(raw, "little") if len(raw) == width else None
+
     def got_pointer(self, slot: int) -> int | None:
         """The link-time value of an unnamed .got slot, if it points into code."""
         if slot in self.got_names:
@@ -657,6 +671,8 @@ class Binary:
             return plt[addr] + self.stub_suffix
         if addr in self.got_names:
             return self.got_names[addr] + self.slot_suffix
+        if addr in self.data_symbols:
+            return self.data_symbols[addr][0]
         return None
 
     def known_names(self) -> set[str]:
@@ -664,6 +680,7 @@ class Binary:
         names |= {n + self.stub_suffix for n in self.plt_names().values()}
         names |= {n + "@reloc" for n in self.reloc_names.values()}
         names |= {n + self.slot_suffix for n in self.got_names.values()}
+        names |= {n for n, _ in self.data_symbols.values()}
         return names
 
 

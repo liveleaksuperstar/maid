@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 import os
 
 import pytest
@@ -9,6 +11,8 @@ from maid.coordinator import Coordinator
 from maid.heuristic import HeuristicModel
 from maid.inventory import exec_bytes, inventory
 from maid.report import write
+
+HERE = os.path.dirname(__file__)
 
 
 def run(path, tmp_path, model=None, **kw):
@@ -219,3 +223,26 @@ def test_decompiler_export_becomes_evidence(elf_pair, tmp_path):
     con = connect(f"{out}/maid.db")
     used = con.execute("SELECT body FROM thread WHERE kind='evidence'").fetchall()
     assert any(ev in r["body"] for r in used)
+
+
+@pytest.mark.parametrize("strip", [False, True], ids=["unstripped", "stripped"])
+def test_globals_are_dissected(tmp_path, strip):
+    """Globals code refers to become data tasks: who writes the counter, what the tables point to."""
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    exe = str(tmp_path / "globals")
+    subprocess.run(["gcc", "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", "globals.c")], check=True)
+    if strip:
+        subprocess.run(["strip", exe], check=True)
+    b, c, res = run(exe, tmp_path, timeout=120)
+    assert res.status == "complete", res
+    assert res.coverage.data_total > 0 and res.coverage.data_done == res.coverage.data_total
+    claims = [r["claim"] for r in c.con.execute(
+        "SELECT json_extract(body, '$.claim.claim') claim FROM thread th JOIN tasks t ON t.id = th.task_id "
+        "WHERE t.kind = 'data' AND th.kind = 'claim'")]
+    text = "\n".join(claims)
+    assert " writes " in text, text
+    assert "points to the function or symbol" in text, text   # ops[] -> add / sub
+    assert 'points to the string "alpha-command"' in text, text
+    if not strip:
+        assert "`calls`" in text and "`ops`" in text, text
