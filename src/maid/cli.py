@@ -92,10 +92,10 @@ def _procs(args, db: str) -> list[list[str]]:
         return []
     from .authority import is_local
 
-    if args.model != "heuristic":
-        for url in (args.endpoint, args.judge_endpoint, args.fallback_endpoint):
-            if url and not is_local(url):  # a child cannot ask the terminal for the grant
-                raise ValueError("--procs works with local model servers only")
+    urls = (args.judge_endpoint, args.fallback_endpoint) + ((args.endpoint,) if args.model != "heuristic" else ())
+    for url in urls:  # a judge or fallback is used even when the author is the rules
+        if url and not is_local(url):  # a child cannot ask the terminal for the grant
+            raise ValueError("--procs works with local model servers only")
     argv = [sys.executable, "-m", "maid", "--max-memory", str(args.max_memory), "worker",
             "--db", os.path.abspath(db), "--binary", os.path.abspath(args.binary), "--role", "function"]
     for k in _PROC_OPTS:
@@ -306,9 +306,11 @@ def cmd_worker(args) -> int:
         print(f"maid: {args.db} is not a board for {args.binary}", file=sys.stderr)
         return 2
     stop = threading.Event()
+    from .worker import Outage
+
     w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
                lease=args.lease, poll=0.5, strict=_judge(args), judge_model=_judge_model(args),
-               critic=args.critic)
+               critic=args.critic, outage=Outage(wait=args.model_wait))
     try:
         w.run()  # foreground; Ctrl-C to stop
     except KeyboardInterrupt:

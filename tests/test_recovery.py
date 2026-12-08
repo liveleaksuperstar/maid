@@ -240,7 +240,10 @@ def test_procs_refuse_a_remote_model():
                            fallback_endpoint=None, binary="b", max_memory=4.0, strict=False)
     with pytest.raises(ValueError, match="local model servers"):
         _procs(a, "x.db")
-    a.endpoint = "http://127.0.0.1:8080/v1"
+    a.model, a.judge_endpoint = "heuristic", "http://192.0.2.2:8080/v1"  # a remote judge with rules as author
+    with pytest.raises(ValueError, match="local model servers"):
+        _procs(a, "x.db")
+    a.model, a.judge_endpoint, a.endpoint = "openai", None, "http://127.0.0.1:8080/v1"
     argv = _procs(a, "x.db")[0]
     assert argv[argv.index("--endpoint") + 1] == a.endpoint and argv[-2:] == ["--name", "function-p1"]
 
