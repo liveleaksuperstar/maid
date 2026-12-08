@@ -26,6 +26,18 @@ analyzeHeadless /tmp/ghproj p -import ./prog -scriptPath integrations/ghidra \
 maid run ./prog --decompiled /tmp/prog.decomp.json
 ```
 
-Status: both scripts are written against the Ghidra 11 scripting API (Jython) and have not
-yet been run inside Ghidra. maid's side of the export (import, address mapping, sha256 check)
-is tested.
+Headless import, for scripting or checking:
+
+```
+analyzeHeadless /tmp/ghproj p -import ./prog -scriptPath integrations/ghidra \
+    -postScript maid_import.py maid-out/report.json
+```
+
+Ghidra rebases position-independent images (a PIE to 0x100000); the report carries maid's
+image base, and the import moves every address by the difference.
+
+Status: both scripts run in Ghidra 11.0.3 headless (with JDK 17: set `JAVA_HOME`). On the test
+program the export gives 8 functions and maid imports the 7 it also finds (the eighth is the
+PLT, a region in maid); the import comments 11 locations at the rebased addresses and applies a
+proposed name. On curl: 163 functions exported in 33 s, all 163 imported, run complete, no
+rejected claim.

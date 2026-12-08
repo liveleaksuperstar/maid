@@ -470,6 +470,14 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     judge. It is a user-only action every run (decision 51: models never pick
     which model sees the evidence), and a remote endpoint needs the remote-endpoint grant too.
 
+62. **Ghidra scripts run for real (Heather allowed headless Ghidra from tools/).** The export
+    worked as written. The import did not: it used maid's addresses as Ghidra addresses, but
+    Ghidra rebases a PIE to 0x100000, so every comment would have landed on nothing; and it
+    could only ask for its file in the GUI. Now report.json carries maid's image base, the
+    import shifts by the difference, takes the report path as a script argument, and in
+    headless mode refuses a sha256 mismatch instead of asking. Checked on the test program and
+    on curl (see integrations/ghidra/README.md).
+
 Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |
@@ -548,7 +556,6 @@ New weaknesses found tonight:
 
 ## Open items
 
-- Run both Ghidra scripts inside Ghidra (the session could not start Ghidra here).
 - rizin as a second decompiler source (not installed on this machine).
 - Narrowing virtual-call candidates by the object's type; following shared structures past the first
   branch (hand-offs are read only along a function's straight-line start).

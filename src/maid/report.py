@@ -37,7 +37,8 @@ def collect(con: sqlite3.Connection) -> dict:
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
                     "last_review": reviews[-1] if reviews else None})
-    return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256")},
+    return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256"),
+                       "image_base": get_meta(con, "image_base")},
             "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
             "coverage": compute(con).as_dict(), "tasks": out,
             "ledger": ledger.rows(con)}

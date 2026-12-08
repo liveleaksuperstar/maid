@@ -540,3 +540,9 @@ def test_specialists_read_their_domain(tmp_path):
             assert any(n in x for x in claims), (n, claims)
         assert c.con.execute("SELECT COUNT(*) FROM thread WHERE kind='rejected' AND task_id IN (%s)"
                              % ",".join(str(t["id"]) for t in sp)).fetchone()[0] == 0
+
+
+def test_report_carries_the_image_base_for_rebasing_tools(elf_pair, tmp_path):
+    from maid.report import collect
+    b, c, res = run(elf_pair[1], tmp_path, timeout=60)
+    assert collect(c.con)["binary"]["image_base"] == f"{b.image_base:#x}"

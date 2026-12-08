@@ -3,6 +3,13 @@
 #
 # Run from Ghidra's Script Manager (Jython 2.7) or PyGhidra (Python 3). It asks for maid's
 # report.json. It only reads the report and writes comments/labels in the open program.
+# Headless:
+#   analyzeHeadless <project_dir> <project> -import <binary> \
+#       -scriptPath <maid>/integrations/ghidra -postScript maid_import.py <report.json>
+#
+# maid's addresses are the file's own (ELF p_vaddr, PE ImageBase + RVA); Ghidra rebases
+# position-independent images (to 0x100000 for a PIE), so each address is moved by the
+# difference between Ghidra's image base and the report's.
 #
 # @category maid
 # @menupath Tools.maid.Import report
@@ -22,21 +29,27 @@ def addr(value):
 
 
 def main():
-    path = askFile("maid report.json", "Import").getAbsolutePath()
+    args = getScriptArgs()
+    path = args[0] if args else askFile("maid report.json", "Import").getAbsolutePath()
     with open(path) as fh:
         report = json.load(fh)
     expected = report["binary"]["sha256"]
     actual = currentProgram.getExecutableSHA256()
     if actual and expected and actual.lower() != expected.lower():
+        if isRunningHeadless():
+            print("maid: report is for a different binary (sha256 mismatch); nothing imported")
+            return
         if not askYesNo("maid", "This report is for a different binary (sha256 mismatch). Import anyway?"):
             return
+    theirs = report["binary"].get("image_base")
+    delta = currentProgram.getImageBase().getOffset() - int(theirs, 16) if theirs else 0
     listing = currentProgram.getListing()
     fm = currentProgram.getFunctionManager()
     commented = renamed = 0
     for task in report["tasks"]:
         if task["kind"] not in ("func", "region") or task["lo"] is None or not task["claims"]:
             continue
-        a = addr(task["lo"])
+        a = addr(task["lo"] + delta)
         lines = ["maid (verified claims):"]
         for c in task["claims"]:
             cites = ", ".join(ci["ev"] + ("@" + ci["addr"] if ci.get("addr") else "") for ci in c["cites"])

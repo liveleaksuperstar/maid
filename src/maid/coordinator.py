@@ -69,6 +69,8 @@ class Coordinator:
         with tx(self.con):
             set_meta(self.con, "sha256", self.binary.sha256)
             set_meta(self.con, "path", self.binary.path)
+            if self.binary.image_base is not None:  # so tools that rebase (Ghidra) can map addresses back
+                set_meta(self.con, "image_base", f"{self.binary.image_base:#x}")
             set_meta(self.con, "exec_bytes", str(exec_bytes(self.binary)))
             set_meta(self.con, "model", getattr(self.model, "name", "?"))
             pins = {"author": pin.describe(self.model)}
