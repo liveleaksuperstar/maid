@@ -137,7 +137,8 @@ class Worker(threading.Thread):
         # The model then sees those as proven notes and adds what needs judgement: behaviour, purpose,
         # names. The call graph never depends on the model remembering to mention a call.
         res = run_agent(ctx, RULES, validator, heartbeat=beat)
-        if type(model) is not HeuristicModel:  # a real model (or a test double) adds its own claims
+        stub = any(" is probably the runtime stub " in c["claim"] for c in res.accepted)
+        if type(model) is not HeuristicModel and not stub:  # a real model (or a test double) adds claims
             ctx.heuristic_done = False
             if res.accepted:  # facts are covered: the model may only interpret, briefly
                 ctx.kinds, ctx.max_claims = INTERPRETIVE, 4

@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import runtime
 from .capabilities import capability_of
 
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
@@ -202,6 +203,30 @@ class HeuristicModel:
             else:  # the constant sits inside the function's own code: cite the function header
                 cites.append(_cite(header[0], header[1]))
             out.insert(1, _claim(f"{disp} uses the {m[3]} ({m[1]}) at {m[4]}.", "identity", cites, "medium"))
+        out[1:1] = self._runtime(header, disp, recs)
+        return out
+
+    @staticmethod
+    def _runtime(header, disp, recs):
+        """Start-up stubs named by what they reference; _start also tells us which function is main."""
+        size = int(header[5], 16) - int(header[4], 16)
+        pages = [d for d in recs if d["tool"] == "disasm.range" and header[1] in d["text"]]
+        text = "\n".join(d["text"] for d in pages)
+        hit = runtime.match(text, size)
+        if not hit:
+            return []
+        name, desc, line = hit
+        ev = next(d["ev_id"] for d in pages if line in d["text"])
+        addr = line.split(":")[0]
+        out = [_claim(f"{disp} is probably the runtime stub {name}: {desc}.", "hypothesis",
+                      [_cite(ev, line.split("  ;")[0], addr), _cite(ev, line.split("  ; ")[1])], "medium")]
+        main = runtime.main_from_start(text) if name == "_start" else None
+        if main:
+            fn, mline = main
+            mev = next(d["ev_id"] for d in pages if mline in d["text"])
+            out.append(_claim(f"{_fmt_name(fn)} is probably main: {disp} passes it to __libc_start_main.",
+                              "hypothesis", [_cite(mev, mline.split("  ;")[0], mline.split(":")[0]),
+                                             _cite(ev, line.split("  ;")[0], addr)], "medium"))
         return out
 
     def _region(self, task, recs):

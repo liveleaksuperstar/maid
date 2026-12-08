@@ -407,6 +407,13 @@ class Binary:
         dec = ix.Decoder(self.bitness, buf, ip=start)
         fmt = _formatter()
         out: list[Insn] = []
+        # i386 PIC: a register holding the GOT address, set by `call __x86.get_pc_thunk.R; add R, imm`.
+        # PLT stubs get the GOT in ebx from their caller, by the ABI.
+        pic: dict[int, int] = {}
+        got_plt = self._got_plt_base() if self.bitness == 32 else None
+        plt_sec = sec.name.startswith(".plt") and got_plt is not None
+        info = ix.InstructionInfoFactory() if got_plt is not None else None
+        prev = None
         for ins in dec:
             if len(out) >= limit:
                 break
@@ -433,6 +440,17 @@ class Binary:
                         continue
                     if v and self.section_for(v) is not None:
                         refs.append(v)
+            if info is not None:  # the address uses the register's value before this instruction writes it
+                base = ins.memory_base
+                if ins.op_count and any(ins.op_kind(i) == ix.OpKind.MEMORY for i in range(ins.op_count)) \
+                        and ins.memory_index == ix.Register.NONE:
+                    known = got_plt if plt_sec and base == ix.Register.EBX else pic.get(base)
+                    if known is not None:
+                        disp = ins.memory_displacement
+                        disp = disp - (1 << 32) if disp >= 1 << 31 else disp
+                        refs.append((known + disp) & 0xFFFFFFFF)
+                self._track_pic(ins, prev, pic, info)
+            prev = ins
             if self.reloc_ptrs:  # an object file: the field holds a placeholder until linked
                 for a in range(ins.ip, ins.ip + ins.len):
                     if a in self.reloc_ptrs:
@@ -447,6 +465,54 @@ class Binary:
             out.append(Insn(ins.ip, ins.len, text, fmt.format_mnemonic(ins), flow, target or None, refs,
                             _is_padding(ins), tuple(imms)))
         return out
+
+    _THUNK_REGS = (ix.Register.EAX, ix.Register.ECX, ix.Register.EDX, ix.Register.EBX,
+                   ix.Register.ESP, ix.Register.EBP, ix.Register.ESI, ix.Register.EDI)
+    _WRITES = (ix.OpAccess.WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.READ_COND_WRITE)
+
+    def got_pointer(self, slot: int) -> int | None:
+        """The link-time value of an unnamed .got slot, if it points into code."""
+        if slot in self.got_names:
+            return None
+        sec = self.section_for(slot)
+        if sec is None or sec.name not in (".got", ".got.plt") or sec.nobits:
+            return None
+        width = self.bitness // 8
+        raw = self.read(slot, width)
+        if len(raw) != width:
+            return None
+        v = int.from_bytes(raw, "little")
+        return v if v and self.in_code(v) else None
+
+    def _got_plt_base(self) -> int | None:
+        for name in (".got.plt", ".got"):
+            s = next((x for x in self.sections if x.name == name), None)
+            if s is not None:
+                return s.addr
+        return None
+
+    def _pc_thunk_reg(self, addr: int):
+        """The register a get-PC thunk (mov R, [esp]; ret) loads, or None."""
+        code = self.read(addr, 4) if self.section_for(addr) is not None else b""
+        if len(code) == 4 and code[0] == 0x8B and code[2] == 0x24 and code[3] == 0xC3 and code[1] & 0xC7 == 0x04:
+            return self._THUNK_REGS[(code[1] >> 3) & 7]
+        return None
+
+    def _track_pic(self, ins, prev, pic: dict, info) -> None:
+        if ins.flow_control == ix.FlowControl.RETURN:
+            pic.clear()
+            return
+        if prev is not None and prev.flow_control == ix.FlowControl.CALL and ins.mnemonic == ix.Mnemonic.ADD \
+                and ins.op0_kind == ix.OpKind.REGISTER and ins.op1_kind in (ix.OpKind.IMMEDIATE32,
+                                                                            ix.OpKind.IMMEDIATE8TO32):
+            reg = self._pc_thunk_reg(prev.near_branch_target)
+            if reg is not None and reg == ins.op0_register:
+                pic[reg] = (prev.next_ip + ins.immediate(1)) & 0xFFFFFFFF
+                return
+        if pic:
+            for u in info.info(ins).used_registers():
+                if u.access in self._WRITES:
+                    pic.pop(ix.RegisterExt.full_register32(u.register), None)
 
     def sweep(self) -> dict[str, list[Insn]]:
         """Linear sweep of every executable section, computed once and shared."""
@@ -498,8 +564,8 @@ class Binary:
                 continue
             stub = None
             for ins in sw.get(s.name, []):
-                if stub is None and not ins.pad:
-                    stub = ins.addr
+                if stub is None and not ins.pad and ins.text not in ("add [eax], al", "add [rax], al"):
+                    stub = ins.addr  # (zero bytes between PLT0 and the first stub decode as add [eax], al)
                 if ins.flow in ("jump", "ijump", "ret"):
                     for r in ins.refs:
                         if r in self.got_names and stub is not None:

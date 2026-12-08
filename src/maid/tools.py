@@ -268,6 +268,10 @@ class Tools:
             s = self.b.string_at(t)
             if s:
                 notes.append(f'"{escape(s[:120])}"')
+                continue
+            p = self.b.got_pointer(t)  # an unnamed GOT slot holding the address of local code (PIE)
+            if p is not None and self.name(p):
+                notes.append(f"<{self.name(p)}>")
         if ins.pad and ins.mnemonic not in ("nop", "int3"):
             notes.append("(padding)")
         if notes:

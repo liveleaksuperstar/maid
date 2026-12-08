@@ -144,3 +144,9 @@ def test_elf32_stripped_matches_answer_key(tmp_path):
     assert res.status == "complete"
     s = score(c.con, full)
     assert s.boundary_recall == 1.0 and s.call_graph_recall == 1.0
+    # i386 PIC: GOT-relative strings, PLT names via ebx, and main found through _start's GOT slot
+    md = markdown(collect(c.con))
+    main = next(a for a, (n, _) in Binary(full).symbols.items() if n == "main")
+    assert '"hunter2-maid"' in md and "strcmp@plt" in md
+    assert f"sub_{main:x} is probably main" in md
+    assert "runtime stub register_tm_clones" in md
