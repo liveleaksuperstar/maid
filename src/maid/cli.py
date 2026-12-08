@@ -168,12 +168,16 @@ def cmd_bench(args) -> int:
     if not zips:
         print(f"maid: no .zip samples in {args.samples}", file=sys.stderr)
         return 2
+    clean = []
+    for c in args.control or []:  # clean programs that use the same APIs: false positives of the scoring
+        clean += sorted(os.path.join(c, f) for f in os.listdir(c)) if os.path.isdir(c) else [c]
     rows = []
-    for z in zips:
-        stem = os.path.splitext(os.path.basename(z))[0]
-        fam = args.family or bench.family_of(stem, families)
+    for z in zips + clean:
+        control = z in clean
+        stem = os.path.splitext(os.path.basename(z))[0] if not control else "control-" + os.path.basename(z)
+        fam = None if control else args.family or bench.family_of(stem, families)
         out = os.path.join(args.out, stem)
-        row = {"sample": stem, "zip": z, "family": fam}
+        row = {"sample": stem, "zip": z, "family": "clean" if control else fam, "control": control}
         print(f"== {stem} ({fam or 'family unknown'})", flush=True)
         ns = argparse.Namespace(**{**vars(args), "binary": z, "out": out, "db": None, "resume": False, "quiet": True})
         rc = cmd_run(ns)
@@ -191,7 +195,9 @@ def cmd_bench(args) -> int:
         con.close()
         if bench.SHA_RE.match(stem) and sha != stem:
             row["warning"] = "sha256 differs from the archive name"
-        if fam in families:
+        if control:
+            row["false_traits"] = bench.controls(rep, families)
+        elif fam in families:
             row["score"] = bench.score(rep, families[fam])
         rows.append(row)
     os.makedirs(args.out, exist_ok=True)
@@ -292,8 +298,14 @@ def cmd_eval(args) -> int:
     if not args.db:
         rc = cmd_run(argparse.Namespace(**{**vars(args), "binary": args.stripped, "db": None}))
     db = args.db or os.path.join(args.out, "maid.db")
-    s = score(connect(db), args.truth)
+    con = connect(db)
+    s = score(con, args.truth)
     print(json.dumps(s.as_dict(), indent=2))
+    if args.sample_claims:
+        from .evaluate import claim_sample
+        with open(args.sample_claims, "w") as f:
+            f.write(claim_sample(con, args.sample_size))
+        print(f"claim sample to check by hand: {args.sample_claims}", file=sys.stderr)
     return rc
 
 
@@ -387,7 +399,10 @@ def main(argv: list[str] | None = None) -> int:
     be = sub.add_parser("bench", help="static malware benchmark: score sample ZIPs against family write-ups")
     be.add_argument("samples", help="folder of password-protected sample ZIPs (password: infected)")
     be.add_argument("--family", help="the family of every sample (default: from the file name)")
-    be.add_argument("--families", help="family traits (default: bench/families.json)")
+    be.add_argument("--families", help="family traits (default: the families.json shipped with maid)")
+    be.add_argument("--control", action="append", metavar="PATH",
+                    help="a clean program, or a folder of them, that uses the same APIs (curl, a browser helper): "
+                         "its trait matches are reported as false positives")
     be.add_argument("--out", default="maid-bench")
     be.add_argument("--workers")
     be.add_argument("--timeout", type=float, default=1800.0)
@@ -426,6 +441,9 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("truth", help="the same program built with symbols")
     ev.add_argument("--out", default="maid-eval")
     ev.add_argument("--db", help="score an existing run instead of running again")
+    ev.add_argument("--sample-claims", metavar="FILE",
+                    help="write a random sample of accepted model claims, with their cited lines, to check by hand")
+    ev.add_argument("--sample-size", type=int, default=100)
     ev.add_argument("--workers")
     ev.add_argument("--timeout", type=float)
     ev.add_argument("--quiet", action="store_true", default=True)

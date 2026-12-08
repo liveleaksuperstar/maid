@@ -677,6 +677,14 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   at 3,000 characters, so a quote deep in a record is never cut off. The judge answers with a
   short reason and the line it relied on; a disputed claim keeps both, in the thread, the
   ledger and the report. The speed-up and the effect of reasons on verdicts need a model run.
+- **B1.** Benchmark definitions. (1, 2) `maid eval` splits citation validity: the model's own
+  claims get `model_quote_validity`, since the rules' claims cannot fail by construction, and
+  the docs say validity means "quote found", not "true". `--sample-claims` writes a random
+  sample of accepted model claims with their cited lines to mark by hand: the truth rate needs
+  a person or a larger model with the source. (3) `maid bench --control` scores clean programs
+  against every family's traits and reports each match as a false positive. (4) Unpacked
+  samples of several families are a data task for a machine with samples. (5) is
+  `maid judgebench`. (6) families.json ships as package data.
 
 - **P2.** maid's own process. ELF and Mach-O files with more than 16,384 sections or 2,000,000
   symbols are refused from their headers (COFF already had caps). An executable section over
