@@ -1,0 +1,11 @@
+# The source distribution is a full snapshot: the tests run from it, and the Ghidra scripts,
+# Claude Code plugin and accuracy banks ship with it. The wheel holds only the package.
+include LICENSE CHANGELOG.md requirements.lock .mcp.json
+graft .claude-plugin
+graft docs
+graft integrations
+graft skills
+graft scripts
+graft bench
+graft tests
+global-exclude *.py[cod]
