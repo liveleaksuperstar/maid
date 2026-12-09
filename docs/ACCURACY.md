@@ -198,6 +198,35 @@ writer sees and is told:
 
 Changes 1 and 3 need a new run and a graded sample; the validator replay measures 2.
 
+## Iteration 4: purpose and role claims
+
+Of 108 claims in the three graded banks that give code a role, 40 are false: "a minimal wrapper
+around the system call interface for printing a string" for a function that calls `system`,
+"logging" for code that prints nothing, "obfuscation or exfiltration" with no network call, "AES
+encryption" for a single S-box pass. The symbolic checks cannot see these: they are about purpose,
+not values.
+
+1. Validator rule 8: a behaviour or hypothesis claim that gives code a role (prints or logs,
+   uses the network, encrypts or decrypts, detects a debugger, checks a password, runs a
+   command) must cite what shows it: the call to the import that does it, the string it
+   compares, the cipher signature or xor/rotate work. A role said to be absent ("without
+   logging", "prints nothing"), a word inside a quoted string, and a role a cited verified note
+   or proven fact already states need nothing.
+2. Prompt: cite the call, string or signature behind a role, also for a called function's role.
+
+Replay without a model (validator only, symbolic checks on, recorded judge), rule 8 off then on:
+
+| bank | kept true, off | kept true, on | false struck | true struck |
+|---|---|---|---|---|
+| baseline | 36/47 (77%) | 36/45 (80%) | 29/40 to 31/40 | 24/60 both |
+| PR 27 | 44/47 (94%) | 43/46 (94%) | 25/28 both | 28/72 to 29/72 |
+| iteration 2 | 50/58 (86%) | 49/57 (86%) | 20/28 both | 15/65 to 16/65 |
+
+Two false claims struck, two true ones lost: both true ones label a callee "(debugger check)"
+without citing its code, which the rule asks the writer to do. Most role claims cite a verified
+note that already gives the role, so a replay cannot show the rule's main effect: a writer told
+to cite the grounds, and turned back when it does not. That needs a new run.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader

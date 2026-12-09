@@ -807,6 +807,12 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   (which value goes in which argument, read back to the previous call or jump), a validator
   check that an argument ordinal fits its register, and prompt rules on roles, stack buffers
   and the canary. Not a data-flow checker: the symbolic-execution work verifies values.
+- **Accuracy, iteration 4 (roles).** False role claims (40 of 108 in the banks) are guesses from
+  names and neighbours. Rule 8 asks a role for its grounds in the cited records, from a short
+  table of roles whose grounds are mechanical (an import, an instruction, a string, a
+  signature). Roles with no mechanical ground (validator, dispatcher, orchestrator) are left to
+  the prompt and the judge: a lexical test for "validates" would pass on any compare,
+  including the canary's.
 - **Analyst verdicts.** Claims have IDs; the analyst marks them right or wrong, or corrects
   them, from Ghidra (Tools > maid > Mark claim writes a verdict file), the command line, or MCP
   (queued only). Applying is the user-only action `analyst-verdict`, confirmed on the terminal,

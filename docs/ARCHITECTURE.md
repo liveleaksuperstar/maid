@@ -166,6 +166,7 @@ validator.py checks each claim:
 | 5 | an `identity` claim needs a signature hit or two code records, or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
 | 6 | bindings: "X at 0xADDR" needs X on the cited line for 0xADDR, and "calls X" needs a cited call or jump line naming X |
 | 7 | readings: a claim naming fs:[0x28] calls it the stack canary; "is not called" cites an `xrefs.to` with no references (pointers in data count); "makes no calls" cites code without calls; "the first argument (rsi)" names an ordinal its register can have |
+| 8 | grounds: a behaviour or hypothesis claim that gives code a role (prints, network, cipher, debugger check, password check, runs a command) cites the call, string or signature that shows it |
 
 ## Verification and the judge
 

@@ -242,3 +242,17 @@ def test_argument_ordinals_must_fit_the_register(tmp_path):
     assert check("sub_18f7 calls sub_18ea at 0x100a with 3 as the first argument (edi).").ok
     assert check("sub_18f7 calls sub_18ea at 0x100a with the pointer as the second argument (rsi).").ok
     assert check("On Windows the first argument (rcx) is the handle; sub_18f7 calls sub_18ea at 0x100a.").ok
+
+
+def test_a_role_cites_what_shows_it(tmp_path):
+    store = EvidenceStore(connect(str(tmp_path / "r.db")), "sha")
+    run_it = _rec(store, "disasm.range", "; function sub_1000\n0x1000: sub rsp, 0x8\n"
+                                         "0x1004: call 0x1050  ; <system@plt> {runs a shell command: system(command)}")
+    check = lambda t: Validator(store).check({"claim": t, "kind": "behavior", "cites": [
+        {"ev": run_it, "addr": "0x1004", "quote": "0x1004: call 0x1050"}]})
+    # the graded run kept "a minimal wrapper around the system call interface for printing a string"
+    assert not check("sub_1000 calls system@plt at 0x1004 as a wrapper for printing a string.").ok
+    assert check("sub_1000 calls system@plt at 0x1004 to run a shell command.").ok
+    assert check("sub_1000 runs a command through system@plt at 0x1004 and prints nothing.").ok
+    assert check("sub_1000 calls system@plt at 0x1004 without logging the command.").ok
+    assert not check("sub_1000 calls system@plt at 0x1004 to exfiltrate data.").ok
