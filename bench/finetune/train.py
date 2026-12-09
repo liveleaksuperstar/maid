@@ -99,6 +99,9 @@ def loss_on(model, ex: dict, device) -> tuple:
 
 
 def main(argv=None) -> int:
+    # ROCm: memory-efficient attention on RDNA3 (gfx110X) is behind this flag; without it SDPA falls back
+    # to math attention, whose 16 x T x T scores take ~1.6 GB at 7K tokens per full-attention layer
+    os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="HF checkpoint dir or id (Qwen/Qwen3.5-4B, Apache-2.0)")
     ap.add_argument("--data", required=True, help="folder with train.jsonl and test.jsonl (data.py)")

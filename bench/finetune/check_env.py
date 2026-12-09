@@ -60,6 +60,9 @@ def gguf_meta(path: str, keys: tuple[str, ...] = ("tokenizer.chat_template", "ge
 
 
 def main(argv=None) -> int:
+    # ROCm: memory-efficient attention on RDNA3 (gfx110X) is behind this flag; without it SDPA falls back
+    # to math attention, whose 16 x T x T scores take ~1.6 GB at 7K tokens per full-attention layer
+    os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", help="HF checkpoint dir or id, to compare chat templates")
     ap.add_argument("--gguf", help="the GGUF maid serves today")
@@ -123,8 +126,8 @@ def main(argv=None) -> int:
         F.scaled_dot_product_attention(q, q, q, is_causal=True).sum().item()
         peak = torch.cuda.max_memory_allocated() / 2**30
         say(OK if peak < 1.0 else WARN, f"attention at 4K tokens peaked at {peak:.2f} GiB"
-            + ("" if peak < 1.0 else " (no memory-efficient kernel: set TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1, "
-                                     "or lower --max-len)"))
+            + ("" if peak < 1.0 else " (no memory-efficient kernel even with TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1: "
+                                     "lower --max-len to 4096)"))
         del q
     except Exception as e:  # noqa: BLE001
         say(WARN, f"attention check: {e}")

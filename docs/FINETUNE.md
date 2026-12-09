@@ -54,7 +54,7 @@ python -m venv ~/ft && . ~/ft/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/rocmX.Y   # X.Y: the PC's ROCm
 pip install "transformers>=5.9" peft accelerate bitsandbytes jinja2 gguf
 pip install "flash-linear-attention>=0.4.2" --no-build-isolation   # optional, faster DeltaNet
-huggingface-cli download Qwen/Qwen3.5-4B --local-dir ~/models/Qwen3.5-4B   # Apache-2.0, ~9 GB
+hf download Qwen/Qwen3.5-4B --local-dir ~/models/Qwen3.5-4B   # Apache-2.0, ~9 GB
 python bench/finetune/check_env.py --model ~/models/Qwen3.5-4B --gguf tools/models/Qwen3.5-4B-Q4_K_M.gguf
 
 # 1. data: a self-play corpus run with recording on (GPU: the 4B serves maid)
