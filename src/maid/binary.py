@@ -853,11 +853,19 @@ class Binary:
         return out
 
     def jump_tables(self) -> dict[int, tuple[int, list[int]]]:
-        """Indirect jump address -> (table address, case targets), for recognised switch tables."""
+        """Indirect jump address -> (table address, case targets), for switch tables whose size is proven."""
+        if getattr(self, "_jump_tables_resolved", None) is None:
+            self._jump_tables_resolved = {a: (t.table, list(t.targets)) for a, t in self.jump_table_details().items()
+                                          if t.status == "resolved" and t.kind == "switch"}
+        return self._jump_tables_resolved
+
+    def jump_table_details(self) -> dict[int, "jumptables.JumpTable"]:
+        """Every table recovered, resolved or only candidates (no bound proven); see jumptables.py."""
         if getattr(self, "_jump_tables", None) is None:
-            jt = jumptables.scan(self)
+            jt = jumptables.scan_all(self)
             with self._lock:
                 self._jump_tables = jt
+                self._jump_tables_resolved = None
         return self._jump_tables
 
     def sig_hits(self):

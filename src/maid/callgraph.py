@@ -5,10 +5,13 @@ it can read (imports, switch tables, function-pointer tables, C++ vtables), but 
 at run time is out of reach: a call through a register, through a structure field, through a slot
 filled by GetProcAddress or dlsym, or into code generated at run time. Each site is one of:
 
-  resolved     the target is known: a direct call or tail jump, an import slot, a switch table,
-               a GOT slot holding local code;
+  resolved     the target is known: a direct call or tail jump, an import slot, a switch table
+               whose size a bounds check or the index's width proves, a bounded table of function
+               pointers a tail call reads, a GOT slot holding local code;
   candidates   static analysis offers a set of possible targets that is not proven to be
-               complete or exact: a vtable slot, a table of function pointers the code loads;
+               complete or exact: a vtable slot, a table of function pointers the code loads,
+               a jump table with no bound maid could find (entries read while they stay in the
+               function);
   unresolved   the target is decided at run time and maid does not know it.
 
 Only candidate and unresolved sites are stored (table `callsites`), with a summary in meta
@@ -38,7 +41,7 @@ _REG_OPERAND = re.compile(r"^(?:notrack )?(?:call|jmp) (?:[re]?[a-z0-9]{2,3}[dwb
 class Site:
     addr: int
     func: int | None  # start of the containing function, None in a region
-    kind: str  # direct, import, jump table, got, vtable, pointer table, register, memory, dynamic api
+    kind: str  # direct, import, jump table, call table, got, vtable, pointer table, register, memory, dynamic api
     status: str  # resolved, candidates, unresolved
     text: str
     detail: str = ""
@@ -74,7 +77,7 @@ def classify(b: Binary, tools=None) -> list[Site]:
         from .tools import Tools
         tools = Tools(b, None)  # only the table readers are used: no evidence is written
     sweep = b.sweep()
-    tables = b.jump_tables()
+    tables = b.jump_table_details()  # switches and call tables, resolved or candidates (jumptables.py)
     resolving = _resolver_callers(b, sweep)
     stub = {s.name for s in b.exec_sections if b.is_stub_section(s)}
     out: list[Site] = []
@@ -101,9 +104,18 @@ def _indirect(b: Binary, tools, insns, k, ins, lo, tables, resolving) -> Site:
     def site(kind, status, detail=""):
         return Site(ins.addr, lo, kind, status, ins.text, detail)
 
-    if ins.flow == "ijump" and ins.addr in tables:
-        ta, targets = tables[ins.addr]
-        return site("jump table", "resolved", f"switch table at {ta:#x}, {len(set(targets))} targets")
+    t = tables.get(ins.addr) if ins.flow == "ijump" else None
+    if t is not None and t.kind == "switch":
+        n = len(set(t.targets))
+        if t.status == "resolved":
+            return site("jump table", "resolved", f"switch table at {t.table:#x}, {n} targets ({t.how})")
+        return site("jump table", "candidates", f"table at {t.table:#x}: {n} targets read while they stayed in the "
+                    "function; no bound found, so the cases may be fewer or more")
+    if t is not None:  # return handlers[i](x): a tail call through a table of function pointers
+        names = [b.name_of(x) or f"{x:#x}" for x in dict.fromkeys(t.targets)]
+        status = "resolved" if t.status == "resolved" else "candidates"
+        return site("call table", status, f"table at {t.table:#x} ({t.how}): {', '.join(names[:8])}"
+                    + (f" and {len(names) - 8} more" if len(names) > 8 else ""))
     rel = b.reloc_in(ins)
     if rel:
         return site("import", "resolved", rel)

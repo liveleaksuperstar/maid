@@ -146,3 +146,35 @@ def test_old_runs_still_report(elf_pair, tmp_path):
     md = markdown(collect(con))
     assert "## Call graph limits" not in md and "## What maid knows" in md
     assert callgraph.load(con) == (None, {})
+
+
+def test_jump_and_call_tables_in_the_call_graph(tmp_path):
+    """A switch with a bounds check is resolved; a tail call through a bounded table of function pointers
+    names its targets (jumptables.py)."""
+    import shutil
+    import subprocess
+
+    from maid import callgraph
+    from maid.binary import Binary
+
+    if shutil.which("gcc") is None:
+        pytest.skip("gcc not available")
+    src = tmp_path / "t.c"
+    src.write_text("""
+#define N __attribute__((noinline))
+N int a0(int x){return x+1;} N int a1(int x){return x*7;} N int a2(int x){return x-3;} N int a3(int x){return x^9;}
+N int a4(int x){return x<<1;}
+static int (*const tbl[])(int) = {a0,a1,a2,a3,a4};
+N int disp(unsigned i, int x) { if (i > 4) return 0; return tbl[i](x); }
+volatile int s;
+N int sw(int x) { switch (x) { case 0: s=a0(x); break; case 1: s=a1(x); break; case 2: s=a2(x); break;
+  case 3: s=a3(x); break; case 4: s=a4(x); break; case 5: s=7; break; } return s; }
+int main(int c, char **v){ return disp(c, c) + sw(c); }
+""")
+    exe = str(tmp_path / "t")
+    subprocess.run(["gcc", "-O2", "-o", exe, str(src)], check=True)
+    sites = [x for x in callgraph.classify(Binary(exe)) if x.kind in ("jump table", "call table")]
+    kinds = {(x.kind, x.status) for x in sites}
+    assert kinds == {("jump table", "resolved"), ("call table", "resolved")}, sites
+    call = next(x for x in sites if x.kind == "call table")
+    assert all(f"a{k}" in call.detail for k in range(5))

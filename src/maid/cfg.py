@@ -91,6 +91,17 @@ def condition(setter: Insn | None, jcc: Insn) -> str:
     return f"{jcc.mnemonic} after {setter.text}"
 
 
+def _switches(b: Binary) -> dict[int, tuple[int, list[int]]]:
+    """Switch tables for the CFG: resolved ones, and candidates (no bound proven) so that the blocks
+    they reach, and the calls there, are not hidden; flow_text says which is which."""
+    out = getattr(b, "_cfg_switches", None)
+    if out is None:
+        out = {a: (t.table, list(t.targets)) for a, t in b.jump_table_details().items() if t.kind == "switch"}
+        out.update(b.jump_tables())
+        b._cfg_switches = out
+    return out
+
+
 def build(b: Binary, lo: int, hi: int, names=None) -> list[Block]:
     names = names or (lambda a: None)
     insns = b.decode(lo, hi)
@@ -98,7 +109,7 @@ def build(b: Binary, lo: int, hi: int, names=None) -> list[Block]:
         return []
     at = {i.addr for i in insns}
     leaders = {insns[0].addr}
-    tables = b.jump_tables()
+    tables = _switches(b)
     for i, ins in enumerate(insns):
         if ins.flow in ("jump", "cjump") and ins.target is not None and ins.target in at:
             leaders.add(ins.target)
@@ -214,8 +225,16 @@ def render(b: Binary, lo: int, hi: int, label: str, names, strings, render_ins) 
                 t = ins.target
                 tgt = f"{num[t]} at {t:#x}" if t in num else (names(t) or f"{t:#x}") + " (tail jump)"
                 out.append(f"{ins.addr:#x}: goto {tgt}")
-            elif ins.flow == "ijump" and ins.addr in b.jump_tables():
-                table, targets = b.jump_tables()[ins.addr]
+            elif ins.flow == "ijump" and ins.addr in b.jump_table_details() and \
+                    b.jump_table_details()[ins.addr].kind == "calls":
+                t = b.jump_table_details()[ins.addr]
+                fs = list(dict.fromkeys(t.targets))
+                shown = ", ".join(names(x) or f"{x:#x}" for x in fs[:8]) + (f" and {len(fs) - 8} more" if len(fs) > 8 else "")
+                out.append(f"{ins.addr:#x}: tail call through the function-pointer table at {t.table:#x} "
+                           f"({len(t.targets)} entries): {shown}")
+            elif ins.flow == "ijump" and ins.addr in _switches(b):
+                table, targets = _switches(b)[ins.addr]
+                proven = ins.addr in b.jump_tables()
                 cases: dict[int, list[int]] = {}
                 for k, t in enumerate(targets):
                     cases.setdefault(t, []).append(k)
@@ -223,7 +242,9 @@ def render(b: Binary, lo: int, hi: int, label: str, names, strings, render_ins) 
                          f"{'...' if len(ks) > 8 else ''} -> {num.get(t, hex(t))} at {t:#x}"
                          for t, ks in list(cases.items())[:16]]
                 more = f"; {len(cases) - 16} more targets" if len(cases) > 16 else ""
-                out.append(f"{ins.addr:#x}: switch through the table at {table:#x} ({len(targets)} cases): "
+                size = f"{len(targets)} cases" if proven else \
+                    f"{len(targets)} entries read; no bound found, so the cases may be fewer or more"
+                out.append(f"{ins.addr:#x}: switch through the table at {table:#x} ({size}): "
                            + "; ".join(parts) + more)
             elif ins.flow == "ijump":
                 out.append(f"{ins.addr:#x}: indirect jump ({ins.text})")

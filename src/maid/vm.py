@@ -5,9 +5,9 @@ the thing to dissect (BAR: agents solved 6 of 8 VM tasks by writing a bytecode d
 Decompiled C of a dispatcher hides the machine's state in a giant switch, so maid keeps the
 disassembly for these functions and adds a `vm` task that lists every handler.
 
-Shape: a switch jump table (jumptables.py) whose index was loaded, a few instructions before the
-jump, as a byte from memory through a register the function also advances, and a jump back to the
-dispatcher from somewhere below it (the loop).
+Shape: a jump table (jumptables.py) whose case index the path to the jump loaded as one byte from
+memory, in a loop: a jump back from below the dispatch, or one dispatch jump per handler through the
+same table (threaded code). -O0 builds that spill the byte to the stack first count too.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from .inventory import function_at
 MIN_CASES = 8
 MAX_HANDLERS = 64
 HANDLER_INSNS = 12
-FETCH_RE = re.compile(r"^movzx (\w+), byte ptr \[(\w+)(?:\+[^\]]*)?\]$")
 
 
 @dataclass(frozen=True)
@@ -83,34 +82,57 @@ def _bias(insns, fetch_reg: str) -> int:
 
 
 def interpreters(b) -> list[Interp]:
+    """Dispatchers: a jump table (resolved or candidates) of at least MIN_CASES handlers whose case
+    index was loaded as one byte (jumptables.JumpTable.fetch), inside a loop: a jump from below the
+    dispatch back above it, or several dispatch jumps through the same table (threaded code, one
+    `goto *ops[*pc++]` per handler)."""
     cached = getattr(b, "_interpreters", None)
     if cached is not None:
         return cached
     out = []
-    for jmp, (table, targets) in b.jump_tables().items():
-        if len(set(targets)) < MIN_CASES:
+    details = b.jump_table_details()
+    shared: dict[int, int] = {}
+    for t in details.values():
+        shared[t.table] = shared.get(t.table, 0) + 1
+    for jmp, t in sorted(details.items()):
+        if t.kind != "switch" or t.fetch is None or len(set(t.targets)) < MIN_CASES:
             continue
         f = function_at(b, jmp)
-        if f is None:
+        if f is None or any(o.func_lo == f.lo for o in out):  # one task per function
             continue
         insns = list(b.decode(f.lo, f.hi))
-        k = next((i for i, x in enumerate(insns) if x.addr == jmp), None)
-        if k is None:
-            continue
-        fetch = next((x for x in reversed(insns[max(0, k - 10):k]) if FETCH_RE.match(x.text)), None)
+        fetch = next((x for x in insns if x.addr == t.fetch), None)
         if fetch is None:
             continue
-        pc = _r64(FETCH_RE.match(fetch.text)[2])
-        steps = any(re.match(rf"^(?:add|inc|lea) {pc}\b", x.text) or re.match(rf"^(?:add|inc|lea) e{pc[1:]}\b", x.text)
-                    for x in insns)
-        loops = any(x.target is not None and x.flow in ("jump", "cjump") and fetch.addr - 0x40 <= x.target <= jmp
-                    and x.addr > jmp for x in insns)
-        if steps and loops and not any(o.func_lo == f.lo for o in out):  # one task per function
-            between = [x for x in insns[:k] if x.addr > fetch.addr]
-            bias = _bias(between, FETCH_RE.match(fetch.text)[1])
-            out.append(Interp(f.lo, f.name, jmp, table, tuple(targets), fetch.addr, pc, bias))
+        loops = shared[t.table] > 1 or any(
+            x.target is not None and x.flow in ("jump", "cjump") and x.addr > jmp and f.lo <= x.target <= jmp
+            for x in insns) or any(tgt <= t.fetch for tgt in t.targets)
+        if not loops:
+            continue
+        pc = _pc(fetch.text)
+        if t.fetch_size != 1 and not _steps(insns, pc):  # a 16- or 32-bit opcode (regex engines use
+            continue  # them): only through a pointer the function advances, not any field in a loop
+        out.append(Interp(f.lo, f.name, jmp, t.table, tuple(t.targets), fetch.addr, pc, t.bias))
     b._interpreters = out
     return out
+
+
+def _steps(insns, pc: str) -> bool:
+    regs = [r for r in pc.split("+") if r not in ("rbp", "rsp", "?")]
+    def stepped(r: str, text: str) -> bool:  # the pointer moves by a constant: add r, 4; inc r; lea r, [r+8]
+        alias = rf"(?:{r}|e{r[1:]}|{r}d)"
+        return bool(re.match(rf"^(?:add {alias}, (?:0x)?[0-9a-f]+|inc {alias}|lea {alias}, \[{r}\+(?:0x)?[0-9a-f]+\])$",
+                             text))
+    return any(stepped(r, x.text) for r in regs for x in insns)
+
+
+def _pc(text: str) -> str:
+    """The bytecode pointer, from the fetch's memory operand: [r14+rbp] -> r14+rbp, [rdi-1] -> rdi."""
+    m = re.search(r"\[([^\]]+)\]", text)
+    if not m:
+        return "?"
+    regs = [r for r in re.split(r"[+\-*]", m[1]) if r and not r[0].isdigit()]
+    return "+".join(_r64(r) for r in regs) or "?"
 
 
 def is_interpreter(b, func_lo: int) -> bool:
