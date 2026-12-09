@@ -52,7 +52,9 @@ def gguf(llama_cpp: str, hf_dir: str, out_stem: str, quant: str) -> str:
     if not os.path.exists(conv) or not q:
         raise SystemExit(f"need {conv} and llama-quantize (build llama.cpp first)")
     full = out_stem + "-bf16.gguf"
-    subprocess.run([sys.executable, conv, hf_dir, "--outtype", "bf16", "--outfile", full], check=True)
+    # --no-mtp: the GGUF maid serves has no multi-token-prediction block (32 blocks, not 33), and
+    # transformers does not keep those weights in a merged checkpoint
+    subprocess.run([sys.executable, conv, hf_dir, "--outtype", "bf16", "--no-mtp", "--outfile", full], check=True)
     small = f"{out_stem}-{quant}.gguf"
     subprocess.run([q, full, small, quant], check=True)
     return small

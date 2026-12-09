@@ -1,0 +1,138 @@
+"""bench/finetune: recorded prompts, the leak guard, and judge and author examples (no torch needed)."""
+
+import importlib.util
+import json
+import os
+import shutil
+
+import pytest
+from conftest import HERE
+
+from maid import llm
+from maid.llm import OpenAICompatModel
+
+ROOT = os.path.join(HERE, "..")
+BANK = os.path.join(ROOT, "bench", "accuracy")
+
+
+def _data():
+    spec = importlib.util.spec_from_file_location("ft_data", os.path.join(ROOT, "bench", "finetune", "data.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _Reply:
+    status_code = 200
+    is_redirect = False
+
+    def __init__(self, content):
+        self.content = content
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(self.content)}}]}
+
+
+def test_record_writes_one_line_per_call_only_when_asked(tmp_path, monkeypatch):
+    m = OpenAICompatModel("http://127.0.0.1:9/v1")
+    monkeypatch.setattr(m, "_post", lambda body: _Reply({"claims": [], "next": "done"}))
+    monkeypatch.delenv(llm.RECORD_ENV, raising=False)
+    m.act([{"role": "user", "content": "u"}], {}, None)
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setenv(llm.RECORD_ENV, str(tmp_path))
+
+    class Ctx:
+        task = {"id": 7, "attempts": 2}
+
+    m.act([{"role": "user", "content": "u"}], {"type": "object"}, Ctx())
+    (f,) = list(tmp_path.iterdir())
+    row = json.loads(f.read_text())
+    assert row["kind"] == "act" and row["meta"]["task"] == 7 and row["meta"]["attempt"] == 2
+    assert row["reply"] == {"claims": [], "next": "done"} and row["messages"][0]["content"] == "u"
+
+
+def test_record_dir_option_sets_the_environment(tmp_path, monkeypatch):
+    from maid.cli import main
+    monkeypatch.delenv(llm.RECORD_ENV, raising=False)
+    main(["accuracy", "score", os.path.join(BANK, "combo-4b-20261208.jsonl"), "--record-dir", str(tmp_path / "r")])
+    assert os.environ[llm.RECORD_ENV] == str(tmp_path / "r")
+    monkeypatch.delenv(llm.RECORD_ENV)
+
+
+def _corpus(tmp_path, graded):
+    """Five 'programs' that are all the hand-graded combo run: enough to exercise the code."""
+    for p in ("sp1", "sp2", "sp3", "sp4", "sp5"):
+        run = tmp_path / "corpus" / p / "runs" / "b1"
+        run.mkdir(parents=True)
+        shutil.copy(os.path.join(BANK, "combo-4b-20261208.db"), run / "maid.db")
+        shutil.copy(os.path.join(BANK, "combo.strip"), tmp_path / "corpus" / p / "b1.strip")
+        (run / "claims.jsonl").write_text("".join(json.dumps(r) + "\n" for r in graded))
+        (tmp_path / "corpus" / p / "builds.json").write_text(json.dumps(
+            [{"id": "b1", "path": "b1.strip", "full": "b1.strip", "cc": "gcc", "opt": "-O2", "target": "strip"}]))
+        rec = run / "record"
+        rec.mkdir()
+        lines = []
+        by_task = {}
+        for r in graded:
+            by_task.setdefault(r["task"], []).append(r)
+        for task, rs in by_task.items():
+            msgs = [{"role": "system", "content": "s"}, {"role": "user", "content": f"task {task}"}]
+            lines.append({"kind": "act", "meta": {"task": task}, "messages": msgs, "schema": {},
+                          "reply": {"claims": [r["claim"] for r in rs] + [{"claim": "rejected by the validator"}],
+                                    "next": "done"}})
+            lines.append({"kind": "act", "meta": {"task": task}, "messages": msgs, "schema": {},
+                          "reply": {"tool": "disasm.range", "args": {}}})
+        (rec / "1.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    return str(tmp_path / "corpus")
+
+
+@pytest.fixture
+def graded():
+    """The baseline bank as hand-graded: true, false, and a few left open."""
+    rows = [json.loads(x) for x in open(os.path.join(BANK, "combo-4b-20261208.jsonl"))]
+    for r in rows[::7]:
+        r["true"] = None
+    return rows
+
+
+def test_the_hand_graded_binary_is_refused(tmp_path, graded):
+    data = _data()
+    corpus = _corpus(tmp_path, graded)
+    assert data.main([corpus, "--out", str(tmp_path / "out")]) == 2
+    assert not (tmp_path / "out").exists()
+
+
+def test_examples_split_by_program_and_never_teach_hidden_names(tmp_path, graded, monkeypatch):
+    data = _data()
+    monkeypatch.setattr(data, "forbidden_shas", lambda: set())
+    corpus = _corpus(tmp_path, graded)
+    assert data.main([corpus, "--out", str(tmp_path / "out"), "--test-share", "0.4"]) == 0
+    man = json.loads((tmp_path / "out" / "manifest.json").read_text())
+    assert man["programs"]["train"] and man["programs"]["test"]
+    assert not set(man["programs"]["train"]) & set(man["programs"]["test"])
+    rows = [json.loads(x) for part in ("train", "test") for x in open(tmp_path / "out" / f"{part}.jsonl")]
+    judge = [r for r in rows if r["kind"] == "judge"]
+    author = [r for r in rows if r["kind"] == "author"]
+    assert judge and author
+    allowed = set(data.REASONS.values()) | {data.TRUE_REASON, "A detail of the claim does not match the evidence."}
+    for r in judge:
+        sys_msg, user, reply = r["messages"]
+        assert sys_msg["content"].startswith(llm.JUDGE_SYSTEM[:60])  # the request review sends
+        assert user["content"].startswith("EVIDENCE:")
+        out = json.loads(reply["content"])["verdicts"]
+        assert [v["supported"] for v in out] == r["labels"]
+        assert all(list(v) == ["reason", "line", "supported"] for v in out)  # schema order: reason first
+        assert all(v["reason"] in allowed for v in out)  # never the answer key's own wording
+        listed = [ln for ln in user["content"].split("CLAIMS:")[1].splitlines() if ln[:1].isdigit()]
+        assert len(listed) == len(out)
+    false_texts = {data.norm(g["claim"]["claim"]) for g in graded if g["true"] is False}
+    open_struck = {data.norm(g["claim"]["claim"]) for g in graded if g["true"] is None and not g["kept"]}
+    for r in author:
+        claims = json.loads(r["messages"][-1]["content"])["claims"]
+        texts = {data.norm(c["claim"]) for c in claims}
+        assert claims and not texts & false_texts and not texts & open_struck
+        assert "rejected by the validator" not in texts
+    assert man["author_filter"]["dropped_false"] > 0 and man["author_filter"]["dropped_unknown"] > 0
