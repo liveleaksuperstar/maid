@@ -130,6 +130,18 @@ def _procs(args, db: str) -> list[list[str]]:
     return [argv + ["--name", f"function-p{i + 1}"] for i in range(n)]
 
 
+def _depth_line(report_json: str) -> str:
+    """Coverage is not understanding: how deep the functions were read, and what the call graph misses."""
+    with open(report_json) as f:
+        rep = json.load(f)
+    k = (rep.get("knowledge") or {}).get("functions") or {}
+    g = rep.get("callgraph") or {}
+    out = "functions: " + ", ".join(f"{k.get(s, 0)} {s}" for s in ("verified", "interpreted", "accounted for", "unresolved"))
+    if g:
+        out += f" | call sites with a run-time target: {g.get('unresolved', 0)}, candidates only: {g.get('candidates', 0)}"
+    return out
+
+
 def cmd_run(args) -> int:
     try:
         binary = open_binary(args.binary)
@@ -148,7 +160,15 @@ def cmd_run(args) -> int:
                 os.remove(db + suffix)
     model = _model(args)
     workers = _workers(args.workers)
-    slots = model.slots() if not args.workers and hasattr(model, "slots") else None
+    single = getattr(args, "agents", "multi") == "single"
+    if single:  # the baseline: one agent does every task, review is code alone (docs/AGENTS.md)
+        if args.workers or getattr(args, "procs", 0) or args.strict or args.judge not in (None, "off"):
+            print("maid: --agents single takes no --workers, --procs or judge: it is one agent", file=sys.stderr)
+            return 2
+        from .roles import SINGLE_AGENT
+        workers, args.judge, args.critic = dict(SINGLE_AGENT), "off", "off"
+        args.judge_endpoint = args.judge_model_name = None
+    slots = model.slots() if not args.workers and not single and hasattr(model, "slots") else None
     if slots:  # more model workers than server slots only queue requests and risk timeouts
         workers = {"function": slots, "verify": max(1, slots // 2)}
         if not args.quiet:
@@ -185,8 +205,10 @@ def cmd_run(args) -> int:
                         judge_model=_judge_model(args), model_wait=args.model_wait,
                         critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args),
                         symbolic=getattr(args, "symbolic", "on") != "off")
-    from .db import set_meta
-    set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
+    from .db import set_meta, tx
+    with tx(coord.con):
+        set_meta(coord.con, "agents", "single" if single else "multi")
+        set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -204,6 +226,7 @@ def cmd_run(args) -> int:
     cov = res.coverage
     print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
           f"| bytes {cov.bytes_done}/{cov.exec_bytes} | blocked {len(cov.blocked)}")
+    print(_depth_line(js))
     print(f"report: {md}\njson:   {js}" + (f"\nstory:  {story}" if story else ""))
     if res.status == "interrupted":
         print("interrupted: the report covers the work verified so far; --resume continues the run")
@@ -451,13 +474,22 @@ def cmd_worker(args) -> int:
     stop = threading.Event()
     from .worker import Outage
 
-    w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
-               lease=args.lease, poll=0.5, strict=_judge(args), judge_model=_judge_model(args),
+    model, judge_model = _model(args), _judge_model(args)
+    w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, model, stop,
+               lease=args.lease, poll=0.5, strict=_judge(args), judge_model=judge_model,
                critic=args.critic, outage=Outage(wait=args.model_wait), symbolic=args.symbolic != "off")
     try:
         w.run()  # foreground; Ctrl-C to stop
     except KeyboardInterrupt:
         stop.set()
+    finally:  # this process's inference cost joins the run's totals (the run stops it with SIGINT: procs.py)
+        from .coordinator import record_usage
+        from .db import tx
+        from .llm import usage_of
+        con = connect(args.db)
+        with tx(con):
+            record_usage(con, {"author": usage_of(model), "judge": usage_of(judge_model)})
+        con.close()
     return 0
 
 
@@ -477,6 +509,45 @@ def cmd_eval(args) -> int:
             f.write(claim_sample(con, args.sample_size))
         print(f"claim sample to check by hand: {args.sample_claims}", file=sys.stderr)
     return rc
+
+
+def cmd_compare_agents(args) -> int:
+    """The same binary, model and tools, once as one agent and once as the multi-agent default."""
+    from . import accuracy, agentsbench
+
+    known = [r for path in args.known or [] for r in accuracy.load(path)]
+    results = {}
+    for cfg in agentsbench.CONFIGS:
+        out = os.path.join(args.out, cfg)
+        db = os.path.join(out, "maid.db")
+        sheet = os.path.join(out, "claims.jsonl")
+        if not args.table:
+            if os.path.exists(db) and not args.force:
+                print(f"{cfg}: reusing the run in {db} (--force runs it again)", file=sys.stderr)
+            else:
+                print(f"{cfg}: dissecting {args.stripped}", file=sys.stderr)
+                ns = argparse.Namespace(**{**vars(args), "binary": args.stripped, "db": None, "out": out,
+                                           "agents": cfg, "workers": None, "procs": 0, "resume": False,
+                                           "force": True, "quiet": True})
+                if cmd_run(ns) == 2:
+                    return 2
+            if not os.path.exists(sheet) or args.force:
+                rows = accuracy.sheet(connect(db), args.sample_size, args.seed, known)
+                accuracy.save(sheet, rows)
+                todo = sum(r["true"] is None for r in rows)
+                print(f"{cfg}: {len(rows)} claims to {sheet}; {len(rows) - todo} graded from the banks, {todo} to "
+                      "grade", file=sys.stderr)
+        if not os.path.exists(db):
+            print(f"maid: {db} not found: run without --table first", file=sys.stderr)
+            return 2
+        results[cfg] = agentsbench.measure(connect(db), args.truth, sheet)
+    md = agentsbench.table(results)
+    with open(os.path.join(args.out, "agents.md"), "w") as f:
+        f.write(md)
+    with open(os.path.join(args.out, "agents.json"), "w") as f:
+        json.dump(results, f, indent=2)
+    print(md)
+    return 0
 
 
 def cmd_judgebench(args) -> int:
@@ -713,6 +784,11 @@ def main(argv: list[str] | None = None) -> int:
                         f"{DEFAULT_MAX_MEMORY:g}, or $MAID_MAX_MEMORY; 0 for no limit). Not applied to maid serve")
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    def agents_opt(sp):
+        sp.add_argument("--agents", choices=["multi", "single"], default="multi",
+                        help="multi: roles in parallel, an independent judge and critic (default). single: one "
+                             "agent does every task with no judge or critic, the baseline for maid compare-agents")
+
     def model_opts(sp):
         sp.add_argument("--model", choices=["heuristic", "openai"], default="heuristic",
                         help="heuristic: offline, no LLM. openai: any OpenAI-compatible server (llama-server)")
@@ -761,6 +837,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--procs", type=int, default=0,
                    help="extra function workers as separate processes, to use more than one CPU core")
     model_opts(r)
+    agents_opt(r)
     r.set_defaults(fn=cmd_run)
 
     be = sub.add_parser("bench", help="static malware benchmark: score sample ZIPs against family write-ups")
@@ -835,7 +912,23 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--resume", action="store_true")
     ev.add_argument("--force", action="store_true", help="replace an earlier run in the same database")
     model_opts(ev)
+    agents_opt(ev)
     ev.set_defaults(fn=cmd_eval)
+
+    ca = sub.add_parser("compare-agents", help="one agent against the multi-agent default: accuracy and inference cost")
+    ca.add_argument("stripped")
+    ca.add_argument("truth", help="the same program built with symbols")
+    ca.add_argument("--out", default="maid-agents")
+    ca.add_argument("--known", action="append", metavar="BANK",
+                    help="graded claim banks (docs/ACCURACY.md): claims they graded need no new grade")
+    ca.add_argument("--sample-size", type=int, default=100)
+    ca.add_argument("--seed", type=int, default=1)
+    ca.add_argument("--table", action="store_true",
+                    help="no new runs: rebuild the table from the runs in OUT and their graded sheets")
+    ca.add_argument("--timeout", type=float)
+    ca.add_argument("--force", action="store_true", help="run both again and draw new sheets")
+    model_opts(ca)
+    ca.set_defaults(fn=cmd_compare_agents)
 
     jb = sub.add_parser("judgebench", help="measure the judge: plant false claims with valid citations in a run")
     jb.add_argument("db", help="a finished run's maid.db (its accepted claims are the true set)")
