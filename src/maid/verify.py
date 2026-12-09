@@ -44,7 +44,8 @@ def covered(ranges: list[tuple[int, int]], lo: int, hi: int) -> bool:
 
 
 def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Validator,
-           judge: Any = None, judge_mode: str = "all") -> tuple[bool, list[str], list[dict], list[dict]]:
+           judge: Any = None, judge_mode: str = "all",
+           checker: Any = None) -> tuple[bool, list[str], list[dict], list[dict]]:
     attempt = task["attempts"]
     posted = latest(thread, "claim", attempt)
     claims = [b["claim"] for b in posted]
@@ -60,10 +61,17 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         else:
             checked.append(v.claim)
     disputed: list[dict] = []
+    if checker is not None and not reasons:
+        checked, refuted = symbolic(task, checked, by_rules, store, checker)
+        disputed += refuted
+        if refuted and not checked:
+            reasons.append("a symbolic check refuted every claim")
     if judge is not None and judge_mode != "off" and not reasons:
         kept, ask = [], []
         for c in checked:
-            if judge_mode == "interpretive" and (c["kind"] not in INTERPRETIVE or c["claim"] in by_rules):
+            if (c.get("check") or {}).get("result") == "proved":
+                kept.append(c)  # every part the code could check held: not the model's opinion to overturn
+            elif judge_mode == "interpretive" and (c["kind"] not in INTERPRETIVE or c["claim"] in by_rules):
                 # rule-made claims are derived by code from the cited lines; the judge is for the model's
                 kept.append(c)
             else:
@@ -99,6 +107,43 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         if not covered(ranges, lo, hi):
             reasons.append(f"disassembly evidence does not cover all of [{lo:#x}, {hi:#x})")
     return (not reasons, reasons, checked, disputed)
+
+
+def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: EvidenceStore,
+             checker: Any) -> tuple[list[dict], list[dict]]:
+    """Check the model's claims by symbolic execution (claimcheck.py). Returns (kept, refuted).
+    Each checked claim gets `check` = {"by": "symbolic", "result": proved|refuted|unknown, "ev": the
+    symex.check record, "facts": [...]}. A refuted claim carries the counter-evidence as its reason,
+    like a judge dispute, and is struck. A check that fails to run leaves the claim as it was."""
+    from .claimcheck import VERSION as CK_VERSION
+
+    kept, refuted = [], []
+    for c in claims:
+        if c["claim"] in by_rules:
+            kept.append(c)
+            continue
+        try:
+            res = checker.check(c, task)
+        except Exception as e:  # a checker bug must not cost the run a task: the claim goes on unchecked
+            kept.append(dict(c, check={"by": "symbolic", "result": "unknown", "ev": None,
+                                       "error": f"{type(e).__name__}: {e}"[:200]}))
+            continue
+        if not res.facts:
+            kept.append(c)
+            continue
+        addrs = sorted({a for f in res.facts for a in f.addrs})
+        ev = store.put("symex.check", CK_VERSION, {"task": task.get("id"), "claim": c["claim"]},
+                       f"symbolic check of: {c['claim']}\n" + res.text(),
+                       {"result": res.result, "facts": [vars(f) for f in res.facts]},
+                       min(addrs) if addrs else None, max(addrs) + 1 if addrs else None)
+        chk = {"by": "symbolic", "result": res.result, "ev": ev, "facts": [f.line() for f in res.facts]}
+        if res.result == "refuted":
+            why = "; ".join(f"{f.says}: {f.found}" for f in res.facts if f.result == "refuted")
+            refuted.append(dict(c, check=chk, judge_reason=f"refuted by a symbolic check: {why}"[:600],
+                                judge_line=ev))
+        else:
+            kept.append(dict(c, check=chk))
+    return kept, refuted
 
 
 def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],

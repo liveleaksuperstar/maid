@@ -115,6 +115,7 @@ class HeuristicModel:
                                   [_cite(r["ev_id"], line)], "medium"))
         out += _guard(self._layout, recs)
         out += _guard(self._payloads, recs)
+        out += _guard(self._configs, recs)
         for r in recs:
             if r["tool"] != "bin.info":
                 continue
@@ -207,6 +208,33 @@ class HeuristicModel:
                 out.append(_claim(f"Most of the file is padding ({pad} of {size} bytes): it was probably inflated "
                                   "to slip past scanners and sandbox upload limits.", "hypothesis",
                                   [_cite(r["ev_id"], lines[0])], "medium"))
+        return out
+
+    @staticmethod
+    def _configs(recs):
+        """Indicators a family's config layout decoded (config.extract). The decoding is a fact; that the
+        file is that family is the hypothesis, so the claims say "stored the way X does"."""
+        out = []
+        what = {"c2": "the C2 address", "url": "the URL", "email": "the e-mail address", "smtp": "the mail server",
+                "telegram": "the Telegram bot token"}
+        for r in recs:
+            if r["tool"] != "config.extract":
+                continue
+            for line in r["text"].splitlines():
+                m = re.match(r'(Lumma|AgentTesla|Emotet) (\w+) "(.*)" at (0x[0-9a-f]+): (.+)$', line)
+                if not m or injection(m[3]):
+                    continue
+                cite = [_cite(r["ev_id"], line)]
+                if m[2] == "table":
+                    out.append(_claim(f"The data at {m[4]} decodes as a {m[1]}-style string table ({m[3]}): "
+                                      f"{m[5]}.", "hypothesis", cite, "medium"))
+                elif m[2] in what:
+                    how = m[5] if len(m[3]) + len(m[5]) <= 220 else next(  # the value whole, never cut
+                        (p.strip() for p in m[5].split(";") if "byte order unknown" in p or "other readings" in p), "")
+                    how = f" ({how})" if how else ""
+                    out.append(_claim(f'Decoded with {m[1]}\'s config layout, the data at {m[4]} gives {what[m[2]]} '
+                                      f'"{m[3]}"{how}: the file stores it the way {m[1]} does.',
+                                      "hypothesis", cite, "medium"))
         return out
 
     @staticmethod
@@ -592,7 +620,8 @@ class HeuristicModel:
             for line in r["text"].splitlines():
                 if m := re.match(r"run (\d+): (.+?), from (0x[0-9a-f]+) to (0x[0-9a-f]+): reached ", line):
                     runs[m[1]] = (line, m[2])
-                elif (m := re.match(r'run (\d+) wrote (0x[0-9a-f]+)-0x[0-9a-f]+ \((\d+) bytes\) (.+?): "(.*)"$', line)) \
+                elif (m := re.match(r'run (\d+) wrote (0x[0-9a-f]+)-0x[0-9a-f]+ \((\d+) bytes\) (.+?): (?:UTF-8 )?"(.*)"$',
+                                    line)) \
                         and m[1] in runs and not injection(m[5]):
                     run_line, why = runs[m[1]]
                     out.append(_claim(f'Emulated from the {why}, {disp} writes the text "{m[5][:120]}" ({m[3]} bytes) '
@@ -642,7 +671,8 @@ class HeuristicModel:
                             rw[0].add("reads")  # add [m], 1 reads the field first
                 after_call, prev = prev == "call", op
                 if op == "call":
-                    callee = (m[3] or "").strip("<>")
+                    cm = re.match(r"<([^<>]+)>", m[3] or "")  # the callee's name leads the notes
+                    callee = cm[1] if cm else ""
                     if wide and callee and "@" not in callee and " " not in callee and "+" not in callee:
                         for reg in arg_regs:  # an argument handed on unchanged: caller and callee share its type
                             a = alias.get(reg)  # skip a register merely left alone and never used

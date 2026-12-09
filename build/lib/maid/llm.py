@@ -1,0 +1,259 @@
+"""Model backends.
+
+`OpenAICompatModel` talks to any OpenAI-compatible endpoint (llama.cpp `llama-server`,
+vLLM, SGLang) and constrains every reply to a JSON schema, so a claim without an
+evidence ID from the live store cannot be generated. Thinking is turned off for
+these short structured steps (see the design doc's "Thinking mode").
+
+`HeuristicModel` (in heuristic.py) needs no model at all: it writes claims by reading
+the same evidence text a model would see. It is the offline baseline and test double.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Any, Protocol
+
+import requests
+
+from .authority import UNTRUSTED_NOTE, fence
+
+
+class Model(Protocol):
+    name: str
+
+    def act(self, messages: list[dict], schema: dict, ctx: Any) -> dict: ...
+
+    def judge(self, claim: dict, evidence: list[str]) -> bool | None: ...
+
+
+class ModelError(Exception):
+    pass
+
+
+class ModelUnavailable(ModelError):
+    """The server could not be reached, timed out, or answered 5xx, even after retries.
+
+    Unlike a bad reply, this says nothing about the task: the caller gives the task back
+    (or waits, or falls back) instead of counting it as an attempt."""
+
+
+RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)  # a restarting llama-server answers 503 while it loads
+
+
+JUDGE_SYSTEM = ("You check reverse-engineering claims against tool output. Answer supported=true only if the "
+                "evidence shows what the claim says. If the claim goes beyond the evidence, contradicts it, or "
+                "draws a conclusion the numbers do not support, answer false. Check every concrete detail "
+                "against the lines: each address, register, argument order, number, loop direction, and which "
+                "branch leads where. A callee's purpose (printing, logging, encryption, validation) must be "
+                "shown by its own code or a cited note, not guessed from its name or its caller. fs:[0x28] "
+                "is the compiler's stack canary: a claim that treats it as input, a threshold or data is "
+                "false. A fact or label stated in a cited note or proven-facts record counts as shown; it "
+                "need not be repeated word for word. Facts proven by code, signature matches and notes in "
+                "braces on a line are correct: do not argue against them. Dispute a claim for what its own "
+                "words get wrong, not for detail it leaves out. Write the reason first, then the verdict. "
+                + UNTRUSTED_NOTE)
+JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; the 4B's context is 16K tokens
+
+
+class OpenAICompatModel:
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8080/v1",
+        model: str = "qwen3.5-4b",
+        api_key: str | None = None,
+        timeout: float = 600,  # a single-slot local server queues requests from all workers
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+        seed: int = 1,  # sent with every request and recorded in the pin, so a run can be repeated (M2.4)  # four claims with quoted cites can pass 1024 (three cut-off replies on stb_image)
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.name = f"openai-compat:{model}"
+        self.timeout = timeout
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.seed = seed
+        self.retry_delays = RETRY_DELAYS
+        self.session = requests.Session()
+        from .authority import is_local
+        if is_local(self.base_url):  # a local server: no proxy from the environment may sit in between
+            self.session.trust_env = False
+        if api_key:
+            self.session.headers["Authorization"] = f"Bearer {api_key}"
+
+    def props(self) -> dict | None:
+        """The server's /props (llama-server): model file, build, defaults; None when it has none."""
+        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+        try:
+            r = self.session.get(root + "/props", timeout=5, allow_redirects=False)
+            out = r.json() if r.ok else None
+        except (requests.RequestException, ValueError):
+            return None
+        return out if isinstance(out, dict) else None
+
+    def slots(self) -> int | None:
+        """Parallel request slots the server offers (llama-server /props), or None if unknown."""
+        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+        try:
+            r = self.session.get(root + "/props", timeout=5, allow_redirects=False)
+            n = r.json().get("total_slots") if r.ok else None
+        except (requests.RequestException, ValueError, AttributeError):
+            return None
+        return n if isinstance(n, int) and 0 < n <= 64 else None
+
+    def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True) -> dict:
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": max_tokens or self.max_tokens,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "step", "strict": True,
+                                                                        "schema": schema}},
+            "chat_template_kwargs": {"enable_thinking": False},
+            "seed": self.seed,
+            "cache_prompt": True,  # llama-server reuses the KV cache for the prompt's unchanged prefix (M2.3)
+        }
+        try:
+            r = self._post(body)
+            choice = r.json()["choices"][0]
+            if choice.get("finish_reason") == "length":
+                budget = body["max_tokens"]
+                if retry:  # a cut-off reply is never valid JSON: ask once more with twice the room
+                    return self._chat(messages, schema, max_tokens=2 * budget, retry=False)
+                raise ModelError(f"model reply cut off at {budget} tokens")
+            out = json.loads(choice["message"]["content"])
+        except (requests.RequestException, KeyError, IndexError, ValueError) as e:
+            raise ModelError(f"model call failed: {e}") from e
+        if not isinstance(out, dict):
+            raise ModelError("model reply is not a JSON object")
+        return out
+
+    def _post(self, body: dict) -> requests.Response:
+        """POST with retries for transient failures; ModelUnavailable when the server stays away."""
+        last: Exception | None = None
+        for delay in (*self.retry_delays, None):
+            try:
+                r = self.session.post(f"{self.base_url}/chat/completions", json=body, timeout=self.timeout,
+                                      allow_redirects=False)
+                if r.is_redirect or 300 <= r.status_code < 400:  # the grant names this URL, not another
+                    raise ModelError(f"model server {self.base_url} redirected ({r.status_code}); refused")
+                if r.status_code < 500:
+                    r.raise_for_status()
+                    return r
+                last = ModelError(f"server answered {r.status_code}")
+            except (requests.ConnectionError, requests.Timeout) as e:
+                last = e
+            if delay is None:
+                break
+            time.sleep(delay)
+        raise ModelUnavailable(f"model server {self.base_url} unavailable: {last}")
+
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
+        return self._chat(messages, schema)
+
+    def critique(self, messages: list[dict], schema: dict) -> dict:
+        """One critic step (critic.py): a challenge or a verdict, as JSON."""
+        return self._chat(messages, schema, max_tokens=512)
+
+    def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
+        """(verdict, reason, the evidence line it relied on) per claim, in one call (M2.6): a few
+        tokens more than a bare boolean, and a dispute can be read and checked afterwards."""
+        n = len(claims)
+        # reason and line come before the verdict: a constrained decoder writes the properties in schema
+        # order, so the model reads the evidence back before it commits to true or false
+        item = {"type": "object", "properties": {
+            "reason": {"type": "string", "maxLength": 200},
+            "line": {"type": "string", "maxLength": 160},
+            "supported": {"type": "boolean"}},
+            "required": ["reason", "line", "supported"], "additionalProperties": False}
+        schema = {"type": "object", "properties": {"verdicts": {"type": "array", "items": item,
+                                                                "minItems": n, "maxItems": n}},
+                  "required": ["verdicts"], "additionalProperties": False}
+        listed = "\n".join(f"{k + 1}. {c['claim']} [cites "
+                           f"{', '.join(dict.fromkeys(ci.get('ev', '?') for ci in c.get('cites', [])))}]"
+                           for k, c in enumerate(claims))
+        msgs = [
+            {"role": "system", "content": JUDGE_SYSTEM + " Give one verdict per claim, in order, with a short "
+                                                         "reason and the evidence line it rests on."},
+            {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:JUDGE_EVIDENCE_CHARS])
+             + f"\n\nCLAIMS:\n{fence('claims', listed)}\n\nFor each claim: read the records it cites, then "
+               "say whether they support it."},
+        ]
+        try:
+            out = self._chat(msgs, schema, max_tokens=48 + 150 * n)["verdicts"]
+        except ModelUnavailable:
+            raise  # no verdict because nobody answered: the review waits, it is not waved through
+        except (ModelError, KeyError, TypeError):
+            return [(None, "", "")] * n
+        if not isinstance(out, list) or len(out) != n:
+            return [(None, "", "")] * n
+        res = []
+        for v in out:
+            ok = v.get("supported") if isinstance(v, dict) else None
+            res.append((ok if isinstance(ok, bool) else None, str(v.get("reason", ""))[:160] if isinstance(v, dict)
+                        else "", str(v.get("line", ""))[:160] if isinstance(v, dict) else ""))
+        return res
+
+    def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
+        return [v for v, _, _ in self.judge_explained(claims, evidence)]
+
+    def judge(self, claim: dict, evidence: list[str]) -> bool | None:
+        return self.judge_explained([claim], evidence)[0][0]
+
+
+class FallbackModel:
+    """The first model that answers: a primary (the 9B) and fallbacks (a 4B on the CPU).
+
+    A primary that is unavailable is skipped for `cooldown` seconds, then tried again, so a
+    restarted server is picked up without restarting maid. `last` names the model that answered."""
+
+    def __init__(self, models: list[Any], cooldown: float = 60.0):
+        self.models = models
+        self.cooldown = cooldown
+        self.name = getattr(models[0], "name", "?")
+        self.down: dict[int, float] = {}
+        self.lock = threading.Lock()
+        self.last: str | None = None
+
+    def slots(self) -> int | None:
+        return self.models[0].slots() if hasattr(self.models[0], "slots") else None
+
+    def _call(self, method: str, *args):
+        err: ModelUnavailable | None = None
+        now = time.time()
+        with self.lock:  # other workers' threads write `down` under the lock (P3)
+            down = dict(self.down)
+        order = [k for k in range(len(self.models)) if down.get(k, 0) <= now] or list(range(len(self.models)))
+        for k in order:
+            try:
+                out = getattr(self.models[k], method)(*args)
+            except ModelUnavailable as e:
+                with self.lock:
+                    self.down[k] = time.time() + self.cooldown
+                err = e
+                continue
+            with self.lock:
+                self.down.pop(k, None)
+                self.last = getattr(self.models[k], "name", "?")
+            return out
+        raise err or ModelUnavailable("no model answered")
+
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
+        return self._call("act", messages, schema, ctx)
+
+    def judge(self, claim: dict, evidence: list[str]) -> bool | None:
+        return self._call("judge", claim, evidence)
+
+    def critique(self, messages: list[dict], schema: dict) -> dict:
+        return self._call("critique", messages, schema)
+
+    def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
+        return self._call("judge_all", claims, evidence)
+
+    def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
+        if all(hasattr(m, "judge_explained") for m in self.models):
+            return self._call("judge_explained", claims, evidence)
+        return [(v, "", "") for v in self.judge_all(claims, evidence)]

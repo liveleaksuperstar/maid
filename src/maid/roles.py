@@ -148,8 +148,9 @@ KINDS: dict[str, KindSpec] = {
         lambda t: ("State the file format, architecture and entry point (kind data), and any signature "
                    "matches. Judge packing from section entropy: ordinary code is about 5.0-6.8; above 7.2 "
                    "suggests packed or encrypted code. Say not packed when entropy is ordinary."),
-        lambda tools, t: [tools.bin_info(), tools.file_layout(), tools.sig_match(), tools.payload_scan()],
-        ("sig.match", "payload.scan"),
+        lambda tools, t: [tools.bin_info(), tools.file_layout(), tools.sig_match(), tools.payload_scan(),
+                          tools.config_extract()],
+        ("sig.match", "payload.scan", "config.extract"),
     ),
     "sweep": KindSpec(
         lambda t: "Report how the executable sections were partitioned into functions and regions.",
