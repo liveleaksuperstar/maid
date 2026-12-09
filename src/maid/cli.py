@@ -687,7 +687,7 @@ def _accuracy_stats(args, rows: list[dict]) -> int:
                   f"both true {g['both_true']}, both false {g['both_false']}, only FILE true {g['a_true_b_false']}, "
                   f"only --other true {g['a_false_b_true']}")
             for d in g["disagree"]:
-                print(f"- {d['claim'][:110]}\n    FILE: {d['a']} {d['a_why'][:90]}\n    other: {d['b']} {d['b_why'][:90]}")
+                print(f"- {d['claim'][:110]}\n    FILE: {d['a']} {(d['a_why'] or '')[:90]}\n    other: {d['b']} {(d['b_why'] or '')[:90]}")
         return 0
     # compare
     if args.other:

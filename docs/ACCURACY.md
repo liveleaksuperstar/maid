@@ -287,8 +287,15 @@ run databases.
   On kept claims its lead is 7 points with an interval of -4 to +21: not shown. It also writes
   shorter claims (10 of 100 have 26 words or more; the 4B has 44).
 - 18 of the 200 grades were judgement calls (marked `"borderline": true`). Graded strictly the
-  rates are 35/45 (78%) and 62/68 (91%); graded leniently 39/45 and 65/68. One grader; a second
-  grading of 50 shared claims (`maid accuracy graders`) is still owed.
+  rates are 35/45 (78%) and 62/68 (91%); graded leniently 39/45 and 65/68.
+- **Second grader.** Claude (Opus) graded the first 50 lines of the 4B sheet with the verdicts
+  removed (53 claims matched by text): the two gradings agree on 47 (89%, interval 77 to 95%),
+  Cohen's kappa 0.77. In 5 of the 6 disagreements the second grader is the stricter one, all on
+  role or naming claims (FNV-1 for FNV-1a, "alignment padding" for an early-return `ret`,
+  "initialization" for exit-time code, an invented "status flag"); in the sixth it accepts "input
+  passed in rsi", which this bank marks false by precedent. So the grades here lean lenient on
+  purpose claims, and about one grade in nine depends on who grades. A rate from one grader
+  carries that on top of its sampling interval.
 
 Where the 4B's kept false claims came from: an invented role twice ("timing gate enforcing a
 minimum duration", "sum of non-zero values"), an off-by-one range, a reversed return value with a

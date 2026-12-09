@@ -472,5 +472,5 @@ def graders(rows_a: list[dict], rows_b: list[dict]) -> dict:
     return {"both_graded": n, "agree": tt + ff, "agreement": round(po, 3), "agreement_wilson": _r(wilson(tt + ff, n)),
             "kappa": round((po - pe) / (1 - pe), 3) if pe < 1 else None,
             "both_true": tt, "both_false": ff, "a_true_b_false": tf, "a_false_b_true": ft,
-            "disagree": [{"claim": x["claim"]["claim"], "func": x.get("func"), "a": x["true"], "a_why": x.get("why", ""),
-                          "b": y["true"], "b_why": y.get("why", "")} for x, y in pairs if bool(x["true"]) != bool(y["true"])]}
+            "disagree": [{"claim": x["claim"]["claim"], "func": x.get("func"), "a": x["true"], "a_why": x.get("why") or "",
+                          "b": y["true"], "b_why": y.get("why") or ""} for x, y in pairs if bool(x["true"]) != bool(y["true"])]}

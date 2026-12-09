@@ -132,6 +132,8 @@ def test_graders_agreement_and_kappa():
     assert g["both_graded"] == 4 and g["agree"] == 3 and g["kappa"] == 0.5
     assert g["disagree"][0]["claim"] == "c2" and g["disagree"][0]["b_why"] == "wrong register"
     assert accstats.graders(a, [row("zzz", True)]) == {"both_graded": 0}
+    a[1]["why"] = None  # a true claim's reason is often null in a hand-edited sheet
+    assert accstats.graders(a, b)["disagree"][0]["a_why"] == ""
 
 
 def test_cli_actions(tmp_path, capsys):
@@ -153,6 +155,10 @@ def test_cli_actions(tmp_path, capsys):
     assert accuracy.load(str(tmp_path / "s.cal.jsonl")) and accuracy.load(str(tmp_path / "s.test.jsonl"))
     assert main(["accuracy", "graders", SIZE_4B, "--other", SIZE_4B]) == 0
     assert "Cohen's kappa 1.0" in capsys.readouterr().out
+    flipped = [dict(r, true=not r["true"], why=None) for r in accuracy.load(SIZE_4B)[:5]]
+    accuracy.save(str(tmp_path / "second.jsonl"), flipped)
+    assert main(["accuracy", "graders", SIZE_4B, "--other", str(tmp_path / "second.jsonl")]) == 0
+    assert "other: " in capsys.readouterr().out  # a null reason prints as empty, it does not raise
     assert main(["accuracy", "score"]) == 2
 
 
