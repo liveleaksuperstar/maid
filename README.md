@@ -29,7 +29,7 @@ Coverage is not understanding, so the report grades every function, region and d
 - **Malware triage:** timing, language, VM and debugger checks ranked by distance from the
   entry point, the checks that end the program, in-place XOR decode loops with a breakpoint
   address, and the most-called helpers.
-- **Models:** Qwen3.5-9B or 4B behind llama.cpp or any OpenAI-compatible server, with an
+- **Models:** Qwen3.5-9B (default) or 4B (faster, less memory) behind llama.cpp or any OpenAI-compatible server, with an
   optional second model as judge. Works fully offline without a model.
 - **Diff and story:** `maid diff` matches the functions of two builds or samples and reports only
   what changed, cited on both sides; `story.md` tells the run as a cited timeline from the entry

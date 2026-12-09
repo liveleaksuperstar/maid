@@ -15,8 +15,13 @@ replies would fail and none would be trusted, so use `maid serve --engine mlx` i
 each prompt near 4K tokens of evidence, and asks for at most 2,048 tokens per reply (twice that
 once if a reply is cut off).
 
-Tested with Qwen3.5-9B and Qwen3.5-4B (Q4_K_M). The rules carry the facts either way. The 9B
-writes better interpretations; the 4B reaches the same coverage and call graph.
+Tested with Qwen3.5-9B and Qwen3.5-4B (Q4_K_M). The rules carry the facts either way.
+**The 9B is the default** (`--model-name qwen3.5-9b`, since 9 December 2026): its raw claims
+were true about 19 points more often than the 4B's, for a run of about 25 minutes instead of 15.
+The 4B reaches the same coverage and call graph and stays a documented option when speed or
+memory matters (`--model-name qwen3.5-4b`, or `MAID_MODEL=qwen3.5-4b`): a 16 GB MacBook, a CPU
+judge or fallback beside the 9B, or a quick first pass. Either fits the 8 GB RX 7600 at maid's
+default 16K context (below).
 
 ## Starting a server: maid serve
 

@@ -1097,6 +1097,24 @@ tests/test_fable_review.py.
   line, and when the candidates were gathered for an RC4-like loop shape, which no record states,
   it says "key material candidate" without the cipher word.
 
+### Default model: Qwen3.5-9B (9 December 2026)
+
+Heather approved making the 9B the default. On the PC's graded runs its raw claims were true
+about 19 points more often than the 4B's, for a run of about 25 minutes instead of 15.
+
+- `llm.DEFAULT_MODEL = "qwen3.5-9b"`: the default of `--model-name` (run, eval, diff and the other
+  model commands, still overridden by `$MAID_MODEL`), of the MCP server's model and judge names,
+  of `OpenAICompatModel`, and of `maidmlx --model-name`. Tutorial, README, USAGE and MODELS.md
+  show the 9B; the 4B stays documented as the option for speed and low memory (a 16 GB MacBook,
+  a CPU judge or fallback beside the 9B, a quick first pass).
+- Fit on the 8 GB RX 7600: `maid serve` keeps its 16K default context. The 9B Q4_K_M measured
+  5.4 GiB on that card at 16K (5.7 estimated from the GGUF header), which leaves room for a
+  desktop using up to about 1.3 GiB; `tests/test_default_model.py` checks the plan at the
+  default context. A busier desktop makes `maid serve` refuse with a VRAM reason rather than
+  start a server that spills; then close apps, pass `--ctx 8192`, or use the 4B.
+- Not changed: the judge still defaults to the author's model, and the graded banks and
+  ACCURACY.md rows keep the model they were measured with.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).
