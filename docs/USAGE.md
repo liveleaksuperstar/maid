@@ -68,7 +68,7 @@ These apply to `run`, `eval` and `worker`.
 | `--model heuristic` | the default: rules only, no model needed |
 | `--model openai` | use an OpenAI-compatible server (llama-server, vLLM, SGLang) |
 | `--endpoint URL` | the server (default `$MAID_ENDPOINT` or `http://127.0.0.1:8080/v1`) |
-| `--model-name NAME` | model name sent to the server (default `$MAID_MODEL` or `qwen3.5-4b`) |
+| `--model-name NAME` | model name sent to the server (default `$MAID_MODEL` or `qwen3.5-9b`; `qwen3.5-4b` is faster and needs less memory) |
 | `--judge off\|interpretive\|all` | the entailment check in review. Default: `interpretive` (the model's own interpretive claims) with a real model, `off` without |
 | `--strict` | same as `--judge all` |
 | `--judge-endpoint URL`, `--judge-model-name NAME` | a second model that judges, so the author never grades itself |

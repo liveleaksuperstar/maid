@@ -1,6 +1,6 @@
 """An OpenAI-compatible chat server on MLX that enforces the JSON schema maid asks for.
 
-    python -m maidmlx --model ~/models/Qwen3.5-4B-MLX-4bit --port 8080 --ctx 16384
+    python -m maidmlx --model ~/models/Qwen3.5-9B-MLX-4bit --port 8080 --ctx 16384
 
 Normally started by `maid serve MODEL_DIR --engine mlx`, which checks that it fits in memory
 first and caps it. It answers what maid uses and nothing more:
@@ -313,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--ctx", type=int, default=16384)
-    p.add_argument("--model-name", default="qwen3.5-4b", help="the name /v1/models answers with")
+    p.add_argument("--model-name", default="qwen3.5-9b", help="the name /v1/models answers with")
     p.add_argument("--memory-limit", type=int, help="bytes MLX may allocate (set by maid serve)")
     a = p.parse_args(argv)
     if a.host not in LOOPBACK:
