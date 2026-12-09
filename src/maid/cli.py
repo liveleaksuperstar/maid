@@ -135,6 +135,14 @@ def _procs(args, db: str) -> list[list[str]]:
     return [argv + ["--name", f"function-p{i + 1}"] for i in range(n)]
 
 
+def existing_run(path: str):
+    """A run database that must already exist: commands that read a run never create an empty one
+    in its place (review U3); a mistyped --db is an error, not a report of zeros."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(2, "no such run database (run maid run first, or check --db)", path)
+    return connect(path)
+
+
 def _depth_line(report_json: str) -> str:
     """Coverage is not understanding: how deep the functions were read, and what the call graph misses."""
     with open(report_json) as f:
@@ -349,7 +357,7 @@ def cmd_feedback(args) -> int:
     from . import feedback
     from .db import get_meta
 
-    con = connect(args.db)
+    con = existing_run(args.db)
     feedback.ensure(con)
     if args.action == "list":
         done = feedback.applied(con)
@@ -446,7 +454,7 @@ def _feedback_kb(args, con):
 
 
 def cmd_board(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     board = Board(con)
     cols = {s: board.tasks(state=s) for s in STATES}
     for s in STATES:
@@ -462,7 +470,7 @@ def cmd_board(args) -> int:
 
 
 def cmd_thread(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     board = Board(con)
     t = board.get(args.task)
     if t is None:
@@ -573,7 +581,7 @@ def cmd_judgebench(args) -> int:
     if args.model == "heuristic":
         print("maid judgebench: name a model to judge (--model openai --endpoint ...)", file=sys.stderr)
         return 2
-    con = connect(args.db)
+    con = existing_run(args.db)
     sha = get_meta(con, "sha256")
     cases = judgebench.build(con, sha, seed=args.seed, limit=args.limit)
     judge = _judge_model(args) or _model(args)
@@ -703,7 +711,7 @@ def cmd_payload(args) -> int:
     from .db import get_meta
     from .evidence import EvidenceStore
 
-    con = connect(args.db)
+    con = existing_run(args.db)
     sha = get_meta(con, "sha256") or ""
     path = args.binary or get_meta(con, "path")
     try:
@@ -760,7 +768,7 @@ def cmd_payload(args) -> int:
 
 
 def cmd_evidence(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     sha = con.execute("SELECT v FROM meta WHERE k='sha256'").fetchone()
     from .evidence import EvidenceStore
 
@@ -786,7 +794,7 @@ def _story(con, out: str) -> str | None:
 
 
 def cmd_report(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     md, js = write(con, args.out)
     story = _story(con, args.out)
     print(md, js, *([story] if story else []))
@@ -796,7 +804,7 @@ def cmd_report(args) -> int:
 def cmd_story(args) -> int:
     from .story import write as write_story
 
-    md, js = write_story(connect(args.db), args.out)
+    md, js = write_story(existing_run(args.db), args.out)
     print(md, js)
     return 0
 
@@ -1140,6 +1148,9 @@ def main(argv: list[str] | None = None) -> int:
     except Refused as e:
         print(f"maid: {e}", file=sys.stderr)
         return 3
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError) as e:  # one line, not a trace
+        print(f"maid: {e.filename or ''}: {e.strerror or e}", file=sys.stderr)
+        return 2
     except MemoryError:
         print(f"maid: stopped at the memory limit ({args.max_memory:g} GiB); the input is too large for it. "
               "Raise it with --max-memory if this machine has the room.", file=sys.stderr)

@@ -1057,6 +1057,18 @@ tests/test_fable_review.py.
 - **A4, identity.** Two views of the same bytes (a function's disassembly and its CFG) counted as
   two code records. An identity now needs a signature or knowledge-base match, or a cited verified
   identity note; otherwise it is a hypothesis.
+- **T1 to T5, U3, hygiene.** The suite is green on Ubuntu 24.04 with gcc 13 and clang 18 as well as
+  on Arch: the RELR test accepts `__printf_chk` (Ubuntu's gcc fortifies by default), and the critic
+  test picks its claim word by task, not by address parity (clang aligns every function to 16).
+  `build/` is no longer tracked. docs/REVIEW.md (the first review, PR 2, never merged) is landed so
+  its 41 references resolve, and the second review is docs/REVIEW-2.md. The memory-safety test now
+  reads maid, maidhost and maidmlx and catches os.fork, os.exec*, os.posix_spawn*, os.spawn*,
+  os.popen, pty and multiprocessing as well as subprocess; only serve.py, procs.py and
+  maidhost/launch.py start processes, none through a shell. The fuzz tests keep their fixed seed in
+  CI; MAID_FUZZ_SEED=random draws and prints one (a nightly CI job). `maid run /missing` prints one
+  line, and commands that read a run (board, thread, evidence, report, story, feedback, payload,
+  judgebench) refuse a missing database instead of creating an empty one. README's extras and
+  accuracy numbers now match pyproject.toml and the regraded log.
 
 ## Open items
 

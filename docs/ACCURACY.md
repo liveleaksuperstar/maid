@@ -111,7 +111,7 @@ a judge replay for 4, a new run and graded sample for all of them.
 
 ## Iteration 2 (after PR 27's measurements)
 
-The PR 27 run kept 44 of 50 claims true (88%), but the 4B judge now struck more true claims than
+The PR 27 run kept 44 of 50 claims true (88%; 43 of 50 after the regrade in footnote 1), but the 4B judge now struck more true claims than
 false ones (28 of 72 true, 22 of 28 false). Reading the 28 true claims it struck:
 
 - **The judge misread code the notes did not cover**: `lea eax, [rdi+rsi]` "computes an address,
@@ -165,7 +165,7 @@ claims a single 4B answer catches are often the ones a second answer lets go.
 
 Full run with `--judge-votes 2` (993.5 s, 43 of 43 functions, 93 model claims accepted, quote
 validity 0.912), all 93 accepted claims graded (`bench/accuracy/combo-4b-20261208-iter2.jsonl`):
-50 of 61 kept claims true (82%), 17 of 28 false struck, 15 of 65 true struck. Against the PR 27
+50 of 61 kept claims true (82%; 49 of 61 after the regrade in footnote 1), 17 of 28 false struck, 15 of 65 true struck. Against the PR 27
 run (44 of 50, 88%; 28 of 72 true struck) it keeps more true claims and drops fewer, but its kept
 truth rate is lower.
 

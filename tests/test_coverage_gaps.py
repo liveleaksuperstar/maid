@@ -166,5 +166,6 @@ def test_segments_with_packed_relative_relocations_keep_import_names(tmp_path):
     path = str(tmp_path / "relr-noshdr")
     _no_section_headers(exe, path)
     b = Binary(path)
-    assert b.from_segments and {"strcmp", "printf"} <= b.imports, b.imports
+    # Ubuntu's gcc fortifies printf into __printf_chk (-D_FORTIFY_SOURCE is on by default there)
+    assert b.from_segments and "strcmp" in b.imports and b.imports & {"printf", "__printf_chk"}, b.imports
     assert "strcmp" in set(b.plt_names().values()), b.plt_names()
