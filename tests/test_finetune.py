@@ -62,15 +62,16 @@ def test_record_dir_option_sets_the_environment(tmp_path, monkeypatch):
     monkeypatch.delenv(llm.RECORD_ENV)
 
 
-def _corpus(tmp_path, graded):
+def _corpus(tmp_path, graded, name="corpus"):
     """Five 'programs' that are all the hand-graded combo run: enough to exercise the code."""
     for p in ("sp1", "sp2", "sp3", "sp4", "sp5"):
-        run = tmp_path / "corpus" / p / "runs" / "b1"
+        run = tmp_path / name / p / "runs" / "b1"
         run.mkdir(parents=True)
         shutil.copy(os.path.join(BANK, "combo-4b-20261208.db"), run / "maid.db")
-        shutil.copy(os.path.join(BANK, "combo.strip"), tmp_path / "corpus" / p / "b1.strip")
+        shutil.copy(os.path.join(BANK, "combo.strip"), tmp_path / name / p / "b1.strip")
+        (tmp_path / name / p / "prog.c").write_text(f"/* {p} */ int main(void) {{ return 0; }}\n")
         (run / "claims.jsonl").write_text("".join(json.dumps(r) + "\n" for r in graded))
-        (tmp_path / "corpus" / p / "builds.json").write_text(json.dumps(
+        (tmp_path / name / p / "builds.json").write_text(json.dumps(
             [{"id": "b1", "path": "b1.strip", "full": "b1.strip", "cc": "gcc", "opt": "-O2", "target": "strip"}]))
         rec = run / "record"
         rec.mkdir()
@@ -86,7 +87,7 @@ def _corpus(tmp_path, graded):
             lines.append({"kind": "act", "meta": {"task": task}, "messages": msgs, "schema": {},
                           "reply": {"tool": "disasm.range", "args": {}}})
         (rec / "1.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
-    return str(tmp_path / "corpus")
+    return str(tmp_path / name)
 
 
 @pytest.fixture
@@ -109,7 +110,7 @@ def test_examples_split_by_program_and_never_teach_hidden_names(tmp_path, graded
     data = _data()
     monkeypatch.setattr(data, "forbidden_shas", lambda: set())
     corpus = _corpus(tmp_path, graded)
-    assert data.main([corpus, "--out", str(tmp_path / "out"), "--test-share", "0.4"]) == 0
+    assert data.main([corpus, "--out", str(tmp_path / "out"), "--test-share", "0.4", "--seed", "2"]) == 0
     man = json.loads((tmp_path / "out" / "manifest.json").read_text())
     assert man["programs"]["train"] and man["programs"]["test"]
     assert not set(man["programs"]["train"]) & set(man["programs"]["test"])
@@ -136,3 +137,22 @@ def test_examples_split_by_program_and_never_teach_hidden_names(tmp_path, graded
         assert claims and not texts & false_texts and not texts & open_struck
         assert "rejected by the validator" not in texts
     assert man["author_filter"]["dropped_false"] > 0 and man["author_filter"]["dropped_unknown"] > 0
+
+
+def test_the_same_program_in_two_corpora_lands_in_one_split(tmp_path, graded, monkeypatch):
+    """Every corpus starts at seed 1: a/sp3 and b/sp3 are one program, not one of each split."""
+    data = _data()
+    monkeypatch.setattr(data, "forbidden_shas", lambda: set())
+    a, b = _corpus(tmp_path, graded, "a"), _corpus(tmp_path, graded, "b")
+    assert data.main([a, b, "--out", str(tmp_path / "out"), "--test-share", "0.4", "--seed", "2", "--no-author"]) == 0
+    man = json.loads((tmp_path / "out" / "manifest.json").read_text())
+    for part, other in (("train", "test"), ("test", "train")):
+        for prog in man["programs"][part]:
+            twin = ("b/" if prog.startswith("a/") else "a/") + prog.split("/", 1)[1]
+            assert twin in man["programs"][part] and twin not in man["programs"][other]
+    ev = importlib.util.spec_from_file_location("ft_eval", os.path.join(ROOT, "bench", "finetune", "evaluate.py"))
+    mod = importlib.util.module_from_spec(ev)
+    ev.loader.exec_module(mod)
+    assert mod.main(["test-corpus", "--data", str(tmp_path / "out"), "--out", str(tmp_path / "held")]) == 0
+    copied = sorted(os.listdir(tmp_path / "held"))
+    assert copied == sorted(p.replace("/", "-") for p in man["programs"]["test"]) and len(copied) == 2

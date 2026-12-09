@@ -59,7 +59,7 @@ def test_runs(data: str):
             if f"{os.path.basename(corpus)}/{name}" not in test:
                 continue
             for claims in sorted(glob.glob(os.path.join(corpus, name, "runs", "*", "claims.jsonl"))):
-                yield name, claims, os.path.join(os.path.dirname(claims), "maid.db")
+                yield f"{os.path.basename(corpus)}/{name}", claims, os.path.join(os.path.dirname(claims), "maid.db")
 
 
 def cmd_judge(a) -> int:
@@ -97,12 +97,13 @@ def cmd_judge(a) -> int:
 def cmd_test_corpus(a) -> int:
     """The held-out programs, sources and builds only (no runs), for a fresh run with another model."""
     seen = set()
+    os.makedirs(a.out, exist_ok=True)
     for name, claims, _ in test_runs(a.data):
         src = os.path.dirname(os.path.dirname(os.path.dirname(claims)))
         if src in seen:
             continue
         seen.add(src)
-        dst = os.path.join(a.out, name)
+        dst = os.path.join(a.out, name.replace("/", "-"))  # corpus-qualified: two corpora both have sp1
         shutil.copytree(src, dst, ignore=shutil.ignore_patterns("runs"), dirs_exist_ok=True)
     print(f"{len(seen)} held-out programs in {a.out}", file=sys.stderr)
     return 0

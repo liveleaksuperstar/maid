@@ -94,6 +94,13 @@ def norm(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip().lower())
 
 
+def source_id(prog_dir: str, fallback: str) -> str:
+    """What a program is, independent of where it sits: the hash of its source. Every corpus starts
+    at seed 1 by default, so corpus-a/sp3 and corpus-b/sp3 are the same program and must share a split."""
+    src = os.path.join(prog_dir, "prog.c")
+    return "src:" + sha256(src)[:16] if os.path.isfile(src) else fallback
+
+
 def in_test(program: str, share: float, seed: int) -> bool:
     """By program, stable across runs and machines: a hash, not Python's salted hash()."""
     h = int(hashlib.sha256(f"{seed}:{program}".encode()).hexdigest()[:8], 16)
@@ -232,7 +239,7 @@ def main(argv=None) -> int:
     bad = forbidden_shas()
     rng = random.Random(a.seed)
     split: dict[str, list[dict]] = {"train": [], "test": []}
-    stats = {"runs": 0, "programs": {"train": set(), "test": set()}, "author": {}, "no_recording": 0}
+    stats = {"runs": 0, "programs": {"train": set(), "test": set()}, "sources": {"train": set(), "test": set()}, "author": {}, "no_recording": 0}
     for corpus in a.corpus:
         for prog, d, b, out in runs(corpus):
             con = sqlite3.connect(f"file:{os.path.join(out, 'maid.db')}?mode=ro", uri=True)
@@ -242,8 +249,9 @@ def main(argv=None) -> int:
                 print(f"{out}: this is the hand-graded combo binary; its claims are test data only", file=sys.stderr)
                 return 2
             program = f"{os.path.basename(os.path.abspath(corpus))}/{prog}"
-            part = "test" if in_test(program, a.test_share, a.seed) else "train"
-            meta = {"program": program, "build": b["id"], "cc": b.get("cc"), "opt": b.get("opt"), "sha256": sha}
+            ident = source_id(d, program)
+            part = "test" if in_test(ident, a.test_share, a.seed) else "train"
+            meta = {"program": program, "source": ident, "build": b["id"], "cc": b.get("cc"), "opt": b.get("opt"), "sha256": sha}
             rows = accuracy.load(os.path.join(out, "claims.jsonl"))
             try:
                 from maid.binary import Binary
@@ -263,6 +271,7 @@ def main(argv=None) -> int:
             con.close()
             stats["runs"] += 1
             stats["programs"][part].add(program)
+            stats["sources"][part].add(ident)
 
     os.makedirs(a.out, exist_ok=True)
     counts = {}
@@ -286,7 +295,7 @@ def main(argv=None) -> int:
                 "counts": counts, "author_filter": stats["author"], "forbidden_sha256": sorted(bad)}
     with open(os.path.join(a.out, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)
-    overlap = set(manifest["programs"]["train"]) & set(manifest["programs"]["test"])
+    overlap = stats["sources"]["train"] & stats["sources"]["test"]
     assert not overlap, overlap
     print(json.dumps({"runs": stats["runs"], "counts": counts, "author_filter": stats["author"],
                       "runs_without_recording": stats["no_recording"]}, indent=1))
