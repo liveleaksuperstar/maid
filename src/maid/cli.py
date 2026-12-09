@@ -14,7 +14,7 @@ from .coordinator import Coordinator
 from .coverage import compute
 from .db import connect
 from .heuristic import HeuristicModel
-from .llm import FallbackModel, OpenAICompatModel
+from .llm import DEFAULT_MODEL, FallbackModel, OpenAICompatModel
 from .report import _model_lines, collect, write
 from .roles import ROLES
 from .worker import Worker
@@ -965,7 +965,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="heuristic: offline, no LLM. openai: any OpenAI-compatible server (llama-server, "
                              "maid serve --engine mlx)")
         sp.add_argument("--endpoint", default=os.environ.get("MAID_ENDPOINT", "http://127.0.0.1:8080/v1"))
-        sp.add_argument("--model-name", default=os.environ.get("MAID_MODEL", "qwen3.5-4b"))
+        sp.add_argument("--model-name", default=os.environ.get("MAID_MODEL", DEFAULT_MODEL))
         sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
         sp.add_argument("--judge", choices=["off", "interpretive", "all"],
                         help="entailment check in review; default: interpretive with a real model, off otherwise")

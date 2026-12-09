@@ -227,10 +227,13 @@ interpretation: what a function is for, what a loop computes, what a region of d
 llama.cpp's `llama-server` and a Qwen3.5 GGUF (see [MODELS.md](MODELS.md)):
 
 ```bash
-maid serve Qwen3.5-4B-Q4_K_M.gguf --port 8080 -- --jinja       # starts only if it fits in memory
-maid run ./sample.stripped --out out-4b --model openai \
-    --endpoint http://127.0.0.1:8080/v1 --model-name qwen3.5-4b
+maid serve Qwen3.5-9B-Q4_K_M.gguf --port 8080 -- --jinja       # starts only if it fits in memory
+maid run ./sample.stripped --out out-9b --model openai --endpoint http://127.0.0.1:8080/v1
 ```
+
+The model name defaults to `qwen3.5-9b`. On a smaller machine, serve
+`Qwen3.5-4B-Q4_K_M.gguf` instead and add `--model-name qwen3.5-4b`: faster and about 2 GiB
+lighter, with claims true less often.
 
 The report now has claims `by model`, each checked by the validator, and the interpretive ones
 by a judge. With room for a second model, let a different one judge, so the author never grades
@@ -246,8 +249,7 @@ If the model server dies mid-run, tasks wait for it (`--model-wait`, default ten
 then carry on with the rules alone; if maid itself is killed, continue with `--resume`:
 
 ```bash
-maid run ./sample.stripped --db out-4b/maid.db --out out-4b --resume \
-    --model openai --model-name qwen3.5-4b
+maid run ./sample.stripped --db out-9b/maid.db --out out-9b --resume --model openai
 ```
 
 ## Where next

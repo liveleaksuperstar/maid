@@ -96,7 +96,7 @@ REASON_CONVERT = ("Now write your step as JSON matching the schema: the one tool
 REASON_TOKENS = 450
 REASON_CHARS = 2400
 
-JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; the 4B's context is 16K tokens
+JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; maid serves 16K tokens of context
 CHARS_PER_TOKEN = 2.0  # disassembly and hex tokenize poorly (a guess on the safe side; prose is nearer 4)
 MIN_JUDGE_CHARS = 2000
 
@@ -146,11 +146,15 @@ def usage_of(model: Any) -> dict:
     return u.snapshot() if isinstance(u, Usage) else {}
 
 
+DEFAULT_MODEL = "qwen3.5-9b"  # 2026-12-09: the 9B's raw claims are true about 19 points more often than
+# the 4B's, for about 25 minutes a run instead of 15; the 4B stays an option for speed and low memory
+
+
 class OpenAICompatModel:
     def __init__(
         self,
         base_url: str = "http://127.0.0.1:8080/v1",
-        model: str = "qwen3.5-4b",
+        model: str = DEFAULT_MODEL,
         api_key: str | None = None,
         timeout: float = 600,  # a single-slot local server queues requests from all workers
         temperature: float = 0.2,

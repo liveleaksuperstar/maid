@@ -28,7 +28,7 @@ from .coverage import compute
 from .db import connect
 from .evidence import EvidenceStore
 from .heuristic import HeuristicModel
-from .llm import FallbackModel, OpenAICompatModel
+from .llm import DEFAULT_MODEL, FallbackModel, OpenAICompatModel
 from .report import collect, markdown
 from .tools import TOOL_SPECS, ToolError, Tools
 from .validator import Validator
@@ -255,12 +255,12 @@ class Server:
         if args.get("model") == "openai":
             model = OpenAICompatModel(args.get("endpoint") or os.environ.get("MAID_ENDPOINT",
                                                                              "http://127.0.0.1:8080/v1"),
-                                      args.get("model_name") or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
+                                      args.get("model_name") or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                                       os.environ.get("MAID_API_KEY"))
             if args.get("fallback_endpoint"):
                 model = FallbackModel([model, OpenAICompatModel(
                     args["fallback_endpoint"], args.get("fallback_model_name") or args.get("model_name")
-                    or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
+                    or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                     os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"))])
         else:
             model = HeuristicModel()
@@ -271,7 +271,7 @@ class Server:
             judge_model = OpenAICompatModel(
                 args.get("judge_endpoint") or args.get("endpoint") or os.environ.get("MAID_ENDPOINT",
                                                                                    "http://127.0.0.1:8080/v1"),
-                args.get("judge_model_name") or args.get("model_name") or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
+                args.get("judge_model_name") or args.get("model_name") or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                 os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
         strict = args.get("judge") or ("interpretive" if args.get("model") == "openai" else "off")
         run = {"started": time.time(), "result": None, "error": None}
