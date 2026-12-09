@@ -1,0 +1,186 @@
+"""How many of the claims maid keeps are true: a graded claim bank, a replay, and a results log.
+
+"Citation validity" says the quotes were found, not that the claims are right (docs/REVIEW.md
+B1.2). The truth rate needs a person, or a stronger model with the source, to mark claims true
+or false. That is slow, so each graded sample is kept as a bank and reused:
+
+  sheet   draws a random sample of a run's accepted model claims, kept and struck alike, as JSON
+          lines with "true": null to fill in. Claims whose text a bank already graded get that
+          verdict, so a rerun only needs its new claims graded; a claim the analyst marked right
+          or wrong on this run (`maid feedback`) carries that verdict.
+  score   the truth rate of all sampled claims, of the claims the report keeps, and of the claims
+          the judge or critic struck; how many false claims the gate caught and how many true
+          ones it lost. --log appends a row to docs/ACCURACY.md.
+  replay  re-checks a graded bank's claims with today's validator and, given a model, today's
+          judge, against the run's stored evidence. A change to the gate is measured in minutes
+          on the claims already graded, without a new run or new grading. It cannot measure a
+          change to what the author model writes (a prompt or a disassembly note): that needs a
+          run and a newly graded sample.
+
+A bank line: {"n", "task", "func", "claim": {...claim object...}, "kept", "struck_by", "true", "why"}.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import random
+import sqlite3
+from typing import Any
+
+from .db import get_meta
+from .evidence import EvidenceStore
+from .validator import INTERPRETIVE, Validator, norm
+
+
+def bank(con: sqlite3.Connection) -> list[dict]:
+    """Every accepted model claim of the latest attempt of each Done task, with whether the report
+    keeps it (struck: disputed by the judge or refuted by the critic)."""
+    rows = con.execute(
+        "SELECT th.task_id, th.kind, th.body, t.kind AS tkind, t.payload FROM thread th JOIN tasks t "
+        "ON t.id = th.task_id WHERE th.kind IN ('claim', 'disputed') AND t.state = 'done' "
+        "AND json_extract(th.body, '$.attempt') = t.attempts ORDER BY th.rowid").fetchall()
+    struck: dict[tuple[int, str], str] = {}
+    for r in rows:
+        if r["kind"] == "disputed":
+            b = json.loads(r["body"])
+            struck[(r["task_id"], b["claim"].get("claim"))] = b.get("by") or "judge"
+    out = []
+    for r in rows:
+        b = json.loads(r["body"])
+        if r["kind"] != "claim" or b.get("by") == "rules":
+            continue
+        c = b["claim"]
+        by = struck.get((r["task_id"], c.get("claim")))
+        out.append({"task": r["task_id"], "task_kind": r["tkind"],
+                    "func": (json.loads(r["payload"] or "{}") or {}).get("name"),
+                    "claim": {k: v for k, v in c.items() if k != "validator_notes"},
+                    "kept": by is None, "struck_by": by})
+    return out
+
+
+def _key(text: str) -> str:
+    return norm(text).lower()
+
+
+def load(path: str) -> list[dict]:
+    with open(path) as f:
+        return [json.loads(ln) for ln in f if ln.strip()]
+
+
+def save(path: str, rows: list[dict]) -> None:
+    with open(path, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def sheet(con: sqlite3.Connection, n: int = 100, seed: int = 1, known: list[dict] | None = None) -> list[dict]:
+    """A random sample to grade. A claim a bank already graded carries its verdict and reason."""
+    claims = bank(con)
+    random.Random(seed).shuffle(claims)
+    graded = {_key(r["claim"]["claim"]): r for r in known or [] if r.get("true") is not None}
+    from .feedback import grades
+    analyst = grades(con)  # the analyst's verdicts on this run come first (feedback.py)
+    out = []
+    for k, c in enumerate(claims[:n], 1):
+        a = analyst.get((c["task"], c["claim"]["claim"]))
+        if a is not None:
+            out.append({"n": k, **c, "true": a[0], "why": a[1], "graded_from": "analyst"})
+            continue
+        g = graded.get(_key(c["claim"]["claim"]))
+        out.append({"n": k, **c, "true": g["true"] if g else None, "why": g.get("why", "") if g else "",
+                    **({"graded_from": "bank"} if g else {})})
+    return out
+
+
+def score(rows: list[dict], kept_field: str = "kept") -> dict:
+    """Truth rates. Ungraded rows ("true": null) are counted apart and left out of every rate."""
+    g = [r for r in rows if r.get("true") is not None]
+    kept = [r for r in g if r[kept_field]]
+    struck = [r for r in g if not r[kept_field]]
+
+    def rate(xs: list[dict]) -> float | None:
+        return round(sum(r["true"] for r in xs) / len(xs), 3) if xs else None
+
+    false_all = sum(not r["true"] for r in g)
+    true_all = sum(r["true"] for r in g)
+    return {"graded": len(g), "ungraded": len(rows) - len(g),
+            "true": true_all, "true_rate": rate(g),
+            "kept": len(kept), "kept_true": sum(r["true"] for r in kept), "kept_true_rate": rate(kept),
+            "kept_false": sum(not r["true"] for r in kept),
+            "struck": len(struck), "struck_true": sum(r["true"] for r in struck),
+            "false_caught": sum(not r["true"] for r in struck), "false_total": false_all,
+            "true_lost": sum(r["true"] for r in struck), "true_total": true_all,
+            "by_kind": {k: {"graded": len(xs), "true_rate": rate(xs)}
+                        for k in sorted({r["claim"]["kind"] for r in g})
+                        for xs in [[r for r in g if r["claim"]["kind"] == k]]}}
+
+
+def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_names: set[str] | None = None,
+           judge_mode: str = "interpretive") -> list[dict]:
+    """Each row with "replay_kept" and "replay_why": would today's gate keep this claim?
+
+    The validator always runs again. With a judge, the judge runs again on the claims it would
+    see in review (the model's interpretive claims), grouped by task as review groups them, and
+    its verdict replaces the recorded one. Without a judge, the recorded judge and critic verdicts
+    stand. The critic is not replayed: it needs the author model and live tools."""
+    from .verify import judge_claims
+
+    store = EvidenceStore(con, get_meta(con, "sha256") or "")
+    validator = Validator(store, known_names)
+    out = [dict(r) for r in rows]
+    ask: dict[int, list[tuple[dict, dict]]] = {}
+    for r in out:
+        v = validator.check(r["claim"])
+        if not v.ok:
+            r["replay_kept"], r["replay_why"] = False, "validator: " + "; ".join(v.errors)
+            continue
+        r["replay_claim_kind"] = v.claim["kind"]
+        if judge is None or judge_mode == "off" or (judge_mode == "interpretive" and v.claim["kind"] not in INTERPRETIVE):
+            if judge is None:
+                r["replay_kept"], r["replay_why"] = r["kept"], "" if r["kept"] else f"recorded: {r['struck_by']}"
+            else:
+                r["replay_kept"], r["replay_why"] = True, ""
+            continue
+        ask.setdefault(r["task"], []).append((r, v.claim))
+    for task, group in sorted(ask.items()):
+        proven = [r["ev_id"] for r in con.execute(
+            "SELECT e.ev_id FROM evidence e JOIN tasks t ON t.id = json_extract(e.args, '$.task') "
+            "WHERE e.tool = 'rules.proven' AND e.sha = ? AND t.id = ? "
+            "AND json_extract(e.args, '$.attempt') = t.attempts", (store.sha, task))]
+        verdicts, reasons = judge_claims(store, judge, [c for _, c in group], proven)
+        for (r, _), v, (why, line) in zip(group, verdicts, reasons):
+            r["replay_kept"] = v is not False  # no verdict: review would not strike it
+            r["replay_why"] = f"judge: {why}" if v is False else ""
+            r["replay_judge_line"] = line
+    return out
+
+
+def markdown(s: dict, title: str = "") -> str:
+    def pct(x):
+        return "-" if x is None else f"{100 * x:.0f}%"
+    lines = [f"## {title}" if title else "", "",
+             f"- graded: {s['graded']} ({s['ungraded']} not graded)",
+             f"- true, all sampled claims: {s['true']}/{s['graded']} ({pct(s['true_rate'])})",
+             f"- true, claims the report keeps: {s['kept_true']}/{s['kept']} ({pct(s['kept_true_rate'])})",
+             f"- false claims struck: {s['false_caught']}/{s['false_total']}; "
+             f"true claims struck: {s['true_lost']}/{s['true_total']}", ""]
+    return "\n".join(ln for ln in lines if ln is not None)
+
+
+def log_row(s: dict, label: str, model: str, binary: str, date: str | None = None) -> str:
+    """One row of the table in docs/ACCURACY.md."""
+    def pct(x):
+        return "-" if x is None else f"{100 * x:.0f}%"
+    date = date or _dt.date.today().isoformat()
+    return (f"| {date} | {label} | {model} | {binary} | {s['kept_true']}/{s['kept']} ({pct(s['kept_true_rate'])}) "
+            f"| {s['kept_false']} | {s['true']}/{s['graded']} ({pct(s['true_rate'])}) "
+            f"| {s['false_caught']}/{s['false_total']} | {s['true_lost']}/{s['true_total']} |")
+
+
+def append_log(path: str, row: str) -> None:
+    """Append a row under the log table's header (the table is the last thing in the file)."""
+    with open(path) as f:
+        text = f.read()
+    with open(path, "a") as f:
+        f.write(("" if text.endswith("\n") else "\n") + row + "\n")

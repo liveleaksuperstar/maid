@@ -26,6 +26,9 @@ Rules, in order (from the design doc):
  6. Bindings hold: "X at 0xADDR" needs X on the cited line for 0xADDR (a real call to strcmp
     cited for a claim about puts fails), and "calls X" needs a cited call or jump line naming X.
     Every entity can be in the evidence while the sentence still pairs them wrongly.
+ D1-D3. Dynamic evidence (docs/SANDBOX.md): a dyn.* cite brings its dyn.run; an identity resting only
+    on the in-guest monitor is a hypothesis; run-time wording needs a dyn.* record, and a run's silence
+    is never stated as "does not".
  7. Readings code can check: fs:[0x28] is named as the stack canary, not program data; "is not called"
     cites an xrefs.to record with no references (data pointers count); "makes no calls" cites no call;
     "0x258 (400 seconds)" fails: a hex number and its decimal must agree.
@@ -86,6 +89,13 @@ _ORDINAL_N = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
 _REG_ORDINALS = {"di": {1}, "si": {2}, "dx": {3, 2}, "cx": {4, 1}, "r8": {5, 3}, "r9": {6, 4}}
 INDIRECT_CALL_RE = re.compile(r"^0x[0-9a-fA-F]+: call (?:(?:qword |dword )?(?:ptr )?\[|[re]?[a-z]{2}\b|r\d+\b)")
 
+
+# D3: wording that reports a run, not a reading of the code ("calls" stays a static fact: a call instruction)
+OBSERVED_RE = re.compile(r"(?i)\b(?:was|were) observed\b|\bobserved (?:to|in|at|during)\b|"
+                         r"\bduring (?:the|a|its) (?:sandbox )?run\b|\bin the sandbox\b|"
+                         r"\b(?:it|the sample|the process|the program) (?:connected to|contacted|wrote to|spawned|injected into)\b")
+NEVER_RE = re.compile(r"(?i)\b(?:does|did) not\b|\bnever\b|\bno (?:network|file|registry|process)\b|"
+                      r"\bis not (?:malicious|active)\b|\binert\b")
 
 MIN_QUOTE = 12  # shorter quotes ("mov", "0x1") are in almost every record: they must be a whole line (V1.2)
 API_NAMES = frozenset(n for names in CAPABILITIES.values() for n in names)
@@ -242,6 +252,9 @@ class Validator:
             if claim["kind"] != "hypothesis" and any(n.get("kind") == "hypothesis" for n in notes_cited):
                 claim["kind"] = "hypothesis"
                 notes.append("rests on a hypothesis note without citing code: downgraded to hypothesis")
+        notes += self._dynamic(claim, text, recs)  # rules D1-D3 (dynamic evidence)
+        if notes and notes[-1].startswith("REFUSE: "):
+            return Verdict(False, claim, [notes[-1][8:]])
         if claim["kind"] == "identity":  # rule 5
             sig = any(r["tool"] == "sig.match" or (r["tool"] == "kb.match" and any(  # a match, not a verdict note
                 isinstance(m, dict) and "label" in m for m in r["result"] or [])) for r in recs)
@@ -250,6 +263,41 @@ class Validator:
                 claim["kind"] = "hypothesis"
                 notes.append("identity claim downgraded to hypothesis: needs sig.match or two code records")
         return Verdict(True, claim, [], notes)
+
+    @staticmethod
+    def _dynamic(claim: dict, text: str, recs: list[dict]) -> list[str]:
+        """D1: a dyn.* citation also cites its dyn.run (the report shows the environment and whether
+        the run was patched). D2: an identity claim whose only dynamic support is the in-guest monitor
+        (which the sample can feed lies) and that cites no code or signature is downgraded. D3: words
+        of observation ("was observed", "at run time", "connected to") need a dynamic record, and
+        "not observed" is never turned into "does not": a claim that rests on dynamic evidence alone
+        and says something never happens is refused. Returns notes; a refusal is "REFUSE: why"."""
+        dyn = [r for r in recs if r["tool"].startswith("dyn.")]
+        notes: list[str] = []
+        if OBSERVED_RE.search(text) and not dyn:
+            return ["REFUSE: the claim says something was observed at run time but cites no dynamic (dyn.*) record"]
+        if not dyn:
+            return notes
+        runs = {r["ev_id"] for r in dyn if r["tool"] == "dyn.run"}
+        for r in dyn:
+            if r["tool"] != "dyn.run" and not set(r.get("derived_from") or []) & runs:
+                return [f"REFUSE: {r['ev_id']} is from a sandbox run: cite that run's dyn.run record too (D1)"]
+        static = [r for r in recs if not r["tool"].startswith("dyn.")]
+        if NEVER_RE.search(text) and not static:
+            return ["REFUSE: a sandbox run shows what happened, not what cannot: 'not observed' is not 'does not' "
+                    "(D3); say it was not observed in that run, or cite the code"]
+        if claim["kind"] == "identity":
+            trusted = [r for r in dyn if r["tool"] != "dyn.run" and r["args"].get("source") != "guest"]
+            if not trusted and not any(r["tool"] in CODE_TOOLS or r["tool"] == "sig.match" for r in static):
+                claim["kind"] = "hypothesis"
+                notes.append("identity rests only on the in-guest monitor, which the sample can deceive: "
+                             "downgraded to hypothesis (D2)")
+        patched = [r for r in dyn if r["tool"] == "dyn.run" and isinstance(r["result"], dict)
+                   and r["result"].get("patched")]
+        if patched:
+            notes.append("cites a run in which a check was forced (patched): behaviour may differ from an "
+                         "unmodified run")
+        return notes
 
     @staticmethod
     def _bindings(text: str, recs: list[dict]) -> list[str]:

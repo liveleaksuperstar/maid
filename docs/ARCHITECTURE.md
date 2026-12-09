@@ -550,3 +550,12 @@ tests/test_memory_safety.py enforces all of this.
 | cli.py | command line |
 
 Every design decision and the measurements behind it are in [DECISIONS.md](DECISIONS.md).
+
+## Sandbox (docs/SANDBOX.md)
+
+maid's side lives in `src/maid/sandbox/`: `gate.py` (who may send what, in which tier),
+`indicators.py` (static escape indicators), `jobspec.py` (capped jobs), `diode.py` (one-way
+transfer), `bundle.py` and `ingest.py` (hostile results bundle, parsed in a confined child started
+by `procs.start_ingester`, stored as dyn.* evidence), `cli.py` (`maid sandbox`). The detonation
+host's side is the separate package `src/maidhost/` (receiver, preflight, netrules, firecracker,
+launch, tripwire, heartbeat, guestout, packer, drills), which imports nothing from maid.

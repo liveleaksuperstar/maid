@@ -320,7 +320,7 @@ maid grant remote-endpoint --for https://host/v1   # an endpoint grant names its
 maid audit             # check the audit log of user-only actions
 ```
 
-Some actions belong to you alone: `execute-sample`, `emulate-code`, `sandbox-enable`, `memory-limits`,
+Some actions belong to you alone: `execute-sample`, `emulate-code`, `sandbox-enable`, `live-detonation`, `register-drill`, `memory-limits`,
 `big-model-pass`, `delete-data`, `ghidra-script`, `remote-endpoint` and `analyst-verdict`. When maid needs one it
 shows a six-digit code on the controlling terminal and waits for you to type it; a model, a
 script or a pipe on stdin cannot answer. For a run without a terminal (the MCP server, a
@@ -350,3 +350,30 @@ log); a missing helper program is only a warning.
 ## maid mcp
 
 Serves maid over MCP on stdio. See [MCP.md](MCP.md).
+
+## maid sandbox
+
+The dynamic-analysis sandbox (docs/SANDBOX.md). maid never runs a program itself: it checks a
+program against every gate, writes a capped job for the detonation host, and later reads the
+host's results bundle as hostile input in a confined child process.
+
+```bash
+maid sandbox status                    # what is accepted now: drills only, or live samples too
+maid sandbox register-drill ./hello    # add a benign drill you built (asks on the terminal)
+maid grant execute-sample --for SHA256 # one send of that one program, for a run without a terminal
+maid sandbox send ./hello --out /dev/sdX-exchange   # or --udp HOST:PORT on a test bench
+maid sandbox ingest bundle.tar --db run.db          # store the results as dyn.* evidence
+maid sandbox approve-live              # allow real samples (asks; lapses in 30 days)
+maid sandbox revoke-live
+maid sandbox enable-single-host        # single-host mode (asks); then send with
+                                       # --single-host-i-accept-the-risk BATCH
+maid sandbox disable-single-host
+```
+
+`send` options: `--env` picks one of the fixed guest environments, `--seconds` the run time
+(at most 1800), `--repeats` how many times each frame goes out (a diode has no acknowledgements).
+Until you approve live detonation only registered drills pass. A program with escape indicators
+(hypervisor instructions, the VMware backdoor port, kernel or firmware reach, packed code maid
+cannot see into) needs the bare-metal tier and is otherwise refused; in single-host mode it is
+always refused. The host keeps its own switch: it refuses real samples unless its own config says
+`live = true`.
