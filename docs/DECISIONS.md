@@ -901,6 +901,14 @@ raw Ethernet; live samples need a switch on both machines; drills and samples ar
 D3 matches run wording only, so static "calls" claims are unaffected; a guest probing the host
 ends the run (K1) instead of burning the host. No VM has been booted and no sample run.
 
+- **P1, measured.** The VRAM plan sized the KV cache from the file size (64 KiB a token for a
+  9B), right for a model whose every layer is attention. Qwen3.5 is hybrid: the 9B needs
+  32 KiB a token, and llama.cpp keeps its 0.5 GiB input embedding table in RAM. The plan
+  estimated 6.7 GiB and refused the 9B beside a desktop using 1.3 GiB of the 8 GiB card; it
+  then ran in 5.4 GiB. `maid serve` now reads the GGUF header (metadata and tensor table only)
+  for the attention layout and the tensor sizes, and falls back to the file-size estimate when
+  the header cannot be read: 5.7 GiB for the 9B, 3.5 GiB for the 4B (3.2 measured).
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

@@ -546,6 +546,7 @@ tests/test_memory_safety.py enforces all of this.
 | diff.py | diff mode: functions of two runs matched, and only what changed, cited on each side |
 | evaluate.py, fieldcheck.py | scoring against answer keys and DWARF |
 | serve.py | memory-safe llama-server launcher |
+| gguf.py | reads a GGUF header: attention layout and tensor sizes, to size a model for `maid serve` |
 | mcp_server.py | MCP server |
 | cli.py | command line |
 

@@ -110,10 +110,25 @@ def vram(root: str = "/sys/class/drm") -> dict[str, int] | None:
     return best
 
 
-def kv_bytes(ctx: int, gguf_bytes: int) -> int:
-    """KV cache estimate: about 64 KiB per token for a 9B at f16, scaled by model size."""
-    per_token = max(16 * 1024, int(64 * 1024 * gguf_bytes / (5.5 * GiB)))
+def kv_bytes(ctx: int, gguf_bytes: int, per_token: int | None = None) -> int:
+    """KV cache size. From the GGUF header when it says (per_token, gguf.kv_per_token); otherwise
+    about 64 KiB per token for a 9B at f16, scaled by model size."""
+    if per_token is None:
+        per_token = max(16 * 1024, int(64 * 1024 * gguf_bytes / (5.5 * GiB)))
     return ctx * per_token
+
+
+def model_bytes(model: str, ctx: int) -> tuple[int, int, int]:
+    """(file size, weights on the card, KV cache) for a GPU plan. The header gives the attention
+    layout and the tensor sizes; a file it cannot read is sized from its length, as before."""
+    from . import gguf
+
+    size = os.path.getsize(model)
+    parsed = gguf.read(model)
+    if parsed is None:
+        return size, size, kv_bytes(ctx, size)
+    meta, sizes = parsed
+    return size, gguf.gpu_weights(sizes) or size, kv_bytes(ctx, size, gguf.kv_per_token(meta))
 
 
 def _ps_llama() -> list[str]:
@@ -176,11 +191,11 @@ def plan(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int 
     """gpu_mem: VRAM {"total", "used"} for tests; False means read it (Linux), None means unknown."""
     platform = platform or sys.platform
     unified = platform == "darwin"  # Metal: weights and KV cache on the "GPU" are system RAM
-    size = os.path.getsize(model)
+    size, card_weights, kv = model_bytes(model, ctx)
     mem = mem if mem is not None else meminfo()
     others = others if others is not None else ram_models(platform=platform)
     total, avail = mem.get("MemTotal", 0), mem.get("MemAvailable", 0)
-    weights = size + kv_bytes(ctx, size)
+    weights = size + kv  # in system RAM (CPU, or Metal's unified memory) every tensor counts
     need = OVERHEAD + cache_ram_mib * MiB + (weights if unified or not gpu else 0)
     headroom = max(2 * GiB, total * 15 // 100)  # the desktop and its apps keep this much
     cap = need + need // 4
@@ -189,7 +204,7 @@ def plan(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int 
     if gpu and not unified:  # a discrete card: the weights, KV cache and compute buffers must fit in VRAM
         card = vram() if gpu_mem is False else gpu_mem
         if card:
-            vneed, vfree = weights + VRAM_OVERHEAD, card["total"] - card["used"] - DESKTOP_VRAM
+            vneed, vfree = card_weights + kv + VRAM_OVERHEAD, card["total"] - card["used"] - DESKTOP_VRAM
             if vneed > vfree:
                 return Plan(need, avail, max(2 * GiB, total * 15 // 100), need + need // 4, False,
                             f"needs {vneed / GiB:.1f} GiB of VRAM (weights, KV cache, buffers), only "
