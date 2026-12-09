@@ -782,6 +782,11 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   misreading `lea`, shifts and `setcc` or by arguing with facts the rules had proven. More notes
   (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
   facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
+- **Accuracy, iteration 3 (writer side).** The judge passed all eleven false claims the iteration
+  2 run kept, so the fix is in what the writer sees: an `{args: ...}` note on each call line
+  (which value goes in which argument, read back to the previous call or jump), a validator
+  check that an argument ordinal fits its register, and prompt rules on roles, stack buffers
+  and the canary. Not a data-flow checker: the symbolic-execution work verifies values.
 - **Analyst verdicts.** Claims have IDs; the analyst marks them right or wrong, or corrects
   them, from Ghidra (Tools > maid > Mark claim writes a verdict file), the command line, or MCP
   (queued only). Applying is the user-only action `analyst-verdict`, confirmed on the terminal,

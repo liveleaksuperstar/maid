@@ -165,3 +165,56 @@ def idiom_note(text: str, imms: tuple[int, ...] = ()) -> str | None:
             if hit:  # the constant, not a proven division: the multiply-high and shift must follow
                 return f"{{{v:#x} is the multiplier compilers use for {hit}, if a multiply-high follows}}"
     return None
+
+
+# Argument registers, in order: System V x86-64 (ELF, Mach-O) and Windows x64 (PE32+).
+_ARGS_SYSV = (("rdi", "edi", "di", "dil"), ("rsi", "esi", "si", "sil"), ("rdx", "edx", "dx", "dl"),
+              ("rcx", "ecx", "cx", "cl"), ("r8", "r8d", "r8w", "r8b"), ("r9", "r9d", "r9w", "r9b"))
+_ARGS_WIN64 = (_ARGS_SYSV[3], _ARGS_SYSV[2], _ARGS_SYSV[4], _ARGS_SYSV[5])
+_ORDINALS = ("1st", "2nd", "3rd", "4th", "5th", "6th")
+_DEST_RE = re.compile(r"^(\w+) (\w+)(?:, (.+))?$")
+_KEEPS_DEST = {"cmp", "test", "push", "bt"}  # read their first operand, never write it
+_BACK = 12  # instructions to look back from a call
+
+
+def call_args(insns: list, k: int, win64: bool = False) -> str | None:
+    """Which value each argument register gets before the call at insns[k], read back to the previous
+    call or jump: {args: 1st edi = 3, 2nd rsi = rdi}. The graded 4B run swapped argument order
+    ("passes the pointer as the first argument (rsi)") and read an int as a pointer; System V passes
+    rdi, rsi, rdx, rcx, r8, r9 and Windows x64 rcx, rdx, r8, r9, which a small model does not keep
+    straight. Only registers set in that window are named: one not listed is passed through unchanged
+    or set before an earlier branch, and the note says nothing about it."""
+    if insns[k].flow != "call":
+        return None
+    order = _ARGS_WIN64 if win64 else _ARGS_SYSV
+    found: dict[int, str] = {}
+    for j in range(k - 1, max(-1, k - 1 - _BACK), -1):
+        ins = insns[j]
+        if ins.flow in ("call", "icall", "jump", "ijump", "cjump", "ret"):
+            break
+        m = _DEST_RE.match(ins.text)
+        if not m or m[1] in _KEEPS_DEST:
+            continue
+        mn, dest, src = m[1], m[2], m[3] or ""
+        slot = next((n for n, regs in enumerate(order) if dest in regs), None)
+        if slot is None or slot in found:
+            continue
+        if mn == "xor" and src == dest:
+            found[slot] = f"{dest} = 0"
+        elif mn == "lea" and ("rip" in src or re.fullmatch(r"\[0x[0-9a-f]+\]", src)):
+            found[slot] = f"{dest} = address {ins.refs[0]:#x}" if ins.refs else f"{dest} = address {src.strip('[]')}"
+        elif mn == "lea" and re.match(r"\[(?:rsp|rbp|esp|ebp)\b", src):
+            found[slot] = f"{dest} = address of stack {src.strip('[]')}"
+        elif mn == "lea":  # arithmetic on registers, no memory read: [rdi+1] is rdi + 1
+            found[slot] = f"{dest} = {src.strip('[]')}"
+        elif mn in ("mov", "movzx", "movsx", "movsxd") and src.startswith(("[", "qword", "dword", "word", "byte")):
+            found[slot] = f"{dest} = value at {src[src.index('['):] if '[' in src else src}"
+        elif mn == "mov" and src in ("rsp", "esp"):
+            found[slot] = f"{dest} = address of stack {src}"
+        elif mn in ("mov", "movzx", "movsx", "movsxd"):
+            found[slot] = f"{dest} = {src}"
+        else:
+            found[slot] = f"{dest} computed at {ins.addr:#x}"
+    if not found:
+        return None
+    return "{args: " + ", ".join(f"{_ORDINALS[n]} {found[n]}" for n in sorted(found)) + "}"

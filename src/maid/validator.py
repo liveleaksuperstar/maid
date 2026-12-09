@@ -77,6 +77,13 @@ HEX_DEC_RE = re.compile(r"\b(0x[0-9a-fA-F]+)\s*\(\s*(?:=\s*|i\.e\.,?\s*|about\s*
                         r"(?:\s*(?:in\s+decimal|decimal|dec|ms|milliseconds?|s|secs?|seconds?|mins?|minutes?|hours?"
                         r"|days?|us|microseconds?|ns|nanoseconds?))?\s*\)")
 DEC_HEX_RE = re.compile(r"(?<![\w.])(\d[\d,]*)\s*\(\s*(0x[0-9a-fA-F]+)\s*\)")
+# "the first argument (rsi)": an ordinal that the register cannot have in System V (rdi, rsi, rdx, rcx,
+# r8, r9) or Windows x64 (rcx, rdx, r8, r9); the graded 4B run swapped inner(3, r)'s arguments this way
+ARG_ORDINAL_RE = re.compile(r"(?i)\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th) "
+                            r"(?:argument|arg|parameter)s?\s*\(\s*([re]?[a-z]{2}|r[89][dwb]?|[a-z]{2}l)\s*\)")
+_ORDINAL_N = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
+              "fifth": 5, "5th": 5, "sixth": 6, "6th": 6}
+_REG_ORDINALS = {"di": {1}, "si": {2}, "dx": {3, 2}, "cx": {4, 1}, "r8": {5, 3}, "r9": {6, 4}}
 INDIRECT_CALL_RE = re.compile(r"^0x[0-9a-fA-F]+: call (?:(?:qword |dword )?(?:ptr )?\[|[re]?[a-z]{2}\b|r\d+\b)")
 
 
@@ -290,6 +297,13 @@ class Validator:
             # another fact in brackets ("the table at 0x2004 (10 cases)")
             if v != said and said and v and 0.25 <= said / v <= 4:
                 errors.append(f"{h} is {v} in decimal, not {d}")
+        for word, reg in ARG_ORDINAL_RE.findall(text):
+            r = reg.lower()
+            key = r[:2] if r[1].isdigit() else {"dl": "dx", "cl": "cx"}.get(r, r.lstrip("re")[:2])
+            want = _REG_ORDINALS.get(key)
+            if want and _ORDINAL_N[word.lower()] not in want:
+                errors.append(f"{reg} is not the {word} argument: arguments go in rdi, rsi, rdx, rcx, r8, r9 "
+                              f"(Windows x64: rcx, rdx, r8, r9); the {{args: ...}} note on a call line names them")
         if NOT_CALLED_RE.search(text) and not any(
                 r["tool"] == "xrefs.to" and "total references=0" in r["text"] for r in recs):
             errors.append("a claim that nothing calls or uses a function must cite its xrefs.to record showing "

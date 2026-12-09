@@ -177,6 +177,24 @@ The eleven false claims kept show where to go next, since the judge passed them 
   attributed to clock_gettime, decode's length read as the key length, "combined input" printed.
 - Argument roles: an int read as a pointer (main_switch), inner's second argument called its first.
 
+## Iteration 3 (writer side)
+
+The judge passed every false claim the iteration 2 run kept, so this round changes what the
+writer sees and is told:
+
+1. An `{args: 1st edi = 0x3, 2nd rsi = rdi}` note on each call line in `disasm.range` (64-bit
+   code), read back to the previous call or jump. A stack address says so ("address of stack
+   rsp+0x40"), `lea esi, [rdi+0x1]` reads as arithmetic, and a load reads "value at [...]".
+   The run kept "the first argument (rsi)" for inner(3, r), "takes a pointer in rdi" for an
+   int, and "the same stack buffer" for buffers at rsp and rsp+0x40.
+2. Validator rule 7: "the first argument (rsi)" fails, since rsi is only ever the 2nd
+   (System V); an ordinal any convention gives the register passes.
+3. Prompt: name arguments by the note's ordinals; name a role only when the code shows it (a
+   check is a compare whose result picks the return or a branch; a loop that adds is a sum);
+   two stack buffers are the same only at the same offset; the canary says nothing about intent.
+
+Changes 1 and 3 need a new run and a graded sample; the validator replay measures 2.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
