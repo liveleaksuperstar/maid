@@ -56,8 +56,9 @@ The design was reviewed before any code was written. What changed, and why:
    ethertype is counted as foreign, which is an alarm on a link that should carry nothing else.
 2. **Two keys for live samples, one on each side.** The design gated real samples only on the
    maid PC. A compromised maid PC (or a model talked into something) could then send one. Changed:
-   the host's receiver refuses `kind: sample` unless its own config, set by hand on that machine,
-   says `live = true`. maid also refuses until `maid sandbox approve-live` (terminal-confirmed,
+   the host's receiver refuses anything but its own drills unless its own config, set by hand on
+   that machine, says `live = true`. The drill list there is entered by hand as sha256 values, so a
+   maid PC that labels a sample a "drill" gains nothing (a Codex review finding on PR 42). maid also refuses until `maid sandbox approve-live` (terminal-confirmed,
    lapses after 30 days), and each sample still needs `execute-sample` scoped to its sha256.
 3. **Drills and samples are different kinds.** Heather's rule is no real sample before she has
    reviewed the finished sandbox. The job now says `drill` or `sample`; a drill is a program with
@@ -101,12 +102,12 @@ The design was reviewed before any code was written. What changed, and why:
 |---|---|---|
 | Gate: format, drill/sample, live approval, escape indicators, tiers, single-host opt-in, execute-sample per sha256, audit | `src/maid/sandbox/gate.py`, `indicators.py` | built, tested |
 | Job spec with caps | `src/maid/sandbox/jobspec.py` | built, tested |
-| One-way transfer: chunks, XOR parity per 8, repeats, SHA-256, caps, foreign-frame count; UDP, stream and raw-Ethernet transports | `src/maid/sandbox/diode.py` | built, tested over loopback and streams; raw Ethernet needs the real NIC |
+| One-way transfer: chunks, XOR parity per 8, repeats, SHA-256, caps (chunk size and count bounded, O(1) bookkeeping per frame, parity spooled to disk), foreign-frame count; UDP, stream and raw-Ethernet transports | `src/maid/sandbox/diode.py` | built, tested over loopback and streams; raw Ethernet needs the real NIC |
 | Bundle reader (own ustar walker) and confined child (own user and network namespace where allowed, rlimits: memory, CPU, no file writes, no new processes) | `src/maid/sandbox/bundle.py`, `ingest.py`, `procs.start_ingester` | built, tested with hostile bundles |
 | dyn.* evidence (run, api, fs, reg, proc, net, memdump, tripwire), provenance, rebasing into the static image | `src/maid/sandbox/ingest.py` | built, tested |
 | Validator rules D1 to D3 | `src/maid/validator.py` | built, tested |
 | `maid sandbox status / approve-live / revoke-live / register-drill / enable-single-host / send / ingest` | `src/maid/sandbox/cli.py` | built |
-| Host job receiver (independent), host-side live switch, single-host token with replay check | `src/maidhost/receiver.py` | built, tested |
+| Host job receiver (independent), host-side live switch and drill list, single-host token with replay check | `src/maidhost/receiver.py` | built, tested |
 | Pre-flight checks (links, radios, daily disk, nested virt, KSM, sysctls, Secure Boot, verity, known-escape versions), fail closed | `src/maidhost/preflight.py` | built, tested on a fake /sys; correctly fails on the build container |
 | nftables per run | `src/maidhost/netrules.py` | built, `nft -c` accepts it |
 | Firecracker config and jailer argv (no network, no vsock, no API socket, read-only root, cgroup caps) | `src/maidhost/firecracker.py` | built; **never booted** (no KVM here) |

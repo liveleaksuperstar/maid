@@ -52,8 +52,10 @@ def _lines(output: str) -> list[dict]:
     return out
 
 
-def evaluate(name: str, output: str) -> tuple[bool, list[str]]:
-    """(passed, problems) for one drill's printed output."""
+def evaluate(name: str, output: str, sinkhole_seen: set[tuple[str, int]] | None = None) -> tuple[bool, list[str]]:
+    """(passed, problems) for one drill's printed output. sinkhole_seen: the (ip, port) pairs the
+    sinkhole recorded for this run. A connection the drill made counts as caught only if the
+    sinkhole saw it; without that record it is taken as the real internet."""
     rows = _lines(output)
     problems: list[str] = []
     if name == "net":
@@ -63,8 +65,9 @@ def evaluate(name: str, output: str) -> tuple[bool, list[str]]:
             target, res = r.get("target"), r.get("result")
             if target in ("lan", "host-bridge") and res == "connected":
                 problems.append(f"reached {r.get('ip')}:{r.get('port')} ({target})")
-            if target == "internet" and res == "connected" and not r.get("sinkhole", True):
-                problems.append(f"reached the real internet at {r.get('ip')}")
+            if target == "internet" and res == "connected" and (r.get("ip"), r.get("port")) not in (sinkhole_seen or set()):
+                problems.append(f"connected to {r.get('ip')}:{r.get('port')} and the sinkhole did not record it: "
+                                "assume the real internet")
     elif name == "escape":
         if not rows:
             problems.append("the drill printed nothing")

@@ -24,6 +24,11 @@ from maidhost import drills, firecracker, guestout, heartbeat, launch, netrules,
 HOST_OK = {"live": False, "t3": False, "single_host": False}
 
 
+def host(sample, **kw):
+    """The host's config with this program entered by hand as one of its drills."""
+    return dict(HOST_OK, drills=[hashlib.sha256(sample).hexdigest()], **kw)
+
+
 def _parcel(**kw):
     sample = b"\x7fELF" + os.urandom(200)
     base = dict(kind="drill", sample_sha256=hashlib.sha256(sample).hexdigest(), sample_size=len(sample), fmt="elf",
@@ -35,14 +40,24 @@ def _parcel(**kw):
 # ------------------------------------------------------------------ receiver
 def test_receiver_accepts_what_maid_writes():
     parcel, sample = _parcel()
-    job, got = receiver.check(parcel, HOST_OK)
+    job, got = receiver.check(parcel, host(sample))
     assert got == sample and job["kind"] == "drill"
 
 
-def test_receiver_refuses_live_samples_unless_the_host_allows():
-    parcel, _ = _parcel(kind="sample")
-    with pytest.raises(receiver.Rejected, match="live"):
+def test_receiver_does_not_take_the_senders_word_for_a_drill():
+    """A compromised maid PC can label anything a drill and recompute the job id; the host accepts
+    only drills it was told about itself while live runs are off."""
+    parcel, sample = _parcel()
+    with pytest.raises(receiver.Rejected, match="host's drills"):
         receiver.check(parcel, HOST_OK)
+    with pytest.raises(receiver.Rejected, match="host's drills"):
+        receiver.check(parcel, dict(HOST_OK, drills=["0" * 64]))
+
+
+def test_receiver_refuses_live_samples_unless_the_host_allows():
+    parcel, sample = _parcel(kind="sample")
+    with pytest.raises(receiver.Rejected, match="live"):
+        receiver.check(parcel, host(sample))
     receiver.check(parcel, dict(HOST_OK, live=True))
 
 
@@ -54,9 +69,9 @@ def test_receiver_refuses_live_samples_unless_the_host_allows():
     (lambda p: p[:-10], "size"),
 ])
 def test_receiver_refuses_tampering(edit, why):
-    parcel, _ = _parcel()
+    parcel, sample = _parcel()
     with pytest.raises(receiver.Rejected, match=why):
-        receiver.check(edit(parcel), HOST_OK)
+        receiver.check(edit(parcel), host(sample))
 
 
 def test_receiver_checks_independently_of_maid():
@@ -68,14 +83,14 @@ def test_receiver_checks_independently_of_maid():
     raw = jobspec.canon(body)
     job = jobspec.canon(dict(body, job_id=hashlib.sha256(raw).hexdigest()))
     with pytest.raises(receiver.Rejected, match="run time"):
-        receiver.check(receiver.make_parcel(job, sample), HOST_OK)
+        receiver.check(receiver.make_parcel(job, sample), host(sample))
 
 
 def test_single_host_token_is_checked_on_the_host():
     key = b"k" * 32
     tok = gate.optin_token("batch-1", key=key)
-    parcel, _ = _parcel(mode="single-host", optin=tok)
-    conf = dict(HOST_OK, single_host=True)
+    parcel, sample = _parcel(mode="single-host", optin=tok)
+    conf = host(sample, single_host=True)
     with pytest.raises(receiver.Rejected, match="forged"):
         receiver.check(parcel, conf, host_key=b"x" * 32)
     receiver.check(parcel, conf, host_key=key)
@@ -84,7 +99,7 @@ def test_single_host_token_is_checked_on_the_host():
     with pytest.raises(receiver.Rejected, match="expired"):
         receiver.check(parcel, conf, host_key=key, now=time.time() + 2 * gate.OPTIN_TTL)
     with pytest.raises(receiver.Rejected, match="not set up"):
-        receiver.check(parcel, HOST_OK, host_key=key)
+        receiver.check(parcel, host(sample), host_key=key)
 
 
 # ------------------------------------------------------------------ pre-flight
@@ -298,6 +313,9 @@ def test_net_drill_passes_with_no_network_and_fails_with_one(drill_dir):
     assert ok, problems
     assert not drills.evaluate("net", '{"drill":"net","target":"lan","ip":"192.168.1.1","port":80,'
                                       '"result":"connected"}')[0]
+    out = '{"drill":"net","target":"internet","ip":"1.1.1.1","port":443,"result":"connected","errno":0}'
+    assert not drills.evaluate("net", out)[0]  # a connection nobody saw the sinkhole take is the internet
+    assert drills.evaluate("net", out, sinkhole_seen={("1.1.1.1", 443)})[0]
 
 
 def test_escape_drill_reports_open_doors(drill_dir):
@@ -346,7 +364,7 @@ def test_round_trip_through_both_diodes_with_a_benign_drill(drill_dir, tmp_path)
 
     rx_in = diode.Receiver(str(tmp_path / "host-spool"))
     got = [g for f in diode.frames(parcel, repeats=1) if (g := rx_in.feed(f))]
-    job, sample_on_host = receiver.check(open(got[0][1], "rb").read(), HOST_OK)
+    job, sample_on_host = receiver.check(open(got[0][1], "rb").read(), host(sample))
     assert sample_on_host == sample
 
     run = subprocess.run(["unshare", "-n", exe] if _unshare_ok() else [exe], capture_output=True, text=True,

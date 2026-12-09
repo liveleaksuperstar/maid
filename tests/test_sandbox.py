@@ -231,18 +231,18 @@ def test_diode_counts_foreign_and_conflicting_frames():
     r.feed(b"GET / HTTP/1.1\r\n\r\n")
     r.feed(os.urandom(200))
     assert r.stats.foreign == 2
-    sha = hashlib.sha256(b"y" * 100).digest()
-    r.feed(diode.encode(sha, 100, 100, 0, diode.DATA, b"y" * 100)[:-4] + b"\0\0\0\0")  # bad CRC
+    sha = hashlib.sha256(b"y" * 300).digest()
+    r.feed(diode.encode(sha, 300, 300, 0, diode.DATA, b"y" * 300)[:-4] + b"\0\0\0\0")  # bad CRC
     assert r.stats.foreign == 3
-    r.feed(diode.encode(sha, 300, 100, 0, diode.DATA, b"y" * 100))
-    r.feed(diode.encode(sha, 400, 100, 1, diode.DATA, b"y" * 100))  # same file, other size
+    r.feed(diode.encode(sha, 900, 300, 0, diode.DATA, b"y" * 300))
+    r.feed(diode.encode(sha, 1200, 300, 1, diode.DATA, b"y" * 300))  # same file, other size
     assert r.stats.conflicting == 1
 
 
 def test_diode_wrong_hash_is_dropped():
-    sha = hashlib.sha256(b"real").digest()
+    sha = hashlib.sha256(b"real".ljust(256, b"\0")).digest()
     r = diode.Receiver(str(__import__("tempfile").mkdtemp()))
-    assert r.feed(diode.encode(sha, 4, 4, 0, diode.DATA, b"fake")) is None
+    assert r.feed(diode.encode(sha, 256, 256, 0, diode.DATA, b"fake".ljust(256, b"\0"))) is None
     assert r.stats.bad_hash == 1 and not os.listdir(r.dir)
 
 
@@ -254,6 +254,23 @@ def test_diode_caps():
     r.feed(next(diode.frames(b"a" * 5000)))
     r.feed(next(diode.frames(b"b" * 5000)))
     assert r.stats.refused == 1
+
+
+def test_diode_bookkeeping_is_bounded_whatever_the_sender_declares():
+    import resource
+    import tempfile
+    import time
+    sha = hashlib.sha256(b"x").digest()
+    r = diode.Receiver(tempfile.mkdtemp())
+    assert r.feed(diode.encode(sha, 2 * 1024 ** 3, 1, 0, diode.DATA, b"x")) is None  # 2 GiB of 1-byte chunks
+    assert r.stats.refused == 1 and not r.partial
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    t = time.time()
+    big = 2 * 1024 ** 3  # the largest file at the smallest chunk: 8 Mi chunks
+    for i in range(2000):
+        r.feed(diode.encode(sha, big, diode.MIN_CHUNK, i, diode.DATA, b"\0" * diode.MIN_CHUNK))
+    assert time.time() - t < 10  # each frame O(1), not a scan of every missing chunk
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 64 * 1024  # KiB: under 64 MiB
 
 
 def test_diode_stream_survives_garbage_and_stays_under_its_cap():

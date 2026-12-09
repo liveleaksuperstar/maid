@@ -4,8 +4,10 @@ A parcel is b"MAIDJOB1" + u32 job length + job JSON + sample bytes. This code sh
 maid's jobspec.py on purpose: it is a second, independent reading of the same rules.
 
 Two controls exist only here, on the host, so a compromised maid PC cannot lift them:
-- a real sample (kind "sample") is refused unless the host's own config file says live runs are
-  allowed (`live = true` in /etc/maidhost/host.conf, set by hand on this machine);
+- anything that is not one of the host's own drills is refused unless the host's config file says
+  live runs are allowed (`live = true` in /etc/maidhost/host.conf, set by hand on this machine);
+  the drill list (their sha256) is entered there by hand too, so the job's "drill" label alone
+  never counts;
 - a single-host job needs a fresh opt-in token, checked with the host key, and each batch id once.
 """
 
@@ -41,7 +43,8 @@ def _uint(x, top: int) -> bool:
 
 def check(parcel: bytes, host_conf: dict, host_key: bytes | None = None, used_batches: set[str] | None = None,
           now: float | None = None) -> tuple[dict, bytes]:
-    """Return (job, sample) or raise Rejected. host_conf: {"live": bool, "t3": bool, "single_host": bool}."""
+    """Return (job, sample) or raise Rejected. host_conf: {"live": bool, "t3": bool, "single_host": bool,
+    "drills": [sha256, ...]} (the drills this host accepts while live is off, entered on the host)."""
     now = time.time() if now is None else now
     if len(parcel) < 12 or parcel[:8] != PARCEL_MAGIC:
         raise Rejected("not a parcel")
@@ -72,8 +75,13 @@ def check(parcel: bytes, host_conf: dict, host_key: bytes | None = None, used_ba
         raise Rejected("sample does not match its hash")
     if job["kind"] not in ("drill", "sample"):
         raise Rejected("kind")
-    if job["kind"] == "sample" and host_conf.get("live") is not True:
-        raise Rejected("live samples are off on this host (host.conf live = false); only drills run")
+    if host_conf.get("live") is not True:
+        # the job's own "drill" label is the sender's word: a drill counts only if this host was told
+        # its sha256 by hand (host.conf drills), so a compromised maid PC cannot relabel a sample
+        if job["kind"] == "sample":
+            raise Rejected("live samples are off on this host (host.conf live = false); only drills run")
+        if sha not in set(host_conf.get("drills") or ()):
+            raise Rejected("not one of this host's drills (host.conf drills), and live samples are off")
     tier, fmt = job["tier"], job["format"]
     if tier not in ENVS or job["env"] not in ENVS[tier]:
         raise Rejected("tier or environment unknown")

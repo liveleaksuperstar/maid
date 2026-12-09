@@ -33,7 +33,9 @@ DATA, PARITY = 0, 1
 GROUP = 8
 CHUNK = 1400  # fits one Ethernet frame with the header
 MAX_FRAME = HDR.size + 9000 + CRC.size
-ETHERTYPE = 0x88B5  # IEEE local experimental ethertype: not IP, so no IP stack parses it
+ETHERTYPE = 0x88B5
+MIN_CHUNK = 256  # with MAX_CHUNKS: a declared 2 GiB file cannot ask for billions of tiny chunks
+MAX_CHUNKS = 8 * 1024 * 1024  # IEEE local experimental ethertype: not IP, so no IP stack parses it
 
 
 def chunks_of(size: int, chunk: int) -> int:
@@ -81,13 +83,28 @@ def frames(data: bytes, chunk: int = CHUNK, repeats: int = 2) -> Iterator[bytes]
             yield encode(sha, len(data), chunk, g, PARITY, p)
 
 
-@dataclass
 class _Partial:
-    size: int
-    chunk: int
-    path: str
-    have: set[int] = field(default_factory=set)
-    parity: dict[int, bytes] = field(default_factory=dict)
+    """One file in flight. Bookkeeping is a byte per chunk and per group, and the "can it be
+    finished yet" question is a counter, so a frame costs O(1) whatever size the sender declares.
+    Parity chunks go into the spool file after the data, not into memory."""
+
+    def __init__(self, size: int, chunk: int, path: str):
+        self.size, self.chunk, self.path = size, chunk, path
+        self.n = chunks_of(size, chunk)
+        self.groups = chunks_of(self.n, GROUP)
+        self.have = bytearray(self.n)
+        self.parity = bytearray(self.groups)
+        self.missing = bytearray(min(GROUP, self.n - g * GROUP) for g in range(self.groups))
+        self.blocked = self.groups  # groups that cannot be completed yet
+
+    def _ok(self, g: int) -> bool:
+        return self.missing[g] == 0 or (self.missing[g] == 1 and self.parity[g])
+
+    def mark(self, g: int, change) -> None:
+        before = self._ok(g)
+        change()
+        after = self._ok(g)
+        self.blocked += (not after) - (not before)
 
 
 @dataclass
@@ -114,7 +131,7 @@ class Receiver:
         self.stats = Stats()
 
     def _spooled(self) -> int:
-        return sum(chunks_of(p.size, p.chunk) * p.chunk for p in self.partial.values())
+        return sum((p.n + p.groups) * p.chunk for p in self.partial.values())
 
     def feed(self, frame: bytes) -> tuple[str, str] | None:
         self.stats.frames += 1
@@ -127,9 +144,10 @@ class Receiver:
             return None
         p = self.partial.get(sha)
         if p is None:
-            padded = chunks_of(size, chunk) * chunk
-            if size > self.max_file or len(self.partial) >= self.max_files or \
-                    self._spooled() + padded > self.max_spool:
+            n = chunks_of(size, chunk)
+            padded = (n + chunks_of(n, GROUP)) * chunk  # data, then one parity chunk per group
+            if size > self.max_file or chunk < MIN_CHUNK or n > MAX_CHUNKS or len(self.partial) >= self.max_files \
+                    or self._spooled() + padded > self.max_spool:
                 self.stats.refused += 1
                 return None
             path = os.path.join(self.dir, sha.hex() + ".part")
@@ -140,33 +158,40 @@ class Receiver:
             self.stats.conflicting += 1
             return None
         if kind == PARITY:
-            p.parity.setdefault(index, payload)
-        elif index not in p.have:
+            if not p.parity[index]:
+                with open(p.path, "r+b") as f:
+                    f.seek((p.n + index) * chunk)
+                    f.write(payload)
+                p.mark(index, lambda: p.parity.__setitem__(index, 1))
+        elif not p.have[index]:
             with open(p.path, "r+b") as f:
                 f.seek(index * chunk)
                 f.write(payload)
-            p.have.add(index)
-        return self._try_finish(sha, p)
+            g = index // GROUP
+
+            def got() -> None:
+                p.have[index] = 1
+                p.missing[g] -= 1
+            p.mark(g, got)
+        return self._try_finish(sha, p) if p.blocked == 0 else None
 
     def _try_finish(self, sha: bytes, p: _Partial) -> tuple[str, str] | None:
-        n = chunks_of(p.size, p.chunk)
-        if len(p.have) < n:
-            missing = [i for i in range(n) if i not in p.have]
-            groups = {i // GROUP for i in missing}
-            if len(missing) != len(groups) or any(g not in p.parity for g in groups):
-                return None  # more than one lost chunk in a group, or its parity has not arrived
-            with open(p.path, "r+b") as f:
-                for i in missing:
-                    g = i // GROUP
-                    acc = bytearray(p.parity[g])
-                    for j in range(g * GROUP, min((g + 1) * GROUP, n)):
-                        if j != i:
-                            f.seek(j * p.chunk)
-                            for k, v in enumerate(f.read(p.chunk)):
-                                acc[k] ^= v
-                    f.seek(i * p.chunk)
-                    f.write(acc)
-                    p.have.add(i)
+        """Every group is complete or short of one chunk with its parity here: rebuild and check."""
+        with open(p.path, "r+b") as f:
+            for g in range(p.groups):
+                if p.missing[g] == 0:
+                    continue
+                lo, hi = g * GROUP, min((g + 1) * GROUP, p.n)
+                i = next(j for j in range(lo, hi) if not p.have[j])
+                f.seek((p.n + g) * p.chunk)
+                acc = bytearray(f.read(p.chunk))
+                for j in range(lo, hi):
+                    if j != i:
+                        f.seek(j * p.chunk)
+                        for k, v in enumerate(f.read(p.chunk)):
+                            acc[k] ^= v
+                f.seek(i * p.chunk)
+                f.write(acc)
         with open(p.path, "r+b") as f:
             f.truncate(p.size)
             h = hashlib.sha256()
