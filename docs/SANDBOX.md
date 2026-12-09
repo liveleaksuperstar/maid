@@ -1,7 +1,11 @@
 # Dynamic analysis sandbox: design
 
-Status: **design only**. Nothing here is built, and maid stays static-only until the gates in
-[Build order and gates](#build-order-and-gates) pass. No live malware is run before then.
+Status: **software built and tested, no hardware yet, no sample ever run.** maid's side and the
+detonation host's side of the sandbox exist as code with tests (see
+[Build status](#build-status-2026-12-09)), and the whole job-and-results round trip works with
+benign drill programs. No VM has been started: the build machine has no KVM, and the detonation
+host is not built. No real sample is accepted by either side until Heather approves it on both
+the maid PC (`maid sandbox approve-live`) and the host (`live = true` in its own config).
 
 maid today reads binaries and never runs them. This document designs how maid could one day
 run samples, malware included, and learn from what they do, while assuming that the sample
@@ -14,6 +18,8 @@ weaker fallback that runs on Heather's main PC is described in
 
 ## Contents
 
+1. [Critique before building (2026-12-09)](#critique-before-building-2026-12-09)
+1. [Build status](#build-status-2026-12-09)
 1. [Principles](#principles)
 2. [Threat model](#threat-model)
 3. [The layers at a glance](#the-layers-at-a-glance)
@@ -37,6 +43,87 @@ weaker fallback that runs on Heather's main PC is described in
 21. [Residual risks, stated honestly](#residual-risks-stated-honestly)
 22. [Hardware and cost](#hardware-and-cost)
 23. [Sources](#sources)
+
+## Critique before building (2026-12-09)
+
+The design was reviewed before any code was written. What changed, and why:
+
+1. **Diode OUT must not land on the daily PC's IP stack.** As drawn, results arrive at the maid
+   PC as UDP, so the kernel's IP and UDP code parse frames the detonation host chose, before maid's
+   careful parser sees a byte. Changed: diode frames use their own ethertype (0x88B5), and the
+   maid PC receives them with a raw AF_PACKET socket on a dedicated NIC that has **no IP address**
+   (`diode.recv_ether`). Only the driver and Ethernet layer touch them. Any frame with another
+   ethertype is counted as foreign, which is an alarm on a link that should carry nothing else.
+2. **Two keys for live samples, one on each side.** The design gated real samples only on the
+   maid PC. A compromised maid PC (or a model talked into something) could then send one. Changed:
+   the host's receiver refuses `kind: sample` unless its own config, set by hand on that machine,
+   says `live = true`. maid also refuses until `maid sandbox approve-live` (terminal-confirmed,
+   lapses after 30 days), and each sample still needs `execute-sample` scoped to its sha256.
+3. **Drills and samples are different kinds.** Heather's rule is no real sample before she has
+   reviewed the finished sandbox. The job now says `drill` or `sample`; a drill is a program with
+   a `MAID-DRILL-v1:<name>` marker that the user registered on the terminal. Until live approval,
+   only registered drills pass the gate.
+4. **"Enforced twice" now means two codebases.** The host's job receiver (`maidhost/receiver.py`)
+   shares no code with maid's `jobspec.py`, and `maidhost` imports nothing from `maid` (a test
+   enforces this), so one checking bug is not both sides' bug (principle 2).
+5. **A signed heartbeat proves nothing after a takeover.** The key would live on the host, and a
+   host under the attacker's control signs whatever it likes. The heartbeat is now plainly a
+   liveness line with a counter (a replayed or backwards counter trips the relay) and a hash of
+   the tripwire log.
+6. **Rule D3 as written would have broken static claims.** "calls", "writes" and "connects" are
+   how maid already describes code ("calls VirtualAlloc" means a call instruction). D3 now looks
+   for wording that reports a run ("was observed", "during the run", "in the sandbox", "the sample
+   connected to") and refuses a claim that rests only on a run and says something never happens.
+7. **Guest probes of the host should not always burn the host.** Commodity malware scans its
+   subnet, so a drop on the guest-to-host path would power the host off on every run. Now: the
+   guest probing the host's address ends the run and flags it (K1); the host itself sending or
+   routing anything powers it off (K2).
+8. **The T1 guest should leave results without a network or a filesystem.** Firecracker runs get
+   no network device and no vsock. The guest writes a raw record stream to an empty results disk,
+   which the host reads after the VM is gone, without mounting it (`maidhost/guestout.py`).
+9. **The escape drill trips maid's own escape scan.** It names /dev/kvm and /dev/mem, as an
+   escaping sample would. That is right, so only that registered drill is excused only the
+   `kernel` indicator kind, and the excuse is audited; every sample is still routed by its flags.
+10. **No tarfile on the receiving side.** Python's tarfile has had extraction-filter bypasses. maid
+    reads the bundle with its own ustar walker that accepts only regular files with flat, known
+    names, and never extracts to disk.
+11. **The firewall box guards a cable that is not plugged in.** While detonating, the copper link
+    leads to a firewall box with no uplink, which adds little beside the absent cable. It is kept
+    for now (it costs little and protects the reimage-then-update window), but it is the first
+    thing to cut if the budget is tight; the diode-OUT foreign-frame count and the tap matter more.
+12. **The hardware is the gate, and it is Heather's call.** Phases 1 to 5 need about $300 to $500 of
+    hardware, or a second SSD for single-host mode. Everything that can be built without it is
+    built; the rest waits for her decision.
+
+## Build status (2026-12-09)
+
+| Part | Where | State |
+|---|---|---|
+| Gate: format, drill/sample, live approval, escape indicators, tiers, single-host opt-in, execute-sample per sha256, audit | `src/maid/sandbox/gate.py`, `indicators.py` | built, tested |
+| Job spec with caps | `src/maid/sandbox/jobspec.py` | built, tested |
+| One-way transfer: chunks, XOR parity per 8, repeats, SHA-256, caps, foreign-frame count; UDP, stream and raw-Ethernet transports | `src/maid/sandbox/diode.py` | built, tested over loopback and streams; raw Ethernet needs the real NIC |
+| Bundle reader (own ustar walker) and confined child (own user and network namespace where allowed, rlimits: memory, CPU, no file writes, no new processes) | `src/maid/sandbox/bundle.py`, `ingest.py`, `procs.start_ingester` | built, tested with hostile bundles |
+| dyn.* evidence (run, api, fs, reg, proc, net, memdump, tripwire), provenance, rebasing into the static image | `src/maid/sandbox/ingest.py` | built, tested |
+| Validator rules D1 to D3 | `src/maid/validator.py` | built, tested |
+| `maid sandbox status / approve-live / revoke-live / register-drill / enable-single-host / send / ingest` | `src/maid/sandbox/cli.py` | built |
+| Host job receiver (independent), host-side live switch, single-host token with replay check | `src/maidhost/receiver.py` | built, tested |
+| Pre-flight checks (links, radios, daily disk, nested virt, KSM, sysctls, Secure Boot, verity, known-escape versions), fail closed | `src/maidhost/preflight.py` | built, tested on a fake /sys; correctly fails on the build container |
+| nftables per run | `src/maidhost/netrules.py` | built, `nft -c` accepts it |
+| Firecracker config and jailer argv (no network, no vsock, no API socket, read-only root, cgroup caps) | `src/maidhost/firecracker.py` | built; **never booted** (no KVM here) |
+| Process launcher (root-owned binaries only) | `src/maidhost/launch.py` | built |
+| Tripwires (processes, auditd keys, nft counters, VMM exit) and K1/K2, fail closed | `src/maidhost/tripwire.py` | built, tested |
+| Heartbeat and monitor watchdog (K3 relay) | `src/maidhost/heartbeat.py` | built, tested; needs the Pi and relay |
+| Results packer, guest results disk reader | `src/maidhost/packer.py`, `guestout.py` | built, tested |
+| Drills: net, escape, antivm, hello, gate-vmcall | `src/maidhost/drills/` | built; run natively in a network namespace in tests |
+| Guest images, CAPE, INetSim, golden images, DRAKVUF | | not started (needs the host) |
+| Hardware: detonation host, monitor box, tap, relay, diodes | | not bought |
+
+Tests: `tests/test_sandbox.py` (maid side) and `tests/test_maidhost.py` (host side and a round
+trip: gate, job, diode in, host receiver, drill, guest results, packer, diode out, confined parser,
+evidence, a validated claim citing a dynamic record).
+
+What this does **not** show: that any VM or hypervisor layer holds. Those nets exist only when
+the hardware is built and every escape drill passes on it (phase 1 gate below).
 
 ## Principles
 

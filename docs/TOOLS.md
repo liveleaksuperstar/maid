@@ -37,3 +37,12 @@ Records written by maid itself, not callable by a model:
 
 `MZ+PE` (an MZ header whose `e_lfanew` points to a PE signature), `MZ`, `ELF`, `ZIP`, `GZIP`,
 `7Z`, `RAR`, `CAB`, `PNG`, or `-` for none of these.
+
+## Dynamic evidence (sandbox)
+
+Records from a sandbox run, written by `maid sandbox ingest` (docs/SANDBOX.md), never by a model:
+`dyn.run` (one per run: environment, result, whether patched, sources), `dyn.api` (up to 64 API
+calls of one thread, caller addresses rebased into the static image), `dyn.fs`, `dyn.reg`,
+`dyn.proc`, `dyn.net`, `dyn.memdump` and `dyn.tripwire`. Each carries its source (`guest`,
+`sinkhole`, `host`, `vmi`, `tap`) and is derived from its `dyn.run`. Validator rules D1 to D3
+apply to claims that cite them.

@@ -816,6 +816,16 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   XOR, a decode): a constant in a string table or data dump alone no longer scores.
   Not done yet: knowledge-base and signature matches as library labels for C and C++ binaries.
 
+## Sandbox build (2026-12-09)
+
+The sandbox design was critiqued before building (docs/SANDBOX.md, "Critique before building")
+and its software built in three stages: maid's gate, transfer and hostile-bundle ingest; the
+host's independent receiver, pre-flight, firewall, Firecracker jail, tripwires and packer; and
+benign drill programs. Main changes from the design: diode OUT is received on an IP-less NIC as
+raw Ethernet; live samples need a switch on both machines; drills and samples are separate kinds;
+D3 matches run wording only, so static "calls" claims are unaffected; a guest probing the host
+ends the run (K1) instead of burning the host. No VM has been booted and no sample run.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).
