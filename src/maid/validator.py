@@ -87,6 +87,36 @@ ARG_ORDINAL_RE = re.compile(r"(?i)\b(first|1st|second|2nd|third|3rd|fourth|4th|f
 _ORDINAL_N = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
               "fifth": 5, "5th": 5, "sixth": 6, "6th": 6}
 _REG_ORDINALS = {"di": {1}, "si": {2}, "dx": {3, 2}, "cx": {4, 1}, "r8": {5, 3}, "r9": {6, 4}}
+# Rule 8: a role needs the evidence behind it. Each entry: the words that give a function a role, what
+# in the cited records would show it (a call to an import, an instruction, a string, a signature), and
+# that ground in words for the error. The graded 4B banks hold 40 false role claims ("a wrapper for
+# printing a string" around system(), "logging" for code that prints nothing, "exfiltration" with no
+# network call); a role the cited records give no ground for is a guess from names or neighbours.
+ROLE_GROUNDS: tuple[tuple[re.Pattern, re.Pattern, str], ...] = tuple((re.compile(r, re.I), re.compile(g, re.I), what) for r, g, what in (
+    (r"\b(?:log(?:s|ging|ger)?|prints?|printing|displays?|writes? (?:it |them )?to (?:stdout|the console))\b",
+     r"\b(?:printf|puts|putchar|fprintf|fputs|fwrite|write|WriteFile|WriteConsole\w*|OutputDebugString\w*|syslog|"
+     r"vprintf|dprintf|__printf_chk|__fprintf_chk|perror)\b", "a call that prints or writes"),
+    (r"\b(?:exfiltrat\w*|beacon\w*|C2|command[- ]and[- ]control|network(?:ing)?|send(?:s|ing)? (?:it |data )?(?:to|over) "
+     r"(?:a|the) (?:server|network|socket))\b",
+     r"\b(?:socket|connect|send|sendto|recv|recvfrom|WSA\w+|Internet\w+|WinHttp\w+|URLDownload\w+|getaddrinfo|"
+     r"gethostbyname|curl_\w+|http)\b", "a network call"),
+    (r"\b(?:encrypt\w*|decrypt\w*|cipher\w*|obfuscat\w*|deobfuscat\w*)\b",
+     r"\b(?:xor|aes|tea|xtea|rc4|chacha\w*|salsa\w*|des|blowfish|twofish|serpent|crypt\w*|cipher\w*|bcrypt\w*|"
+     r"sbox|s-box|rol|ror)\b|<sig:|identity", "a cipher signature or the xor/rotate/S-box work itself"),
+    (r"\b(?:anti-?debug\w*|debugger (?:check|detection)|detects? (?:a |the )?debugger)\b",
+     r"\b(?:ptrace|IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInformationProcess|rdtsc|int3|"
+     r"OutputDebugString\w*|BeingDebugged|NtGlobalFlag|debugger)\b", "a debugger check"),
+    (r"\b(?:password|credential\w*|authenticat\w*|log ?in check|licen[cs]e (?:check|key))\b",
+     r"\b(?:strcmp|strncmp|memcmp|strcasecmp|lstrcmp\w*|CompareString\w*|wcscmp)\b|\"[^\"]{3,}\"",
+     "a string comparison or the string itself"),
+    (r"\b(?:shell command|command execution|executes? (?:a |the )?(?:shell )?commands?|runs? (?:a |the )?(?:shell )?commands?|"
+     r"launcher|spawns?)\b",
+     r"\b(?:system|popen|exec\w*|posix_spawn\w*|fork|CreateProcess\w*|WinExec|ShellExecute\w*)\b",
+     "a call that runs a program or shell command"),
+))
+_NEGATED_RE = re.compile(r"(?i)\b(?:not|no|never|without|nor|instead of|rather than)\b(?:\W+\w+){0,3}\W*$")
+
+
 INDIRECT_CALL_RE = re.compile(r"^0x[0-9a-fA-F]+: call (?:(?:qword |dword )?(?:ptr )?\[|[re]?[a-z]{2}\b|r\d+\b)")
 
 
@@ -213,6 +243,8 @@ class Validator:
 
         errors += self._bindings(text, recs)  # rule 6
         errors += self._readings(text, recs)  # rule 7
+        if claim.get("kind") in ("behavior", "hypothesis"):
+            errors += self._grounds(text, recs)  # rule 8
         if errors:
             return Verdict(False, claim, errors)
 
@@ -329,6 +361,24 @@ class Validator:
                 calls = [ln for ln in code_lines if CALL_LINE_RE.search(ln)]
                 if not any(on_line(ent, ln) for ln in calls):
                     errors.append(f"no cited call or jump names {ent}")
+        return errors
+
+    @staticmethod
+    def _grounds(text: str, recs: list[dict]) -> list[str]:
+        """Rule 8: a role (logging, encryption, a password check, network use) names what in the cited
+        records shows it: the call, instruction, string or signature behind it. A role said only to be
+        absent ("without length validation", "prints nothing") needs nothing."""
+        cited = "\n".join(ln for r in recs for ln in r["text"].splitlines() if not CANARY_RE.search(ln))
+        # a verified note or proven fact that already gives the role grounds it (it passed this rule)
+        verified = "\n".join(r["text"] for r in recs if r["tool"] in ("note.write", "rules.proven"))
+        errors = []
+        text = re.sub(r'"[^"]*"|\'[^\']*\'', '""', text)  # a role word inside a quoted string is data
+        for role_re, ground_re, what in ROLE_GROUNDS:
+            said = [m for m in role_re.finditer(text) if not _NEGATED_RE.search(text[:m.start()])
+                    and not re.match(r"\s*nothing\b", text[m.end():])]
+            if said and not ground_re.search(cited) and not role_re.search(verified):
+                errors.append(f"\"{said[0][0]}\" gives code a role, but nothing it cites shows {what}: cite the call, "
+                              f"string or match that shows it, or say what the code does instead")
         return errors
 
     @staticmethod

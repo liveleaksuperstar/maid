@@ -37,7 +37,9 @@ SYSTEM = (
     "Name a role (validator, checker, dispatcher, decryptor, challenge) only when the code shows it: a "
     "check is a compare whose result picks the return value or a branch; a loop that adds values is a sum. "
     "Two stack buffers are the same only at the same rsp or rbp offset. A compiler-inserted canary check "
-    "says nothing about what the programmer intended. "
+    "says nothing about what the programmer intended. When a claim gives code a role (prints, logs, "
+    "encrypts, checks a password, uses the network, runs a command, detects a debugger), cite the call, "
+    "string or signature that shows it, also for a called function's role. "
     'Set "next" to "done" when the task question is answered.\n'
     "Example. Evidence:\n"
     "[ev:0a1b2c3d4e5f] disasm.range ...\n"
