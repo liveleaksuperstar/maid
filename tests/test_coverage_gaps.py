@@ -148,3 +148,23 @@ def test_string_inside_code_section_is_found(tmp_path):
     assert len(texts) <= 3, texts  # no flood of false strings from instruction bytes
     claims = _claims(c)
     assert any("https://c2.example.invalid/gate.php" in x for x in claims)
+
+
+def test_segments_with_packed_relative_relocations_keep_import_names(tmp_path):
+    """Codex on PR 25: a DT_RELR table has no symbol indexes; reading one for the symbol count
+    raised KeyError and lost every import name."""
+    if shutil.which(CC) is None:
+        pytest.skip("compiler not available")
+    exe = str(tmp_path / "relr")
+    r = subprocess.run([CC, "-O1", "-fno-inline", "-Wl,-z,pack-relative-relocs", "-o", exe,
+                        os.path.join(HERE, "fixtures", "globals.c")], capture_output=True)
+    if r.returncode != 0:
+        pytest.skip("linker without -z pack-relative-relocs")
+    subprocess.run(["strip", exe], check=True)
+    if b"RELR" not in subprocess.run(["readelf", "-d", exe], capture_output=True).stdout:
+        pytest.skip("no DT_RELR emitted")
+    path = str(tmp_path / "relr-noshdr")
+    _no_section_headers(exe, path)
+    b = Binary(path)
+    assert b.from_segments and {"strcmp", "printf"} <= b.imports, b.imports
+    assert "strcmp" in set(b.plt_names().values()), b.plt_names()
