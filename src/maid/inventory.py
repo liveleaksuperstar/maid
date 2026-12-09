@@ -1,6 +1,6 @@
 """Partition every executable byte of the binary into functions and non-function regions.
 
-The partition is what makes "fully dissected" measurable: each function and each region
+The partition is what makes coverage measurable: each function and each region
 becomes exactly one kanban task, and together they cover every executable byte once.
 """
 

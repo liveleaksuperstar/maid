@@ -114,7 +114,7 @@ class Recorder(OpenAICompatModel):
         super().__init__("http://127.0.0.1:9/v1")
         self.calls: list[list[dict]] = []
 
-    def _chat(self, messages, schema, max_tokens=None, retry=True, kind="act", meta=None):
+    def _chat(self, messages, schema, max_tokens=None, retry=True, kind="act", meta=None, purpose="author"):
         self.calls.append(messages)
         raise KeyError("recorder")  # judge_explained turns this into no verdict
 

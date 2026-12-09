@@ -9,6 +9,7 @@ maid eval      dissect a stripped build and score it against the unstripped buil
 maid judgebench  measure the judge: plant false claims with valid citations in a run
 maid accuracy  truth rate of kept claims: sample to grade, score, replay the gate
 maid selfplay  grade claims automatically against a generated program's answer key
+maid compare-agents  one agent against the multi-agent default: accuracy and inference cost
 maid evidence  print one evidence record (reopen a citation)
 maid payload   write the payloads a run decoded to files (for a separate maid run)
 maid report    regenerate report.md and report.json
@@ -36,7 +37,10 @@ BINARY may be a password-protected sample ZIP (see `maid bench`): the sample is 
 memory, never written out.
 
 Dissects BINARY and writes `DIR/maid.db`, `DIR/report.md`, `DIR/report.json` and
-`DIR/evidence/`. The exit status is 0 when the run is `complete`, 1 when it is `stalled` or
+`DIR/evidence/`. It prints how many functions are verified, interpreted, accounted for and
+unresolved, and how many call sites have a target decided at run time; `complete` means every
+part passed review, not that every behaviour is understood (see "What maid knows" in the report).
+The exit status is 0 when the run is `complete`, 1 when it is `stalled` or
 `timeout`, and 2 when the file cannot be read.
 
 | Option | Meaning |
@@ -53,6 +57,7 @@ Dissects BINARY and writes `DIR/maid.db`, `DIR/report.md`, `DIR/report.json` and
 | `--decompiled FILE` | a decompiler export (integrations/ghidra/maid_export_decompiled.py) used as extra evidence |
 | `--lease S` | seconds before a silent worker's task is taken back (default 120) |
 | `--quiet` | only the final status lines |
+| `--agents multi\|single` | `multi` (default): role workers in parallel, an independent judge and the critic. `single`: one agent (role `solo`) does every task, with no judge and no critic, so review is code alone; the baseline `maid compare-agents` measures against. Takes no `--workers`, `--procs` or judge options. Also on `maid eval` |
 
 ### Model options
 
@@ -256,6 +261,27 @@ rates over the claims it decided. `--names-visible` says maid read a build with 
 in claims are functions. `agree` measures the grader against a hand-graded bank. The database is
 opened read-only. The batch (many programs, many builds, `maid eval` on each) is
 `bench/selfplay/selfplay.py`. See [SELFPLAY.md](SELFPLAY.md).
+
+## maid compare-agents
+
+```
+maid compare-agents STRIPPED TRUTH [--out maid-agents] [--known BANK.jsonl ...] [--sample-size 100] [--seed 1] [--timeout S] [--force] [model options]
+maid compare-agents STRIPPED TRUTH --out maid-agents --table
+```
+
+Dissects STRIPPED twice with the same model, as one agent (`--agents single`) and as the
+multi-agent default, into `OUT/single` and `OUT/multi`, and writes `OUT/agents.md` and
+`OUT/agents.json`: wall time; model calls, tokens and seconds per purpose (author, summary,
+judge, critic), as the server reports them in `usage`; claims accepted, kept and struck; the four
+statuses; and the structural scores of `maid eval` against TRUTH. Each run also gets a claim sheet
+(`claims.jsonl`, as `maid accuracy sheet`, verdicts from `--known` banks filled in). Grade the
+sheets, then `--table` rebuilds the table from the existing runs without running again, adding
+the kept-claim truth rate, false and true claims struck, and tokens per kept true claim. An
+existing run in OUT is reused unless `--force`. See [AGENTS.md](AGENTS.md).
+
+Tokens come from the model server; a server that reports no `usage` leaves them at 0 while calls
+and seconds are still counted. Usage is saved when the run ends (and by each `maid worker`
+process when it stops): a run killed outright loses its count.
 
 ## maid serve
 

@@ -6,14 +6,22 @@ x86 and x86-64 binaries that runs on a small local model.
 A coordinator splits the binary into small tasks on a kanban board. Workers with fixed roles
 pick the tasks up without ever clashing, an independent verifier checks each result, and the
 run stops only when a coverage rule written in code says every function, every executable byte
-and every referenced global has been explained. Every claim in the report cites concrete tool
-output (an address, a disassembly line, a string, a table) that code has checked. The model
-only interprets: it cannot cite evidence that does not exist, but its reading of real evidence
-can still be wrong, and [how often](#accuracy-how-many-claims-are-true) is measured.
+and every referenced global has passed review. Every claim in the report cites concrete tool
+output (an address, a disassembly line, a string, a table) that code has checked: the cited text
+exists and names what the claim names. That stops invented addresses and names, not wrong
+readings: a model can cite a real line and still draw the wrong conclusion from it (about one
+kept claim in six on the accuracy bench, [ACCURACY.md](docs/ACCURACY.md)).
+
+Coverage is not understanding, so the report grades every function, region and data object as
+**verified** (the model's reading was also checked deterministically and held), **interpreted**
+(a model reading passed review), **accounted for** (structural facts only) or **unresolved**
+(nothing passed review), and lists every call site whose target is decided at run time.
 
 - **Formats:** PE, ELF, Mach-O (thin and fat) and COFF objects, including stripped Go
   binaries. Files pumped with padding past the size limit are cut at the padding, not refused.
-- **Analysis:** full call graph, including function-pointer tables and C++ virtual calls;
+- **Analysis:** a static call graph: direct calls, imports and switch tables resolved,
+  function-pointer tables and C++ virtual calls as candidate targets, and every call through a
+  register, a structure field or a dynamically resolved API listed as unresolved;
   branch logic and switch tables; structure fields, pooled across functions; strings,
   imports, entropy, padding, overlay and resources; crypto and packer signatures; demangled
   C++ names; collapsed junk-code clusters; Go function names from the pclntab, even when
@@ -104,9 +112,9 @@ What the rules and the parsers get right, scored against builds with symbols:
 
 | Binary | Result |
 |---|---|
-| stb_image, gcc -O2, stripped (137 functions), Qwen3.5-9B | every function found, call graph 215 of 215 edges, 98.6% of citations valid, 42 min |
+| stb_image, gcc -O2, stripped (137 functions), Qwen3.5-9B | every function found, direct-call graph 215 of 215 edges, 98.6% of citations valid, 42 min |
 | sqlite3 shell (2,795 functions), rules only | complete in 44 s, 33,499 claims, none rejected |
-| static glibc binary (1,141 functions), rules only | boundary precision and recall 0.998, call graph 1.0, 12 s |
+| static glibc binary (1,141 functions), rules only | boundary precision and recall 0.998, direct-call graph 1.0, 12 s |
 | stripped Go program, 8 MB | 7,907 function names recovered from pclntab, 106 s |
 | structure fields on stb_image built 12 ways | 99.4% of offsets match DWARF |
 

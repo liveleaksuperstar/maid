@@ -1,6 +1,6 @@
 """The coordinator: the only agent that creates tasks. It seeds the board, spawns worker
 instances per role, reacts to finished tasks by opening follow-up tasks, reaps expired
-leases, and stops the loop when the coverage rule says the binary is fully dissected
+leases, and stops the loop when the coverage rule says every part of the binary has passed review
 (or when nothing runnable is left).
 
 Task graph:
@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import bottomup, flow, pin, procs, specialists, vm
+from . import bottomup, callgraph, flow, pin, procs, specialists, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -33,6 +33,7 @@ from .inventory import data_objects, function_at
 from .roles import DEFAULT_WORKERS
 from .tools import MAX_LIB
 from .worker import Outage, Worker
+from .llm import usage_of
 from .junk import clusters as _clusters
 from .inventory import inventory as _inventory
 
@@ -163,6 +164,17 @@ class Coordinator:
                 edges.update(bottomup.call_edges(sweep_ins, funcs))
                 height.update(bottomup.heights(edges))
             self._enrich(task, "call-graph heights", graph)
+
+            def limits():  # the call and jump sites whose target static analysis cannot name
+                summary, kept = callgraph.summarize(
+                    callgraph.classify(self.binary),
+                    skip=lambda a: self._in_library(a) or getattr(function_at(self.binary, a), "lo", None) in members)
+                callgraph.store(self.con, summary, kept)
+                if summary.unresolved:
+                    self.log(f"[coordinator] call graph: {summary.unresolved} call site(s) with a target decided "
+                             f"at run time, in {summary.funcs_with_unresolved} function(s); "
+                             f"{summary.candidates} with candidate targets only")
+            self._enrich(task, "call-graph limits", limits)
             func_ids: dict[int, int] = {}
             for it in items:
                 if it["kind"] == "func" and it["lo"] in members:
@@ -346,9 +358,22 @@ class Coordinator:
             with tx(self.con):
                 set_meta(self.con, "elapsed", f"{time.time() - start:.1f}")
                 set_meta(self.con, "status", status)
+                record_usage(self.con, {"author": usage_of(self.model), "judge": usage_of(self.judge_model),
+                                               "synthesis": usage_of(self.synth_model)})
         return RunResult(status, compute(self.con), time.time() - start,
                          {w.name: {"done": w.done, "errors": w.errors} for w in self.workers}
                          | {n: {"process": p.pid, "exit": p.returncode} for n, p in self.procs.items()})
+
+
+def record_usage(con, by_model: dict) -> None:
+    """Add this process's model usage to the run's totals (meta usage), so a resumed run and extra
+    worker processes add up. Call inside a transaction. A process killed outright loses its share."""
+    from .llm import merge_usage
+    total = json.loads(get_meta(con, "usage") or "{}")
+    for role, u in by_model.items():
+        if u:
+            total[role] = merge_usage(total.get(role, {}), u)
+    set_meta(con, "usage", json.dumps(total))
 
 
 def library_runs(binary: Binary, items: list[dict], taken: set[int]) -> list[list[dict]]:
