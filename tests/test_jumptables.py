@@ -46,7 +46,10 @@ def test_every_dispatch_jump_is_resolved(tmp_path, cc, opt, mode):
     for name in FUNCS:
         lo, (_, size) = next((a, v) for a, v in b.symbols.items() if v[0] == name)
         ijumps = [i for i in b.decode(lo, lo + size) if i.flow == "ijump"]
-        assert ijumps, name
+        if name != "threaded":  # gcc 16 at -O0 compiles switches as compare chains: no table to find
+            assert ijumps or (cc, opt) == ("gcc", "-O0"), name
+        else:
+            assert ijumps, name  # a computed goto is always an indirect jump
         for j in ijumps:
             t = details.get(j.addr)
             assert t is not None and t.status == "resolved" and t.kind == "switch", (name, hex(j.addr), j.text)
@@ -81,7 +84,9 @@ def test_entries_match_the_linkers_relocations(tmp_path, cc, opt, mode):
     b = Binary(exe)
     width = b.bitness // 8 if b.bitness == 32 else None
     tables = b.jump_table_details()
-    assert len(tables) >= 9
+    ijumps = [i for f, (n, size) in b.symbols.items() if n in FUNCS for i in b.decode(f, f + size)
+              if i.flow == "ijump"]
+    assert ijumps and {i.addr for i in ijumps} <= set(tables)
     for t in tables.values():
         for k, x in enumerate(t.targets):
             ok = []
@@ -111,9 +116,14 @@ def test_a_tail_call_through_a_function_table_is_not_a_switch(tmp_path, cc, mode
     src.write_text(TAIL)
     b = Binary(compile_(tmp_path, cc, "-O2", mode, src=str(src)))
     funcs = {n: a for a, (n, _) in b.symbols.items()}
-    assert not b.jump_tables()  # never a switch: its targets would be dropped as functions
+    wanted = {funcs[f"a{k}"] for k in range(5)}
     for t in b.jump_table_details().values():
-        assert t.kind == "calls" and set(t.targets) == {funcs[f"a{k}"] for k in range(5)}
+        if t.kind == "calls":
+            assert set(t.targets) == wanted
+        else:  # clang 23 turns the table into a switch whose cases tail-jump to a0..a4: that is one
+            hops = {i.target for x in t.targets for i in b.decode(x, x + 16)[:2] if i.flow == "jump"}
+            assert hops == wanted, [hex(x) for x in t.targets]
+    assert not wanted & {x for _, ts in b.jump_tables().values() for x in ts}  # never hidden as cases
     from maid.inventory import inventory
     starts = {i.lo for i in inventory(b) if i.kind == "func"}
     assert {funcs[f"a{k}"] for k in range(5)} <= starts

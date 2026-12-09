@@ -151,6 +151,8 @@ def _tr(a, bits: int):
         return a
     if a[0] == "tr" and a[2] <= bits:
         return a
+    if a[0] == "tr":  # the low 8 bits of the low 32 bits
+        return _tr(a[1], bits)
     return ("tr", a, bits)
 
 
@@ -788,6 +790,20 @@ def _eval_path(b: "Binary", lin: list["Insn"], idx: int, path: list[int], func: 
         return None
     bound = st.bound
     fetch, fetch_size = _fetch(ev, bound.expr if bound is not None and bound.expr != _UNK else target)
+    bias = 0
+    if fetch is not None and bound is not None and bound.expr != _UNK:
+        # entry k handles the fetched value k - c0: a switch whose lowest case is K subtracts K first
+        bsyms = _syms(bound.expr, {})
+        if len(bsyms) == 1 and next(iter(bsyms)) in ev.origins:
+            try:
+                name = next(iter(bsyms))
+                c0 = _eval(bound.expr, {name: 0}, _loader(b))
+                c1 = _eval(bound.expr, {name: 1}, _loader(b))
+                m = (1 << bound.bits) - 1
+                if (c1 - c0) & m == 1 and (-c0) & m < 256:
+                    bias = (-c0) & m
+            except _Unreadable:
+                pass
     if bound is not None and isinstance(bound.expr, tuple) and bound.expr != _UNK:
         # the compared value appears as is in the target (a case number computed by a lookup, as in a
         # yacc parser): it becomes the only unknown, whatever it was computed from
@@ -840,10 +856,7 @@ def _eval_path(b: "Binary", lin: list["Insn"], idx: int, path: list[int], func: 
             targets.append(r[0])
             slots.append(r[1])
         table = min(s for s in slots if s is not None) if any(s is not None for s in slots) else 0
-        # entry k handles the fetched value k - c0: a switch whose lowest case is K subtracts K first
-        bias = (-c0) & bmask if fetch is not None and ev.origins.get(sym) is not None else 0
-        return JumpTable(jmp.addr, table, tuple(targets), "resolved", "bounds check", fetch, fetch_size,
-                         bias if bias < 256 else 0)
+        return JumpTable(jmp.addr, table, tuple(targets), "resolved", "bounds check", fetch, fetch_size, bias)
     if slot_load is None:
         return None
     # no bounds check: the index's own range (a byte load, a mask) bounds the table, or nothing does

@@ -71,6 +71,16 @@ ways: the interpreter is found in 30 builds (was 14). Opcode claims get a verdic
 (gcc and clang, -O1 to -Os, x86-64), with 64 verdicts, all right. The -O0 and i386 builds still
 get `unknown` from the symbolic executor, not from the table.
 
+Newer compilers, seen in the local CI on Heather's PC (gcc 16.2, clang 23.1): gcc 16 at -O0
+emits compare chains, not tables, for these switches, so there is nothing to find. clang 23 turns
+`return tbl[i](x)` over a constant table into a switch whose cases tail-jump to each function.
+That is a real switch, and the functions stay functions.
+
+The call graph (callgraph.py) reports each table as a `jump table` site, `resolved` or
+`candidates`, and a tail call through a table of function pointers as a `call table` site that
+names its targets. vm.py takes the opcode bias (`sub eax, 3` ahead of the bounds check) from the
+table's own evaluation.
+
 ## Limits
 
 - x86 and x86-64 only, like the rest of maid. MSVC's image-relative tables and two-level

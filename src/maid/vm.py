@@ -39,6 +39,48 @@ def _r64(r: str) -> str:
         r, r[:-1] if re.fullmatch(r"r\d+d", r) else r)
 
 
+def _fam(r: str) -> str:
+    """eax, rax, ax, al -> a; r8d, r8b, r8 -> r8: the register whatever its width."""
+    r = r.lower()
+    m = re.fullmatch(r"(r\d+)[dwb]?", r)
+    if m:
+        return m[1]
+    m = re.fullmatch(r"[re]?([abcd])[xlh]|([abcd])l", r)
+    if m:
+        return m[1] or m[2]
+    m = re.fullmatch(r"[re]?(si|di|bp|sp)l?", r)
+    return m[1] if m else r
+
+
+def _bias(insns, fetch_reg: str) -> int:
+    """What the code subtracts from the fetched byte before indexing the table: a switch whose lowest
+    case is K is compiled as `sub eax, K` (or `dec`, `add eax, -K`, `lea r, [rax-K]`) ahead of the
+    bounds check, so table entry i handles opcode i + K."""
+    fam, bias = _fam(fetch_reg), 0
+    for x in insns:
+        t = x.text
+        m = re.match(r"^(sub|add) (\w+), (-?0x[0-9a-f]+|-?\d+)$", t)
+        if m and _fam(m[2]) == fam:
+            k = int(m[3], 0)
+            if k >= 1 << 31:
+                k -= 1 << 32
+            bias += k if m[1] == "sub" else -k
+            continue
+        m = re.match(r"^(dec|inc) (\w+)$", t)
+        if m and _fam(m[2]) == fam:
+            bias += 1 if m[1] == "dec" else -1
+            continue
+        m = re.match(r"^lea (\w+), \[(\w+)([+-]0x[0-9a-f]+)\]$", t)
+        if m and _fam(m[2]) == fam:
+            bias -= int(m[3], 16)
+            fam = _fam(m[1])
+            continue
+        m = re.match(r"^(?:movzx|movsx|movsxd|mov) (\w+), (\w+)$", t)
+        if m and _fam(m[2]) == fam:
+            fam = _fam(m[1])
+    return bias if 0 <= bias < 256 else 0
+
+
 def interpreters(b) -> list[Interp]:
     """Dispatchers: a jump table (resolved or candidates) of at least MIN_CASES handlers whose case
     index was loaded as one byte (jumptables.JumpTable.fetch), inside a loop: a jump from below the
