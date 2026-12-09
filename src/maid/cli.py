@@ -827,6 +827,9 @@ def main(argv: list[str] | None = None) -> int:
     dr = sub.add_parser("doctor", help="check Python, dependencies, tools, the state folder and the audit log")
     dr.set_defaults(fn=lambda a: __import__("maid.doctor").doctor.main())
 
+    from .sandbox.cli import add_parser as add_sandbox
+    add_sandbox(sub)
+
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 
