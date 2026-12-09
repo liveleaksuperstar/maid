@@ -89,7 +89,10 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
                    else c for c in checked if id(c) not in gone]  # keep the claims' order
         if not checked:
             reasons.append("the entailment check disputed every claim")
-    if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked):
+    # The model must say what a function does. The rules may know only where it is: a function they
+    # can say nothing more about passes on its layout facts, as "accounted for" (review R4)
+    if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked) and any(
+            c["claim"] not in by_rules for c in checked):
         reasons.append("a function needs at least one behavior, relation, identity or hypothesis claim, "
                        "not only layout facts")
     if task["kind"] in ("func", "region") and task["lo"] is not None:

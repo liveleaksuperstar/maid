@@ -32,6 +32,8 @@ def collect(con: sqlite3.Connection) -> dict:
         degraded = sorted({m["body"]["degraded"] for m in th if m["kind"] == "comment"
                            and m["body"].get("attempt") == t["attempts"] and m["body"].get("degraded")})
         reviews = [m["body"] for m in th if m["kind"] == "review"]
+        rule_bugs = [m["body"] for m in th if m["kind"] == "rejected" and m["body"].get("by") == "rules"
+                     and m["body"].get("attempt") == t["attempts"]]
         why_blocked = [m["body"]["blocked"] for m in th if m["kind"] == "comment" and m["body"].get("blocked")]
         disputed = [m["body"]["claim"] for m in th
                     if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
@@ -52,6 +54,8 @@ def collect(con: sqlite3.Connection) -> dict:
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
                     "missing": t["payload"].get("missing") or [], "degraded": degraded,
+                    "rule_rejected": [{"claim": (b.get("claim") or {}).get("claim", "") if isinstance(b.get("claim"), dict)
+                                       else str(b.get("claim", "")), "errors": b.get("errors", [])} for b in rule_bugs],
                     "blocked_reason": why_blocked[-1] if why_blocked and t["state"] == "blocked" else None,
                     "last_review": reviews[-1] if reviews else None})
     summary, sites = callgraph.load(con)
@@ -107,6 +111,12 @@ def _model_lines(data: dict) -> list[str]:
     if nojudge:
         out.append(f"- **{len(nojudge)} task{'s' if len(nojudge) != 1 else ''} reviewed without the entailment "
                    "check** (the judge did not answer)")
+    bugs = [(t, r) for t in data["tasks"] for r in t.get("rule_rejected", [])]
+    if bugs:
+        t, r = bugs[0]
+        out.append(f"- **{len(bugs)} claim{'s' if len(bugs) != 1 else ''} by the rules rejected by the validator** "
+                   f"(a bug in maid's rules, not in the binary; dropped). First: {_md(r['claim'][:120])!s} "
+                   f"({_md('; '.join(r['errors'])[:160])})")
     n = unjudged(data)
     if n:
         out.append(f"- **{n} claim{'s' if n != 1 else ''} unjudged**: the entailment check gave no verdict; "
