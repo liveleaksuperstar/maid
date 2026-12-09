@@ -6,6 +6,7 @@ think"), then lets the model add tool calls and write claims ("the model routes 
     strings   : strings, imports
     function  : func, flow, vm, module, special
     verify    : every task in Review (see verify.py)
+    solo      : every kind above but review: the single-agent baseline (`--agents single`)
 """
 
 from __future__ import annotations
@@ -261,6 +262,10 @@ ROLES: dict[str, tuple[str, ...]] = {
     "function": ("func", "flow", "vm", "module", "special"),
     "verify": (),
 }
+# One agent that does every task kind itself, for `--agents single` (the comparison baseline):
+# the same model and tools, no parallel roles, no judge or critic; review is code alone.
+ROLES["solo"] = tuple(k for r in ("triage", "disasm", "strings", "function") for k in ROLES[r])
+SINGLE_AGENT = {"triage": 0, "disasm": 0, "strings": 0, "function": 0, "solo": 1, "verify": 1}
 
 DEFAULT_WORKERS = {"triage": 1, "disasm": 1, "strings": 1, "function": 3, "verify": 2}
 

@@ -298,7 +298,7 @@ ledger.py keeps two binary-wide tables next to the board.
   claim's task passes review, is not the hypothesis's author, and cites evidence the hypothesis
   did not. The report separates confirmed findings, open hypotheses and refuted claims.
 
-## Coverage: when is the binary fully dissected?
+## Coverage: when has every part passed review?
 
 | # | Condition |
 |---|---|
@@ -310,6 +310,28 @@ ledger.py keeps two binary-wide tables next to the board.
 | C6 | no task is Blocked |
 | C7 | every data object that code refers to is Done |
 | C8 | the sweep reached the end of every executable section (no instruction cap hit) |
+
+Coverage is not correctness. `complete` means every byte and function is accounted for by a
+task that passed review; it does not mean every behaviour is understood. The report says how deep
+each part was read (status.py), one status per function, region and data object:
+
+| Status | Meaning |
+|---|---|
+| verified | interpreted, and every kept interpretive claim also passed a deterministic check against the code (`claim["check"]["result"] == "proved"`, set by the symbolic checker only when every part of the claim it parsed held) |
+| interpreted | at least one model claim of kind behavior, identity or hypothesis passed review: the validator, scope and coverage checks, and the judge when on. Review checks that the evidence exists and fits; the judge is the same small model, so this is not proof |
+| accounted for | passed review on facts the rules derived alone (where it is, what it calls and references); a junk cluster or Go library run gives its members this status |
+| unresolved | no task over it passed review |
+
+The call graph is never called full (callgraph.py). After the sweep every call site, and every jump
+that leaves its function or has a computed target, is classified: **resolved** (direct, an import
+slot, a switch table, a GOT slot holding local code), **candidates** (a vtable slot or a table of
+function pointers: possible targets, not proven complete or exact) or **unresolved** (through a
+register or memory with no table maid can read; in a function that calls GetProcAddress, dlsym or
+a similar resolver it is marked `dynamic api`). Candidate and unresolved sites are stored in the
+`callsites` table, counted in the report's "Call graph limits" table and listed under their
+function. Sites inside Go runtime and junk code are counted, not listed. Outside the sweep's reach
+altogether: code decrypted, unpacked or generated at run time, overlapping instructions, and
+opaque predicates; the report says so next to the counts.
 
 A run ends `complete` when all hold, `stalled` when nothing is left to open and some task is
 Blocked in a way nothing else can route around (the report lists it), `timeout`, or `interrupted` (Ctrl-C; the report is still written). A task waiting on
@@ -504,6 +526,9 @@ tests/test_memory_safety.py enforces all of this.
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |
+| status.py | how deep each function, region and data object was read: verified, interpreted, accounted for, unresolved |
+| agentsbench.py | single agent against multi-agent: the same binary run both ways, cost and accuracy side by side |
+| callgraph.py | call and branch sites by how well their target is known: resolved, candidates, unresolved |
 | report.py | Markdown and JSON report, shared structures, checks, call ranks |
 | story.py | the story: verified claims told as a timeline from the entry point, tagged by what they do |
 | diff.py | diff mode: functions of two runs matched, and only what changed, cited on each side |

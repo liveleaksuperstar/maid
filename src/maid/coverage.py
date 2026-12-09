@@ -1,4 +1,4 @@
-"""The stopping rule. A binary is "fully dissected" when all of these hold:
+"""The stopping rule. Every part of the binary has passed review when all of these hold:
 
   C1  triage, sweep, strings and imports tasks are Done;
   C2  the inventory partitions every executable byte (sum of item sizes == exec bytes);
@@ -11,8 +11,10 @@
   C7  every data object code refers to (globals, tables; strings and import slots excluded)
       has a Done data task.
 
-Done always means "passed independent verification", so every counted byte and function
-has at least one validated, cited claim behind it.
+Done means "passed independent review", so every counted byte and function has at least one
+validated, cited claim behind it. That is coverage, not understanding: status.py grades how deep
+each part was read (unresolved, accounted for, interpreted, verified), and callgraph.py lists the
+call sites whose target static analysis cannot know.
 """
 
 from __future__ import annotations

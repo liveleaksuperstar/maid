@@ -58,6 +58,51 @@ JUDGE_SYSTEM = ("You check reverse-engineering claims against tool output. Answe
 JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; the 4B's context is 16K tokens
 
 
+SUMMARY_KINDS = ("module", "special", "rollup")
+
+
+class Usage:
+    """Inference cost per purpose (author, judge, critic): calls, tokens the server reports, and
+    seconds spent waiting for replies. Shared by every worker thread of a run, so it locks."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.by: dict[str, dict] = {}
+
+    def add(self, purpose: str, prompt: int, completion: int, seconds: float) -> None:
+        with self.lock:
+            u = self.by.setdefault(purpose, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0})
+            u["calls"] += 1
+            u["prompt_tokens"] += prompt
+            u["completion_tokens"] += completion
+            u["seconds"] = round(u["seconds"] + seconds, 3)
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {k: dict(v) for k, v in self.by.items()}
+
+
+def merge_usage(*parts: dict) -> dict:
+    """Sum usage snapshots: per purpose, every counter added."""
+    out: dict[str, dict] = {}
+    for part in parts:
+        for purpose, u in (part or {}).items():
+            o = out.setdefault(purpose, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0})
+            for k in o:
+                o[k] = round(o[k] + u.get(k, 0), 3) if k == "seconds" else o[k] + u.get(k, 0)
+    return out
+
+
+def usage_of(model: Any) -> dict:
+    """A model's usage snapshot, {} for one that keeps none (the rules)."""
+    if model is None:
+        return {}
+    if hasattr(model, "models"):  # FallbackModel: what each server answered
+        return merge_usage(*(usage_of(m) for m in model.models))
+    u = getattr(model, "usage", None)
+    return u.snapshot() if isinstance(u, Usage) else {}
+
+
 class OpenAICompatModel:
     def __init__(
         self,
@@ -77,6 +122,7 @@ class OpenAICompatModel:
         self.max_tokens = max_tokens
         self.seed = seed
         self.retry_delays = RETRY_DELAYS
+        self.usage = Usage()
         self.session = requests.Session()
         from .authority import is_local
         if is_local(self.base_url):  # a local server: no proxy from the environment may sit in between
@@ -104,7 +150,8 @@ class OpenAICompatModel:
             return None
         return n if isinstance(n, int) and 0 < n <= 64 else None
 
-    def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True) -> dict:
+    def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
+              purpose: str = "author") -> dict:
         body = {
             "model": self.model,
             "messages": messages,
@@ -117,12 +164,15 @@ class OpenAICompatModel:
             "cache_prompt": True,  # llama-server reuses the KV cache for the prompt's unchanged prefix (M2.3)
         }
         try:
+            t0 = time.monotonic()
             r = self._post(body)
-            choice = r.json()["choices"][0]
+            reply = r.json()
+            self._count(purpose, reply, time.monotonic() - t0)
+            choice = reply["choices"][0]
             if choice.get("finish_reason") == "length":
                 budget = body["max_tokens"]
                 if retry:  # a cut-off reply is never valid JSON: ask once more with twice the room
-                    return self._chat(messages, schema, max_tokens=2 * budget, retry=False)
+                    return self._chat(messages, schema, max_tokens=2 * budget, retry=False, purpose=purpose)
                 raise ModelError(f"model reply cut off at {budget} tokens")
             out = json.loads(choice["message"]["content"])
         except (requests.RequestException, KeyError, IndexError, ValueError) as e:
@@ -130,6 +180,16 @@ class OpenAICompatModel:
         if not isinstance(out, dict):
             raise ModelError("model reply is not a JSON object")
         return out
+
+    def _count(self, purpose: str, reply: Any, seconds: float) -> None:
+        """Tokens as the server reports them (OpenAI `usage`); 0 when it reports none."""
+        u = reply.get("usage") if isinstance(reply, dict) else None
+        u = u if isinstance(u, dict) else {}
+
+        def n(k):
+            v = u.get(k)
+            return v if isinstance(v, int) and v >= 0 else 0
+        self.usage.add(purpose, n("prompt_tokens"), n("completion_tokens"), seconds)
 
     def _post(self, body: dict) -> requests.Response:
         """POST with retries for transient failures; ModelUnavailable when the server stays away."""
@@ -152,11 +212,14 @@ class OpenAICompatModel:
         raise ModelUnavailable(f"model server {self.base_url} unavailable: {last}")
 
     def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
-        return self._chat(messages, schema)
+        task = getattr(ctx, "task", None)
+        kind = task.get("kind") if isinstance(task, dict) else None
+        # summaries over other tasks' notes are the decomposition's own cost: counted apart
+        return self._chat(messages, schema, purpose="summary" if kind in SUMMARY_KINDS else "author")
 
     def critique(self, messages: list[dict], schema: dict) -> dict:
         """One critic step (critic.py): a challenge or a verdict, as JSON."""
-        return self._chat(messages, schema, max_tokens=512)
+        return self._chat(messages, schema, max_tokens=512, purpose="critic")
 
     def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
         """(verdict, reason, the evidence line it relied on) per claim, in one call (M2.6): a few
@@ -183,7 +246,7 @@ class OpenAICompatModel:
                "say whether they support it."},
         ]
         try:
-            out = self._chat(msgs, schema, max_tokens=48 + 150 * n)["verdicts"]
+            out = self._chat(msgs, schema, max_tokens=48 + 150 * n, purpose="judge")["verdicts"]
         except ModelUnavailable:
             raise  # no verdict because nobody answered: the review waits, it is not waved through
         except (ModelError, KeyError, TypeError):

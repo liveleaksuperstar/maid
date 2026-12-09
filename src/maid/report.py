@@ -7,7 +7,8 @@ import os
 import re
 import sqlite3
 
-from . import ledger
+from . import callgraph, ledger
+from . import status as grades
 from .board import Board
 from .coverage import compute
 from .demangle import demangle
@@ -45,22 +46,81 @@ def collect(con: sqlite3.Connection) -> dict:
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
                     "missing": t["payload"].get("missing") or [], "degraded": degraded,
                     "last_review": reviews[-1] if reviews else None})
+    summary, sites = callgraph.load(con)
+    for t in out:
+        t["grade"] = grades.of_task(t)
+        t["callsites"] = sites.get(t["lo"], []) if t["kind"] == "func" else (
+            [x for x in sites.get(None, []) if t["lo"] <= x["addr"] < t["hi"]] if t["kind"] == "region" else [])
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256"),
                        "image_base": get_meta(con, "image_base")},
             "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
             "coverage": compute(con).as_dict(), "tasks": out, "status": get_meta(con, "status"),
-            "ledger": ledger.rows(con),
+            "ledger": ledger.rows(con), "knowledge": grades.summarize(con, out), "callgraph": summary,
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out)}
 
 
 def _status(data: dict, cov: dict) -> str:
-    if cov["complete"]:
-        return "fully dissected"
+    if cov["complete"]:  # coverage is not understanding: say how much was read, not "fully dissected"
+        k = data.get("knowledge")
+        if not k:
+            return "coverage complete: every function and executable byte passed review"
+        f = k["functions"]
+        return (f"coverage complete: every function and executable byte accounted for; of "
+                f"{sum(f.values())} functions, {f['interpreted'] + f['verified']} interpreted and {f['verified']} "
+                "verified (see What maid knows)")
     if cov.get("sweep_cut"):
         return f"incomplete: the sweep was capped, {cov['sweep_cut']} executable bytes not reached"
     if data.get("status") == "unreadable":
         return "unreadable: no executable bytes found"
     return "incomplete" + (f" ({data['status']})" if data.get("status") in ("stalled", "timeout", "interrupted") else "")
+
+
+def _knowledge(data: dict) -> list[str]:
+    """The four grades (status.py): coverage is not correctness, so say how deep each part was read."""
+    k = data.get("knowledge")
+    if not k:
+        return []
+    f, r, d, b = k["functions"], k["regions"], k["data"], k["bytes"]
+    total = sum(b.values()) or 1
+    lines = ["## What maid knows", "",
+             "Coverage above counts what passed review. This counts how deep each part was read:", "",
+             "- **verified**: the model's reading was also checked deterministically against the code and held;",
+             "- **interpreted**: a model claim about what it does passed review (the cited lines exist and fit",
+             "  the claim), but nothing proved the reading right;",
+             "- **accounted for**: only structural facts the rules derived (location, calls, references);",
+             "  nobody interpreted it;",
+             "- **unresolved**: nothing about it passed review.", "",
+             "| status | functions | regions | data objects | executable bytes |", "|---|---|---|---|---|"]
+    for s in grades.ORDER:
+        lines.append(f"| {s} | {f[s]} | {r[s]} | {d[s]} | {b[s]} ({b[s] / total:.0%}) |")
+    return lines + [""]
+
+
+def _callgraph(data: dict) -> list[str]:
+    """What the call graph cannot see (callgraph.py); never presented as complete."""
+    g = data.get("callgraph")
+    if not g:
+        return []
+    lines = ["## Call graph limits", "",
+             "The call graph is built statically. Direct calls, imports and switch tables are resolved; vtable",
+             "slots and function-pointer tables give candidate targets that are not proven complete; a target",
+             "chosen at run time (a register, a structure field, an API looked up with GetProcAddress or dlsym,",
+             "code generated at run time) is unknown. Each such site is listed under its function.", "",
+             "| call and branch sites | count |", "|---|---|",
+             f"| resolved | {g['resolved']} |",
+             f"| candidate targets only | {g['candidates']} |",
+             f"| unresolved (target decided at run time) | {g['unresolved']} |",
+             f"| functions with an unresolved site | {g['funcs_with_unresolved']} |"]
+    if g.get("regions_with_unresolved"):
+        lines.append(f"| unresolved sites outside any function | {g['regions_with_unresolved']} |")
+    if g.get("in_library"):
+        lines.append(f"| unresolved or candidate sites in Go runtime or junk code (not listed) | {g['in_library']} |")
+    kinds = ", ".join(f"{k} {n}" for k, n in sorted((g.get("by_kind") or {}).items()))
+    if kinds:
+        lines += ["", f"By kind: {kinds}."]
+    lines += ["", "Code that is decrypted, unpacked or generated at run time, overlapping instructions and opaque",
+              "predicates are outside what a static sweep sees; a byte counted as covered may still hide them.", ""]
+    return lines
 
 
 def _blocked_lines(data: dict) -> list[str]:
@@ -152,14 +212,16 @@ def markdown(data: dict) -> str:
         "",
         "| measure | value |",
         "|---|---|",
-        f"| functions verified | {cov['functions_done']} / {cov['functions_total']} ({cov['function_ratio']:.0%}) |",
-        f"| executable bytes verified | {cov['bytes_done']} / {cov['exec_bytes']} ({cov['byte_ratio']:.0%}) |",
+        f"| functions that passed review | {cov['functions_done']} / {cov['functions_total']} ({cov['function_ratio']:.0%}) |",
+        f"| executable bytes that passed review | {cov['bytes_done']} / {cov['exec_bytes']} ({cov['byte_ratio']:.0%}) |",
         f"| inventory partitions exec bytes | {cov['inventory_bytes'] == cov['exec_bytes']} |",
         f"| catalogue tasks done | {', '.join(k for k, v in cov['catalog_done'].items() if v) or 'none'} |",
         f"| rollup done | {cov['rollup_done']} |",
         f"| blocked tasks | {len(cov['blocked'])} |",
         "",
         *_blocked_lines(data),
+        *_knowledge(data),
+        *_callgraph(data),
         "Every claim below passed the validator twice: when it was made, and again at review, where each",
         "cited record is also checked to still hash to its ID. Review then checks the task's scope and",
         "disassembly coverage" + (", and a model judged whether the cited lines support the claims it was asked about"
@@ -173,7 +235,10 @@ def markdown(data: dict) -> str:
             lines += ["", f"## {current}"]
         rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
         title = t["name"] or t["key"]
-        lines += ["", f"### {_md(title)}{rng} — {t['state']}"]
+        grade = f" · {t['grade']}" if t["kind"] in ("func", "region", "junk", "library", "data") else ""
+        open_ = [x for x in t.get("callsites", []) if x["status"] == "unresolved"]
+        edges = f" · {len(open_)} unresolved call site{'s' if len(open_) != 1 else ''}" if open_ else ""
+        lines += ["", f"### {_md(title)}{rng} — {t['state']}{grade}{edges}"]
         if t.get("degraded"):  # done without the model or without the entailment check (D1.3)
             lines.append(f"_Done in degraded mode: {'; '.join(t['degraded'])}._")
         if t["state"] != "done" and t["last_review"] and not t["last_review"].get("approved"):
@@ -183,6 +248,11 @@ def markdown(data: dict) -> str:
                          f"by {c.get('by', 'model')})_")
             for ci in c["cites"]:
                 lines.append(f"  - {_cite(ci)}")
+        for x in t.get("callsites", [])[:12]:
+            what = "target unknown" if x["status"] == "unresolved" else "candidate targets only"
+            lines.append(f"- _call site {x['addr']:#x} {_code(x['text'])}: {what} ({x['kind']}; {_md(x['detail'])})_")
+        if len(t.get("callsites", [])) > 12:
+            lines.append(f"- _and {len(t['callsites']) - 12} more call sites with unknown or candidate targets_")
         for c in t.get("disputed", []):
             why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
             on = f" (relied on {_code(c['judge_line'])})" if c.get("judge_line") else ""

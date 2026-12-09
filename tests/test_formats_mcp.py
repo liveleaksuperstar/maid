@@ -86,7 +86,7 @@ def test_mcp_end_to_end(tmp_path, monkeypatch, elf_pair):
     _, text = call(s, "maid_dissect", {"wait": True, "timeout": 120})
     assert json.loads(text)["status"] == "complete"
     _, text = call(s, "maid_report", {})
-    assert "fully dissected" in text
+    assert "coverage complete" in text and "## What maid knows" in text
     assert rpc(s, "nope")["error"]["code"] == -32601
 
 

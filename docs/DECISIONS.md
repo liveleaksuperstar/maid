@@ -807,6 +807,27 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   XOR, a decode): a constant in a string table or data dump alone no longer scores.
   Not done yet: knowledge-base and signature matches as library labels for C and C++ binaries.
 
+- **Coverage is not understanding (outside critique, 2026-12-08).** A reviewer pointed out that
+  "every executable byte accounted for" says nothing about whether each behaviour is understood,
+  that a real citation can carry a wrong reading, and that a static call graph cannot be complete.
+  Three changes. (1) Every function, region and data object gets one status (status.py):
+  unresolved (nothing passed review), accounted for (rules' structural facts only), interpreted
+  (a model reading passed review) or verified (every kept interpretive claim also passed a
+  deterministic check, `claim["check"]["result"] == "proved"`, the field agreed with the symbolic
+  checker's thread). The report's status line no longer says "fully dissected"; it says coverage
+  is complete and how many functions were interpreted and verified, and the coverage table says
+  "passed review" where it said "verified". (2) callgraph.py classifies every call site, and every
+  jump that leaves its function or has a computed target, as resolved, candidates (vtable slots,
+  function-pointer tables, including a table loaded into a register just before the call) or
+  unresolved (register, memory, or `dynamic api` in a function that calls GetProcAddress, dlsym
+  or a similar resolver). The report lists candidate and unresolved sites under their function and
+  counts them; README now says "direct-call graph" for the edge-recall numbers. Rules-only runs
+  grade every function "accounted for": the rules interpret nothing. (3) `--agents single` and
+  `maid compare-agents` (docs/AGENTS.md) measure the second opinion and the parallel roles
+  against one agent, with tokens, calls and seconds per purpose taken from the server's `usage`.
+  The status is kept apart from unresolved edges on purpose: folding them in would grade most C++
+  and malware functions unresolved and hide how much was read.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).
