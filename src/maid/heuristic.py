@@ -586,6 +586,8 @@ class HeuristicModel:
     def _keys(disp, recs):
         """Key-material candidates: cite the bytes and the instruction that loads them."""
         out = []
+        sig = next(((d["ev_id"], ln) for d in recs if d["tool"] == "sig.match"
+                    for ln in d["text"].splitlines()[1:] if "crypto" in ln.lower() or "<sig:" in ln), None)
         for r in recs:
             if r["tool"] != "crypto.keys":
                 continue
@@ -597,11 +599,16 @@ class HeuristicModel:
                              for ln in d["text"].splitlines() if ln.startswith(m[3] + ":")), None)
                 if load is None:
                     continue
-                out.append(_claim(f"{disp} loads data at {m[1]} in {m[2]} at {m[3]} (entropy {m[4]} bits per byte "
-                                  "over 32 bytes); next to the cipher constants it uses, this is a key material "
-                                  "candidate or ciphertext, in file byte order.", "hypothesis",
-                                  [_cite(r["ev_id"], line), _cite(load[0], load[1].split("  ;")[0], m[3])],
-                                  "low"))
+                cites = [_cite(r["ev_id"], line), _cite(load[0], load[1].split("  ;")[0], m[3])]
+                if sig:  # the constants that make it a cipher are cited, not only named (rule 8, review A3)
+                    out.append(_claim(f"{disp} loads data at {m[1]} in {m[2]} at {m[3]} (entropy {m[4]} bits per byte "
+                                      "over 32 bytes); next to the cipher constants it uses, this is a key material "
+                                      "candidate or ciphertext, in file byte order.", "hypothesis",
+                                      cites + [_cite(*sig)], "low"))
+                else:  # gathered for an RC4-like loop shape, which no record states: no cipher word
+                    out.append(_claim(f"{disp} loads data at {m[1]} in {m[2]} at {m[3]} (entropy {m[4]} bits per byte "
+                                      "over 32 bytes); this is a key material candidate, in file byte order.",
+                                      "hypothesis", cites, "low"))
         return out
 
     @staticmethod

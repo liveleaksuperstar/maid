@@ -34,6 +34,8 @@ def collect(con: sqlite3.Connection) -> dict:
         reviews = [m["body"] for m in th if m["kind"] == "review"]
         rule_bugs = [m["body"] for m in th if m["kind"] == "rejected" and m["body"].get("by") == "rules"
                      and m["body"].get("attempt") == t["attempts"]]
+        shown = [m["body"] for m in th if m["kind"] == "comment" and "shown" in m["body"]
+                 and m["body"].get("attempt") == t["attempts"]]
         why_blocked = [m["body"]["blocked"] for m in th if m["kind"] == "comment" and m["body"].get("blocked")]
         disputed = [m["body"]["claim"] for m in th
                     if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
@@ -54,6 +56,8 @@ def collect(con: sqlite3.Connection) -> dict:
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
                     "missing": t["payload"].get("missing") or [], "degraded": degraded,
+                    "shown": shown[-1]["shown"] if shown else None,
+                    "shown_insns": [shown[-1]["shown_insns"], shown[-1]["total_insns"]] if shown else None,
                     "rule_rejected": [{"claim": (b.get("claim") or {}).get("claim", "") if isinstance(b.get("claim"), dict)
                                        else str(b.get("claim", "")), "errors": b.get("errors", [])} for b in rule_bugs],
                     "blocked_reason": why_blocked[-1] if why_blocked and t["state"] == "blocked" else None,
@@ -78,9 +82,10 @@ def _status(data: dict, cov: dict) -> str:
         if not k:
             return "coverage complete: every function and executable byte passed review"
         f = k["functions"]
+        partly = f.get("partly interpreted", 0)
         return (f"coverage complete: every function and executable byte accounted for; of "
                 f"{sum(f.values())} functions, {f['interpreted'] + f['verified']} interpreted and {f['verified']} "
-                "verified (see What maid knows)")
+                "verified" + (f", {partly} partly interpreted" if partly else "") + " (see What maid knows)")
     if cov.get("sweep_cut"):
         return f"incomplete: the sweep was capped, {cov['sweep_cut']} executable bytes not reached"
     if data.get("status") == "unreadable":
@@ -91,6 +96,72 @@ def _status(data: dict, cov: dict) -> str:
 
 
 RULES_ONLY_KINDS = ("sweep", "strings", "imports", "data", "junk", "library")  # worker.RULES_ONLY
+
+
+SUMMARY_CLAIMS = 12  # model claims on the summary page
+
+
+def _summary(data: dict) -> list[str]:
+    """One page at the top (review U2): what the program does by its imports, the model's main
+    readings, anti-analysis findings, and what was not read. Every line is a claim below, cited."""
+    def first_cite(c):
+        ci = (c.get("cites") or [{}])[0]
+        return f" ([`{ci['ev']}`]({_ev_file(ci['ev'])}))" if ci.get("ev") else ""
+    caps = [c for t in data["tasks"] if t["kind"] == "imports" for c in t["claims"] if ", which suggests " in c["claim"]]
+    anti = [(t, c) for t in data["tasks"] for c in t["claims"] if "; this looks like " in c["claim"]]
+    model = [(t, c) for t in data["tasks"] if t["kind"] in ("func", "module", "special", "rollup", "triage")
+             for c in t["claims"] if c.get("by", "model") == "model" and c.get("kind") in grades.INTERPRETIVE
+             and c.get("judge") != "unjudged"]
+    model.sort(key=lambda tc: (tc[0]["kind"] != "rollup", tc[1].get("confidence") != "high", tc[0]["lo"] or 0))
+    k = (data.get("knowledge") or {}).get("functions") or {}
+    out = ["## Summary", ""]
+    out += ["What it can do, by the functions it imports:", ""] + (
+        [f"- {_md(c['claim'])}{first_cite(c)}" for c in caps] or ["- no capability-revealing imports"]) + [""]
+    if anti:
+        out += ["Anti-analysis checks the rules found:", ""]
+        out += [f"- {_md(c['claim'])}{first_cite(c)}" for _, c in anti[:8]]
+        out += ([f"- and {len(anti) - 8} more"] if len(anti) > 8 else []) + [""]
+    if model:
+        out += ["The model's readings (interpretations that passed review; see each function below):", ""]
+        out += [f"- {_md(c['claim'])} _({c['kind']}, {c.get('confidence', 'medium')})_{first_cite(c)}"
+                for _, c in model[:SUMMARY_CLAIMS]]
+        out += ([f"- and {len(model) - SUMMARY_CLAIMS} more in report-model.md"] if len(model) > SUMMARY_CLAIMS
+                else []) + [""]
+    else:
+        out += ["No model reading passed review in this run: every function below is described by the rules' "
+                "structural facts only.", ""]
+    if k:
+        gaps = [f"{k.get('unresolved', 0)} functions unresolved", f"{k.get('accounted for', 0)} with structural "
+                "facts only"] + ([f"{k['partly interpreted']} read only in part"] if k.get("partly interpreted") else [])
+        blocked = sum(1 for t in data["tasks"] if t["state"] == "blocked")
+        out += ["Not read: " + ", ".join(gaps) + (f", {blocked} tasks blocked" if blocked else "") + ".", ""]
+    return out
+
+
+def model_only(data: dict) -> str:
+    """The model's claims alone, by task: the view that the rules' many facts otherwise bury (U2)."""
+    lines = [f"# maid report, model claims only: {os.path.basename(data['binary']['path'] or '?')}", ""]
+    n = 0
+    for t in data["tasks"]:
+        mine = [c for c in t["claims"] if c.get("by", "model") == "model"]
+        gone = [c for c in t.get("disputed", []) if c.get("by", "model") == "model"]
+        if not mine and not gone:
+            continue
+        rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
+        lines += ["", f"## {t['kind']} {_md(t['name'] or t['key'])}{rng} · {t.get('grade', t['state'])}"]
+        for c in mine:
+            n += 1
+            mark = ", unjudged" if c.get("judge") == "unjudged" else ""
+            lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}{mark})_")
+            lines += [f"  - {_cite(ci)}" for ci in c["cites"]]
+        for c in gone:
+            lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'struck')})_")
+    if not n:
+        lines += ["", "The model wrote no claim that passed review in this run."]
+    return "\n".join(lines) + "\n"
+
+
+MOVED = ("imports", "strings", "region", "data")  # enumerations: their own files, linked from report.md (U2)
 
 
 def unjudged(data: dict) -> int:
@@ -136,12 +207,20 @@ def _knowledge(data: dict) -> list[str]:
              "- **verified**: the model's reading was also checked deterministically against the code and held;",
              "- **interpreted**: a model claim about what it does passed review (the cited lines exist and fit",
              "  the claim), but nothing proved the reading right;",
+             "- **partly interpreted**: as interpreted, but the model was shown less than "
+             f"{grades.PARTLY:.0%} of the function's",
+             "  instructions (it did not fit the prompt); its claims cover the part it saw;",
              "- **accounted for**: only structural facts the rules derived (location, calls, references);",
              "  nobody interpreted it;",
              "- **unresolved**: nothing about it passed review.", "",
              "| status | functions | regions | data objects | executable bytes |", "|---|---|---|---|---|"]
     for s in grades.ORDER:
         lines.append(f"| {s} | {f[s]} | {r[s]} | {d[s]} | {b[s]} ({b[s] / total:.0%}) |")
+    part = sorted((t for t in data["tasks"] if t.get("grade") == "partly interpreted"), key=lambda t: t["shown"])
+    if part:
+        lines += ["", "Functions the model read in part (share of instructions in its prompt):", ""]
+        lines += [f"- {_code(t['name'] or t['key'])} [{t['lo']:#x}, {t['hi']:#x}): {t['shown_insns'][0]} of "
+                  f"{t['shown_insns'][1]} instructions ({t['shown']:.0%})" for t in part]
     return lines + [""]
 
 
@@ -259,6 +338,7 @@ def markdown(data: dict) -> str:
         f"- status: **{_status(data, cov)}**",
         *_model_lines(data),
         "",
+        *_summary(data),
         "## Coverage",
         "",
         "| measure | value |",
@@ -287,6 +367,8 @@ def markdown(data: dict) -> str:
         rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
         title = t["name"] or t["key"]
         grade = f" · {t['grade']}" if t["kind"] in ("func", "region", "junk", "library", "data") else ""
+        if t.get("shown") is not None and t["shown"] < 1:
+            grade += f" ({t['shown']:.0%} shown to the model)"
         open_ = [x for x in t.get("callsites", []) if x["status"] == "unresolved"]
         edges = f" · {len(open_)} unresolved call site{'s' if len(open_) != 1 else ''}" if open_ else ""
         lines += ["", f"### {_md(title)}{rng} — {t['state']}{grade}{edges}"]
@@ -556,8 +638,20 @@ def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
     jp, mp = os.path.join(out_dir, "report.json"), os.path.join(out_dir, "report.md")
     with open(jp, "w") as f:
         json.dump({**data, "behaviour": behaviour(data)}, f, indent=2)
+    from .paging import sections
+    parts = []
+    for title, text in sections(markdown(data)):
+        if title in MOVED:
+            side = f"report-{title}.md"
+            with open(os.path.join(out_dir, side), "w") as f:
+                f.write(text + "\n")
+            n = sum(1 for ln in text.splitlines() if ln.startswith("- **"))
+            text = f"## {title}\n\n{n} claims, in [{side}]({side}) (citations link to the same evidence files)."
+        parts.append(text)
     with open(mp, "w") as f:
-        f.write(markdown(data))
+        f.write("\n".join(parts) + "\n")
+    with open(os.path.join(out_dir, "report-model.md"), "w") as f:
+        f.write(model_only(data))
     # One file per cited record, so every citation in the report opens the exact tool output.
     sha = data["binary"]["sha256"]
     store = EvidenceStore(con, sha or "")

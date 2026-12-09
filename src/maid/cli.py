@@ -149,7 +149,8 @@ def _depth_line(report_json: str) -> str:
         rep = json.load(f)
     k = (rep.get("knowledge") or {}).get("functions") or {}
     g = rep.get("callgraph") or {}
-    out = "functions: " + ", ".join(f"{k.get(s, 0)} {s}" for s in ("verified", "interpreted", "accounted for", "unresolved"))
+    out = "functions: " + ", ".join(f"{k.get(s, 0)} {s}" for s in ("verified", "interpreted", "partly interpreted", "accounted for", "unresolved")
+                                 if s != "partly interpreted" or k.get(s))
     if g:
         out += f" | call sites with a run-time target: {g.get('unresolved', 0)}, candidates only: {g.get('candidates', 0)}"
     return out

@@ -396,3 +396,124 @@ def test_xor_zeroing_is_not_cipher_work_but_xor_in_a_loop_is():
     loop = "; function f\n0x10: xor al, [rdi]\n0x12: inc rdi\n0x13: jne short 0x10\n0x15: ret"
     assert Val._grounds("f decrypts the buffer.", [rec(zero)], [{"ev": "e", "quote": "xor eax, eax"}])
     assert not Val._grounds("f decrypts the buffer.", [rec(loop)], [{"ev": "e", "quote": "xor al, [rdi]"}])
+
+
+@pytest.mark.parametrize("src", ["sample.c", "anti.c", "crypto.c", "hashes.c", "inject.c", "payloads.c",
+                                 "configs.c", "vm.c", "switch.c", "flow.c", "fields.c", "shared.c", "globals.c"])
+def test_the_rules_pass_their_own_validator_on_every_fixture(tmp_path, src):
+    """A validator rule written for the model must not reject the rules' own claims (review R4): a
+    rules-only run on each fixture ends complete with none rejected."""
+    import json
+    from maid.cli import main
+    if shutil.which(CC) is None:
+        pytest.skip(f"{CC} not available")
+    exe = str(tmp_path / "p")
+    r = subprocess.run([CC, "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", src)],
+                       capture_output=True)
+    if r.returncode:
+        pytest.skip(f"cannot build {src}: {r.stderr[:200]!r}")
+    subprocess.run(["strip", exe], check=True)
+    assert main(["run", exe, "--out", str(tmp_path / "o"), "--quiet"]) == 0
+    con = connect(str(tmp_path / "o" / "maid.db"))
+    bad = [json.loads(b) for (b,) in con.execute("SELECT body FROM thread WHERE kind='rejected'")]
+    bad = [(x["claim"].get("claim"), x["errors"]) for x in bad if x.get("by") == "rules"]
+    assert not bad, bad[:3]
+
+
+# ---------------------------------------------------------------- C1: how much of a function the model saw
+
+def test_share_shown_is_recorded_and_caps_the_grade(probe_bin, tmp_path, monkeypatch):
+    import json
+    from maid import agent
+    from maid.coordinator import Coordinator
+    from maid.heuristic import HeuristicModel
+    from maid.report import collect, markdown
+
+    class Reader(HeuristicModel):
+        name = "reader"
+
+        def act(self, messages, schema, ctx):
+            out = super().act(messages, schema, ctx)
+            if ctx.kinds != ("identity", "behavior", "data", "relation", "hypothesis") and ctx.task["kind"] == "func":
+                src = [c for c in out["claims"] if c["cites"]][:1]
+                out["claims"] = [dict(c, claim=f"{ctx.task['payload']['name']} does its work.", kind="behavior")
+                                 for c in src]
+            return out
+
+        def judge(self, claim, evidence):
+            return True
+
+    db = str(tmp_path / "m.db")
+    Coordinator(db, Binary(probe_bin), Reader(), timeout=120, critic="off", log=lambda *a: None).run()
+    con = connect(db)
+    shares = [json.loads(b)["shown"] for (b,) in con.execute("SELECT body FROM thread WHERE kind='comment'")
+              if '"shown"' in b]
+    assert shares and all(s == 1.0 for s in shares)  # small functions fit the prompt whole
+
+    # a prompt too small for the functions: the grade says so, and the report lists the share
+    monkeypatch.setattr(agent.shown_evidence, "__defaults__", (300,))
+    db2 = str(tmp_path / "m2.db")
+    Coordinator(db2, Binary(probe_bin), Reader(), timeout=120, critic="off", log=lambda *a: None).run()
+    data = collect(connect(db2))
+    part = [t for t in data["tasks"] if t.get("grade") == "partly interpreted"]
+    assert part and all(t["shown"] < 0.8 for t in part)
+    md = markdown(data)
+    assert "Functions the model read in part" in md and "shown to the model)" in md
+
+
+# ---------------------------------------------------------------- U1: the MCP report in pages
+
+def test_mcp_client_reaches_every_section_and_nothing_is_cut_silently(tmp_path, monkeypatch, probe_bin):
+    from maid import paging
+    from maid.mcp_server import Server
+    from maid.report import collect, markdown
+
+    monkeypatch.setattr(paging, "PAGE", 1500)  # a small page, so the probe's report spans many
+    monkeypatch.setenv("MAID_HOME", str(tmp_path / "home"))
+    s = Server()
+
+    def call(name, args):
+        r = s.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        return r["result"]["isError"], r["result"]["content"][0]["text"]
+    call("maid_open", {"path": probe_bin})
+    assert not call("maid_dissect", {"model": "heuristic", "wait": True})[0]
+    err, first = call("maid_report", {})
+    assert not err and "## Sections of this report" in first
+    table = first.split("## Sections of this report", 1)[1]
+    titles = [ln.split(" | ")[0][2:] for ln in table.splitlines() if ln.startswith("| ") and ln.endswith(" |")
+              and not ln.startswith("| section") and "---" not in ln]
+    full = paging.sections(markdown(collect(s.sessions[next(iter(s.sessions))].con)))
+    assert titles == [t for t, _ in full if t]
+    for t, want in full:
+        if not t:
+            continue
+        got, page = [], 1
+        while True:
+            err, text = call("maid_report", {"section": t, "page": page})
+            assert not err, text
+            body, foot = text.rsplit("\n\n[", 1)
+            got.append(body[body.index("\n") + 1:])  # inside the untrusted-data fence
+            if "end of section" in foot:
+                break
+            assert f"page {page} of" in foot and "ask for page" in foot
+            page += 1
+        assert "\n".join(got).replace("\n", "") == want.replace("\n", ""), t
+    err, text = call("maid_report", {"section": "no such section"})
+    assert err and "no such section" in text
+
+
+# ---------------------------------------------------------------- U2: a summary page, enumerations apart
+
+def test_report_opens_with_a_summary_and_moves_enumerations_out(probe_bin, tmp_path):
+    from maid.cli import main
+    out = tmp_path / "o"
+    assert main(["run", probe_bin, "--out", str(out), "--quiet"]) == 0
+    md = (out / "report.md").read_text()
+    assert md.index("## Summary") < md.index("## Coverage")
+    for kind in ("imports", "strings"):
+        side = out / f"report-{kind}.md"
+        assert side.exists() and f"[report-{kind}.md](report-{kind}.md)" in md
+        assert side.read_text().startswith(f"## {kind}")
+    assert "## func" in md  # the functions stay in the main report
+    model = (out / "report-model.md").read_text()
+    assert "model claims only" in model and "no claim that passed review" in model

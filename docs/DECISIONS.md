@@ -1069,6 +1069,33 @@ tests/test_fable_review.py.
   line, and commands that read a run (board, thread, evidence, report, story, feedback, payload,
   judgebench) refuse a missing database instead of creating an empty one. README's extras and
   accuracy numbers now match pyproject.toml and the regraded log.
+- **A1, the parts that are code.** `maid accuracy score` prints a 95% Wilson interval beside each
+  rate (the baseline's 37/52 is 58 to 82%, so most earlier differences between runs are within
+  noise), and a per-function measure: the share of tasks whose kept claims are all true (22 of 35
+  on the baseline bank). New log rows carry the interval. The rest of A1 (a graded full run at
+  HEAD, a held-out bench with a second grader, grading a sample of rule hypotheses, running
+  `compare-agents`) needs the GPU and a grader, and is for the PC.
+- **C1, how much of a function the model saw.** Each model step records which of the function's
+  instruction lines were in its prompt; the worker posts the share (seen, total) for the attempt.
+  A function whose share is under 80% is graded "partly interpreted", a fifth grade between
+  interpreted and accounted for, and the report lists each such function with its share and
+  marks the share on its heading. Splitting long functions into chunk tasks is the fuller fix and
+  is separate work.
+- **U1, MCP report paging.** `maid_report` and `maid_story` take `section` and `page`. A report
+  longer than one page (50,000 characters) comes first as its opening, its summary sections and a
+  table of every section with its size, then any section by name, page by page; a test walks every
+  section of a run and gets every byte back. Any other text result over the limit now ends with a
+  note saying how much was cut.
+- **U2, a summary page.** The report opens with a Summary: capabilities from the imports (the
+  rules' cited "which suggests" claims), anti-analysis findings, the model's main readings (the
+  rollup first, then high confidence), and what was not read. The enumerations (imports, strings,
+  regions, data) move to report-<kind>.md, linked from report.md; MCP and report.json keep
+  everything. report-model.md lists the model's claims alone, kept and struck.
+- **A key-material claim names a cipher only when it cites one.** The rules said "next to the
+  cipher constants it uses" while citing only the load and the bytes; with rule 8 on cited lines
+  that was rejected (26 times on the static C++ program, 8 on /bin/ls). It now cites the signature
+  line, and when the candidates were gathered for an RC4-like loop shape, which no record states,
+  it says "key material candidate" without the cipher word.
 
 ## Open items
 

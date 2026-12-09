@@ -140,7 +140,8 @@ def test_the_committed_bank_scores_as_graded():
     s = accuracy.score(rows)
     assert (s["graded"], s["true"], s["kept"], s["kept_true"]) == (100, 60, 52, 37)
     assert (s["false_caught"], s["true_lost"]) == (25, 23)
-    assert "| 37/52 (71%) | 15 |" in accuracy.log_row(s, "baseline", "qwen3.5-4b", "combo", "2026-12-08")
+    assert "| 37/52 (71%, 58-82%) | 15 |" in accuracy.log_row(s, "baseline", "qwen3.5-4b", "combo", "2026-12-08")
+    assert s["kept_true_ci"] == (0.577, 0.817)  # the 95% Wilson interval (review A1)
 
 
 class _DisputeAll:

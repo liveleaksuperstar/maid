@@ -207,6 +207,15 @@ class Worker(threading.Thread):
                     self.errors.append(f"task {task['id']}: could not give it back: {e2!r}")
         con.close()
 
+    def _post_shown(self, board: Board, task: dict, shown: set) -> None:
+        """How much of the function the model saw: instructions whose line was in its prompt (C1)."""
+        total = {i.addr for i in self.binary.decode(task["lo"], task["hi"])}
+        if not total:
+            return
+        seen = len(shown & total)
+        board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "shown": round(seen / len(total), 3),
+                                                      "shown_insns": seen, "total_insns": len(total)})
+
     def _review_failed(self, board: Board, task: dict, e: Exception, trace: str) -> None:
         """A review that raised: give the task back to the review queue at once, and after
         REVIEW_FAILURES failures on the same attempt, Block it with the error as the reason. It used
@@ -258,6 +267,8 @@ class Worker(threading.Thread):
                     [c["claim"] for c in res.accepted], task["lo"], task["hi"], derived_from=cites))
                 ctx.notes_cited = True
             more = self._interpret(board, task, ctx, model, validator, beat)
+            if task["kind"] == "func" and more.steps:
+                self._post_shown(board, task, more.shown)
             seen = {c["claim"] for c in res.accepted}
             res.accepted += [c for c in more.accepted if c["claim"] not in seen]
             res.rejected += more.rejected

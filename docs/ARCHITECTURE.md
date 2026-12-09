@@ -35,7 +35,7 @@ Three ideas shape the design:
                Coverage (coverage.py)    Verifier (verify.py) + judge model
                      │
                      ▼
-               Report (report.py): report.md, report.json, evidence/
+               Report (report.py): report.md (+ report-*.md), report.json, evidence/
                Story (story.py): story.md, story.json
 ```
 
@@ -572,7 +572,7 @@ tests/test_memory_safety.py enforces all of this.
 | status.py | how deep each function, region and data object was read: verified, interpreted, accounted for, unresolved |
 | agentsbench.py | single agent against multi-agent: the same binary run both ways, cost and accuracy side by side |
 | callgraph.py | call and branch sites by how well their target is known: resolved, candidates, unresolved |
-| report.py | Markdown and JSON report, shared structures, checks, call ranks |
+| report.py | Markdown and JSON report: a summary page, the enumerations (imports, strings, regions, data) in their own files, a model-claims-only view, shared structures, checks, call ranks |
 | story.py | the story: verified claims told as a timeline from the entry point, tagged by what they do |
 | diff.py | diff mode: functions of two runs matched, and only what changed, cited on each side |
 | evaluate.py, fieldcheck.py | scoring against answer keys and DWARF |
@@ -580,6 +580,7 @@ tests/test_memory_safety.py enforces all of this.
 | schemacheck.py | checks each model reply against the JSON schema it was asked for |
 | gguf.py | reads a GGUF header: attention layout and tensor sizes, to size a model for `maid serve` |
 | mcp_server.py | MCP server |
+| paging.py | the report and story in sections and pages for MCP clients, never cut silently |
 | cli.py | command line |
 
 Every design decision and the measurements behind it are in [DECISIONS.md](DECISIONS.md).
