@@ -994,6 +994,22 @@ passes maid's action schema). Loading a real model is one test, run with MAID_ML
 The reference PC's card is an RX 7600 (gfx1102, 8 GiB, as check_env.py reports it), not an
 RX 7600 XT (a 16 GB card); the docs said XT and now say RX 7600.
 
+## Accuracy: measure the gate before adding to it (2026-12-09)
+
+Two graded full runs on main 2fccb41 (4B: 39/45 kept claims true, 70/100 raw; 9B: 64/68 and
+89/100) and a look at the four 4B banks together changed what the accuracy work should assume.
+The judge's verdict ranks true above false with AUROC 0.65, about what the claim's word count
+gives (0.62); a struck claim is true half the time; the gate discards 44% of the 4B's true claims.
+The samples a combo run yields (45 to 70 kept claims) cannot separate rates 5 points apart, so
+earlier rows of the accuracy log differ by noise.
+
+Decisions: every rate is reported with an interval that resamples functions (accstats.py); a
+gate change is judged by the paired comparison on replayed claims; a new signal must beat AUROC
+0.70 on a split by function or program before it goes into review; numbers for "a program maid
+has not seen" come from bench/heldout, which is kept out of tests and tuning. Not done: no change
+to the judge, validator or prompts was made on the strength of these numbers, because the same
+numbers say a run on combo could not confirm it. Details in docs/ACCURACY.md.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

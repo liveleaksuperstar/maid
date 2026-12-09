@@ -566,6 +566,7 @@ tests/test_memory_safety.py enforces all of this.
 | symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
 | claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
+| accstats.py | how sure the accuracy numbers are: intervals that resample functions, paired and unpaired comparisons, AUROC of a per-claim score, splits without leaks, sample sizes, grader agreement |
 | selfplay.py, selfplay_gen.py | self-play: generated programs with answer keys, and the grader that marks claims against them ([SELFPLAY.md](SELFPLAY.md)) |
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |

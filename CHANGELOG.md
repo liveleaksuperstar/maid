@@ -13,6 +13,18 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   `pip install 'maid[mlx]'`), with JSON-schema constrained output through llguidance, under the
   same memory budget and cap as llama-server.
 
+- `maid accuracy score` prints a Wilson interval and a function-resampled interval beside the
+  kept truth rate, the share of true claims the gate kept, the share of functions whose kept claims
+  are all true, and the rate by kind, task and claim length. New actions: `compare` (two gates on
+  the same claims, or two runs), `signals` (AUROC and risk against coverage of any per-claim
+  score), `split` (calibration and test halves that share no function or text), `graders`
+  (agreement of two gradings), `plan` (graded claims a target needs).
+- Two graded runs on today's code: the 4B (39 of 45 kept claims true) and the 9B (64 of 68).
+- `bench/probe/`: activation dump and linear truth-probe fit for the 4B (needs torch on the GPU
+  machine; not yet run). `bench/heldout/`: four programs nothing in maid was tuned on.
+- `MAID_MAX_CLAIM_WORDS=N` (an experiment, off by default): a model claim of more than N words is
+  sent back once to be cut to one fact.
+
 ### Changed
 
 - Every model reply is checked against the JSON schema it was asked for (schemacheck.py); one
