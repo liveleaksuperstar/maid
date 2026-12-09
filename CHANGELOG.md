@@ -1,0 +1,85 @@
+# Changelog
+
+All notable changes to maid. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and versions follow [Semantic Versioning](https://semver.org/); before 1.0, a minor version may
+change the command line, the report format or the database schema. Every design decision and the
+measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
+
+## [Unreleased]
+
+## [0.1.0] - unreleased draft
+
+The first release. Static analysis only: maid never runs the file it analyses.
+
+### Dissection
+
+- A kanban board of tasks (triage, sweep, strings, imports, one task per function, data
+  objects, flows, interpreters, specialists, rollup) worked by workers with fixed roles,
+  leased so two workers never hold one task, and a coordinator that stops only when a coverage
+  rule in code holds: every function, every executable byte and every referenced global has
+  been accounted for.
+- Formats: PE, ELF, Mach-O (thin and fat) and COFF objects, x86 and x86-64; inflated files are
+  cut at their padding; stripped Go binaries get names from the pclntab, with the Go runtime and
+  standard library grouped into a few tasks.
+- Call graph with function-pointer tables, C++ virtual calls and switch jump tables; branch
+  logic from a control-flow view; structure fields pooled across functions; Itanium and MSVC
+  C++ demangling in pure Python.
+- Malware triage: anti-analysis checks ranked by distance from the entry point, checks that end
+  the program, XOR decode loops, API hashing, stack strings, crypto constants and key-material
+  candidates, packer signatures, and a static benchmark against family write-ups (`maid bench`).
+
+### Claims and checking
+
+- Every claim cites evidence records by ID with an exact quote; a validator checks each quote,
+  address and name against the record, twice (when the claim is made and at review).
+- Rules write the mechanical claims; the model only interprets. A second model can judge the
+  interpretive claims (`--judge-endpoint`), with `--judge-votes N`; an adversarial critic and
+  specialist reviewers (crypto, network, vulnerability, anti-analysis) can downgrade them.
+- A ledger keeps refuted claims refuted unless new evidence reopens them; a local knowledge base
+  of known functions can name library code, or abstain.
+- Disassembly notes for the small model: stack canaries, import roles and argument order,
+  arithmetic idioms, decimal values of immediates.
+- `maid accuracy sheet|score|replay` measures how many kept claims are true, against graded
+  banks in `bench/accuracy/`; the log is [docs/ACCURACY.md](docs/ACCURACY.md).
+- `maid judgebench` plants validator-passing false claims to measure the judge.
+
+### Reports and interfaces
+
+- `report.md` and `report.json`, with every citation linked to the evidence file behind it.
+- `maid story`: the run as a timeline from the entry point, each step a verified claim.
+- `maid diff`: two builds or two samples, functions matched and only the claims that changed.
+- `maid feedback`: an analyst marks claims right or wrong (CLI, Ghidra or proposed over MCP);
+  verdicts change the report, the ledger, the knowledge base and the accuracy grades.
+- `maid mcp`: an MCP server over stdio; the repository is also a Claude Code plugin.
+- Ghidra scripts to import a report and to export Ghidra's decompiled C as evidence.
+
+### Running it
+
+- `maid serve` starts llama-server only if the model fits in memory (Apple Silicon unified
+  memory or discrete-GPU VRAM), under a memory cap.
+- Graceful recovery: model outages wait and retry or fall back to a second endpoint, crashed
+  workers release their leases, and a killed run continues with `--resume`.
+- `maid run --procs N` runs function workers as separate processes.
+- `maid doctor` checks Python, dependencies, tools, the state folder and the audit log.
+- `maid --version`; output piped into `head` no longer ends in a traceback.
+
+### Safety
+
+- Memory-safe parsing: pure-Python ELF and PE parsers and a Rust x86 decoder; no C
+  disassembler, no ctypes or cffi (enforced by `tests/test_memory_safety.py`).
+- Text from the sample is fenced as data in every prompt and inert in the report; names from the
+  sample cannot forge evidence.
+- User-only actions (a remote model endpoint, analyst verdicts) need a code typed on the
+  controlling terminal or a signed one-use grant, and are written to a hash-chained audit log.
+- Caps on sections, symbols, memory and MCP requests, so a crafted file fails with an error
+  instead of exhausting the machine.
+
+### Packaging
+
+- `pip install .` builds a wheel with the `maid` command; the source distribution carries the
+  tests, docs, Ghidra scripts, Claude Code plugin and accuracy banks. `requirements.lock` pins
+  every dependency by hash.
+- Apache-2.0 license text in `LICENSE`.
+
+[Unreleased]: https://github.com/liveleaksuperstar/maid/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/liveleaksuperstar/maid/releases/tag/v0.1.0

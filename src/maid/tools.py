@@ -571,10 +571,12 @@ class Tools:
             raise ToolError(f"{dispatch:#x} is not the dispatch jump of an interpreter maid recognised")
         fetch = self.b.decode(it.fetch, it.fetch + 16)[0]
         lines = [f"; interpreter in {it.func}: fetch {it.fetch:#x}: {fetch.text}; dispatch {dispatch:#x} through the "
-                 f"table at {it.table:#x}, {len(it.targets)} cases, bytecode pointer {it.pc}"]
+                 f"table at {it.table:#x}, {len(it.targets)} cases, bytecode pointer {it.pc}"
+                 + (f"; the opcode is the table index + {it.bias} (the code subtracts {it.bias} before indexing; "
+                    f"opcodes below {it.bias:#04x} take the default case)" if it.bias else "")]
         seen: dict[int, list[int]] = {}
-        for op, t in enumerate(it.targets):
-            seen.setdefault(t, []).append(op)
+        for i, t in enumerate(it.targets):
+            seen.setdefault(t, []).append(i + it.bias)
         rows = []
         for t, ops in list(seen.items())[:vm.MAX_HANDLERS]:
             f = function_at(self.b, t)

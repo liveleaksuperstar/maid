@@ -815,6 +815,13 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   cites an instruction, plus a claim in the same task showing data being worked on (a loop, an
   XOR, a decode): a constant in a string table or data dump alone no longer scores.
   Not done yet: knowledge-base and signature matches as library labels for C and C++ binaries.
+- **Rule fixes from self-play.** Grading the rules' own claims on generated programs found two
+  bugs. The interpreter rule numbered handlers by table index, but a switch whose lowest opcode is
+  K is compiled with `sub eax, K` (or `dec`, `add -K`, `lea r, [rax-K]`) ahead of the bounds check,
+  so every opcode was off by K; `vm.py` now reads that bias and `vm.handlers` labels the real
+  opcodes. The XOR-loop rule took `xor r10, -2` (index arithmetic in clang's unrolled string
+  reverse) for decoding; the XOR must now change the byte that is loaded and stored back. Rule
+  claims on 180 generated builds: 0 graded false, from 10.
 
 - **Payload decryption without running the sample.** Loaders keep their second stage encrypted
   in a resource, the overlay or a data blob, and their C2 addresses behind a decode loop.
