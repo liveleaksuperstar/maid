@@ -152,6 +152,14 @@ calls leave the schema and the model must submit claims (the stall breaker). Bef
 only narrate a single instruction, and moves a cite whose quote sits in a different record of
 the task's working set to that record.
 
+With `--author-votes N` (default 1), a step that answers with claims is asked N - 1 more times
+at temperature 0.7 with other seeds, and a behaviour, identity or hypothesis claim goes on to the
+validator only if at least half the answers make it (same roles about the same functions, or the
+same words and numbers); see vote.py. When a decompiler export was imported (`--decompiled`, made
+by `integrations/ghidra/maid_decompile.py`), a function task shows the function's pseudo-C first,
+pinned with its disassembly pages (at most 5,000 characters of C), with a note that the C is for
+reading and the disassembly is for citing.
+
 ## The validator
 
 validator.py checks each claim:
@@ -166,7 +174,7 @@ validator.py checks each claim:
 | 5 | an `identity` claim needs a signature or knowledge-base match (or cites a verified identity note), or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
 | 6 | bindings: "X at 0xADDR" needs X on the cited line for 0xADDR, and "calls X" needs a cited call or jump line naming X |
 | 7 | readings: a claim naming fs:[0x28] calls it the stack canary; "is not called" cites an `xrefs.to` with no references (pointers in data count); "makes no calls" cites code without calls; "the first argument (rsi)" names an ordinal its register can have |
-| 8 | grounds: a behaviour or hypothesis claim that gives code a role (prints, network, cipher, debugger check, password check, runs a command) cites the call, string or signature that shows it |
+| 8 | roles (purpose.py): a claim of any kind but `data` that gives code a role names one from a fixed list of 27 (printer, network, cipher, hash, check, dispatcher, wrapper, launcher, anti-debug, ...) and cites what that role needs, on a line it quotes, in the cited code of the function the role is about, or in a signature, proven fact or verified note; cipher and hash work also needs a loop; a purpose phrase outside the list ("a status mechanism") and intent ("defensive programming", "malicious") are refused |
 
 ## Verification and the judge
 
@@ -551,6 +559,8 @@ tests/test_memory_safety.py enforces all of this.
 | agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
 | llm.py | model backends, retries, fallback |
 | validator.py | citation rules |
+| purpose.py | rule 8: the fixed list of roles a claim may give code, the evidence each needs, and the same list for the prompt |
+| vote.py | self-consistency voting for the writer (`--author-votes N`): an interpretive claim stays only if most samples make it |
 | board.py | the kanban board |
 | ledger.py | refuted claims and the hypothesis lifecycle |
 | flow.py | input sources followed to sinks across calls |

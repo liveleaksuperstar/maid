@@ -206,16 +206,17 @@ class OpenAICompatModel:
         return n if isinstance(n, int) and not isinstance(n, bool) and 0 < n <= 64 else None
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
-              kind: str = "act", meta: dict | None = None, purpose: str = "author") -> dict:
+              kind: str = "act", meta: dict | None = None, purpose: str = "author", seed: int | None = None,
+              temperature: float | None = None) -> dict:
         body = {
             "model": self.model,
             "messages": messages,
-            "temperature": self.temperature,
+            "temperature": self.temperature if temperature is None else temperature,
             "max_tokens": max_tokens or self.max_tokens,
             "response_format": {"type": "json_schema", "json_schema": {"name": "step", "strict": True,
                                                                         "schema": schema}},
             "chat_template_kwargs": {"enable_thinking": False},
-            "seed": self.seed,
+            "seed": self.seed if seed is None else seed,
             "cache_prompt": True,  # llama-server reuses the KV cache for the prompt's unchanged prefix (M2.3)
         }
         try:
@@ -228,7 +229,7 @@ class OpenAICompatModel:
                 budget = body["max_tokens"]
                 if retry:  # a cut-off reply is never valid JSON: ask once more with twice the room
                     return self._chat(messages, schema, max_tokens=2 * budget, retry=False, kind=kind, meta=meta,
-                                      purpose=purpose)
+                                      purpose=purpose, seed=seed, temperature=temperature)
                 raise ModelError(f"model reply cut off at {budget} tokens")
             out = json.loads(choice["message"]["content"])
         except (requests.RequestException, KeyError, IndexError, ValueError) as e:
@@ -238,7 +239,9 @@ class OpenAICompatModel:
         problem = schemacheck.check(out, schema)
         if problem:  # a server that ignores response_format (mlx_lm.server, Ollama's MLX engine) gets here
             raise ModelError(f"model reply breaks the schema: {problem[:200]}")
-        record(kind, messages, schema, out, {"model": self.model, "seed": self.seed, **(meta or {})})
+        record(kind, messages, schema, out, {"model": self.model, "seed": self.seed if seed is None else seed,
+                                             **({"temperature": temperature} if temperature is not None else {}),
+                                             **(meta or {})})
         return out
 
     def _count(self, purpose: str, reply: Any, seconds: float) -> None:
@@ -271,10 +274,17 @@ class OpenAICompatModel:
             time.sleep(delay)
         raise ModelUnavailable(f"model server {self.base_url} unavailable: {last}")
 
-    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None, seed: int | None = None,
+            temperature: float | None = None) -> dict:
+        """One writer step. seed and temperature override the model's own for this call only
+        (self-consistency samples, vote.py); the defaults keep a run repeatable."""
         task = getattr(ctx, "task", None)
         kind = task.get("kind") if isinstance(task, dict) else None
         # summaries over other tasks' notes are the decomposition's own cost: counted apart
+        if seed is not None:  # a self-consistency sample (vote.py): straight to JSON, its own seed and temperature
+            return self._chat(messages, schema, purpose="vote", seed=seed, temperature=temperature,
+                              meta={"task": task.get("id"), "attempt": task.get("attempts")}
+                              if isinstance(task, dict) else None)
         purpose = "summary" if kind in SUMMARY_KINDS else "author"
         meta = {"task": task.get("id"), "attempt": task.get("attempts")} if isinstance(task, dict) else None
         if self.reason_first and len(messages) == 2:  # a step, not a repair round (that carries its claim)
@@ -409,7 +419,7 @@ class FallbackModel:
         why = [m.reachable() for m in self.models if hasattr(m, "reachable")]
         return None if not why or any(w is None for w in why) else "; ".join(why)
 
-    def _call(self, method: str, *args):
+    def _call(self, method: str, *args, **kw):
         err: ModelUnavailable | None = None
         now = time.time()
         with self.lock:  # other workers' threads write `down` under the lock (P3)
@@ -417,7 +427,7 @@ class FallbackModel:
         order = [k for k in range(len(self.models)) if down.get(k, 0) <= now] or list(range(len(self.models)))
         for k in order:
             try:
-                out = getattr(self.models[k], method)(*args)
+                out = getattr(self.models[k], method)(*args, **kw)
             except ModelUnavailable as e:
                 with self.lock:
                     self.down[k] = time.time() + self.cooldown
@@ -429,8 +439,8 @@ class FallbackModel:
             return out
         raise err or ModelUnavailable("no model answered")
 
-    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
-        return self._call("act", messages, schema, ctx)
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None, **sampling) -> dict:
+        return self._call("act", messages, schema, ctx, **sampling)
 
     def judge(self, claim: dict, evidence: list[str]) -> bool | None:
         return self._call("judge", claim, evidence)

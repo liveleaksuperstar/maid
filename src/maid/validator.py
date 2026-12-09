@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from . import sigs
+from . import purpose, sigs
 from .capabilities import CAPABILITIES
 from .evidence import EvidenceStore
 from .glosses import CANARY_RE
@@ -363,8 +363,8 @@ class Validator:
 
         errors += self._bindings(text, recs)  # rule 6
         errors += self._readings(text, recs)  # rule 7
-        if claim.get("kind") in ("behavior", "hypothesis", "identity"):  # identity too: "is a password check"
-            errors += self._grounds(text, recs, claim["cites"])  # rule 8
+        if claim.get("kind") != "data":
+            errors += purpose.check(claim, recs)  # rule 8: a role from the fixed list, with its evidence
         if errors:
             return Verdict(False, claim, errors)
 

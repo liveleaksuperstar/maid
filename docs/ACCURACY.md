@@ -392,6 +392,62 @@ Details in [CALIBRATION.md](CALIBRATION.md).
    true" (claims mode), which needs about 160 kept calibration claims or a stronger score.
 3. Reason first, then JSON (`--reason-first`, off): needs a new run and a graded sample.
 
+## Iteration 6: a fixed list of roles, voting, and pseudo-C
+
+Purpose claims are still the largest group of false claims a reader is left with. Three changes
+aim at them (Heather approved them on 2026-12-09); only the first can be measured without a GPU.
+
+1. **A fixed list of roles** (`src/maid/purpose.py`, validator rule 8). A claim may give code a
+   role only from a list of 27 (printer, network, exfiltration, cipher, hash, check, password,
+   dispatcher, wrapper, launcher, anti-debug, anti-vm, anti-analysis, timing, file, injection,
+   loader, keylogger, screen-capture, persistence, credential-theft, allocator, copy, lookup,
+   parser, driver), each with the evidence it needs. The evidence must be on a line the claim
+   quotes, in the cited code of the function the role is about (the claim's first-named function
+   or the last one named before the role word, so "calls sub_1290 (VM check)" rests on sub_1290's
+   code), or in a record that states a verified conclusion (a signature match, a proven fact, a
+   verified note). A word elsewhere in a long record no longer counts for a role about another
+   function, and `xor eax, eax` is not cipher work. Cipher, hash and parser roles also need a
+   loop in that code unless a signature names the algorithm. A purpose phrase whose head names
+   no listed role ("a conditional logging or status check mechanism" passes only for its roles;
+   "a bootstrap telemetry mechanism" is refused) and words of intent ("defensive programming",
+   "malicious", "ransomware") are refused. Rule 8 now covers identity, relation and hypothesis
+   claims too, not only behaviour and hypothesis. Role words inside names (`runtime.parsedebugvars`,
+   `internal/godebug.lookup`) and quoted strings are not roles. The same list, with what each
+   role needs, is in the writer's prompt for function, module, flow and rollup tasks.
+2. **Self-consistency voting** (`src/maid/vote.py`, `--author-votes N`). A claim batch is asked
+   for N - 1 more times at temperature 0.7 with other seeds; an interpretive claim goes on only if
+   at least half the batches make it. Writer side: needs a run.
+3. **Pseudo-C first** (`--decompiled`, made by `integrations/ghidra/maid_decompile.py`). The
+   function's decompiled C is pinned ahead of its disassembly (5,000 characters at most) with a
+   note that C is for reading and disassembly for citing; rule 5d still downgrades a claim that
+   cites the C alone for an address or string. Writer side: needs a run.
+
+Replay without a model (validator with symbolic checks, recorded judge), at main 2fccb41 and with
+the role list:
+
+| bank | kept true, before | kept true, after | false kept | false struck | true struck |
+|---|---|---|---|---|---|
+| baseline | 36/45 (80%) | 35/44 (80%) | 9 to 9 | 31/40 both | 24/60 to 25/60 |
+| PR 27 | 42/46 (91%) | 41/44 (93%) | 4 to 3 | 25/29 to 26/29 | 29/71 to 30/71 |
+| iteration 2 | 48/57 (84%) | 48/54 (89%) | 9 to 6 | 20/29 to 23/29 | 16/64 both |
+| all three | 126/148 (85.1%) | 124/142 (87.3%) | 22 to 18 | 76/98 to 80/98 | 69/195 to 71/195 |
+
+Caught: "a multi-stage validation or challenge sequence" for main (it calls eleven fixtures and
+sums their results), "defensive programming" for a compiler canary, "the password verification
+fails" for a module claim with no compare cited, and "orchestrates ... sub_14ac to validate" for a
+list walk. Lost: "used as a guard or initialization step" (cites only an xref), and "acts as a
+dispatcher calling the specific hash implementations" (three calls in a row, which the list calls
+a driver).
+
+These banks are in-sample: I read their false claims before writing the list, so the replay
+overstates the gain. The held-out checks were on what the rules write: rules-only runs on 20
+builds of ten fixture programs (gcc -O0 and -O2), `ls`, `sort` and `base64`, and the test suite's
+Go, PE and Mach-O programs. The role list rejects none of the rules' own claims there (the first
+version rejected Go runtime names such as `runtime.parsedebugvars` as parser roles and the junk
+rule's "stalls analysis" as a timing role; both fixed). The two writer-side changes and the role
+list's effect on what the writer says need a GPU run and a newly graded sample (see the GPU runs
+in docs/DECISIONS.md, "Purpose claims").
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
@@ -418,5 +474,10 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-09 | replay on the baseline bank: blind role questions (validator, symbolic, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/44 (82%) | 8 | 60/100 (60%) | 32/40 | 24/60 |
 | 2026-12-09 | held-out functions, 8 splits pooled: calibrated keep, functions mode 80% (review alone: 278/332) | qwen3.5-4b Q4_K_M | combo (42 functions) | 201/237 (85%) | 36 | - | - | - |
 | 2026-12-09 | held-out functions, 8 splits pooled: calibrated keep, functions mode 90% | qwen3.5-4b Q4_K_M | combo (42 functions) | 96/109 (88%) | 13 | - | - | - |
+| 2026-12-09 | size run at 2fccb41, graded blind to model (interval 75 to 97%) | qwen3.5-4b Q4_K_M | combo (42 functions) | 39/45 (87%) | 6 | 70/100 (70%) | 24/30 | 31/70 |
+| 2026-12-09 | size run at 2fccb41, graded blind to model (interval 87 to 100%) | qwen3.5-9b | combo (42 functions) | 64/68 (94%) | 4 | 89/100 (89%) | 7/11 | 25/89 |
+| 2026-12-09 | replay on the baseline bank: role list (rule 8 v2; validator, symbolic checks, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 35/44 (80%) | 9 | 60/100 (60%) | 31/40 | 25/60 |
+| 2026-12-09 | replay on the PR 27 bank: role list (rule 8 v2; validator, symbolic checks, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 41/44 (93%) | 3 | 71/100 (71%) | 26/29 | 30/71 |
+| 2026-12-09 | replay on the iteration 2 bank: role list (rule 8 v2; validator, symbolic checks, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 48/54 (89%) | 6 | 64/93 (69%) | 23/29 | 16/64 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.

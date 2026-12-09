@@ -17,6 +17,14 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   with a stated guarantee on held-out graded claims (docs/CALIBRATION.md).
 - `--reason-first`: the author reasons in plain text before writing each JSON step.
 
+- `--author-votes N`: self-consistency voting for the writer. Each claim batch is asked for N - 1
+  more times at a higher temperature; a behaviour, identity or hypothesis claim is kept only if at
+  least half the answers make it. Default 1.
+- `integrations/ghidra/maid_decompile.py`: runs Ghidra headless and writes the `--decompiled`
+  export, with clear exit codes when Ghidra or Java is missing or Ghidra fails.
+- `bench/selfplay/selfplay.py --runs NAME` for A/B arms, `run --decompile`, and a "role claims" line
+  in `grade`.
+
 - `maid serve --engine mlx`: maid's own MLX server for Apple Silicon (`python -m maidmlx`,
   `pip install 'maid[mlx]'`), with JSON-schema constrained output through llguidance, under the
   same memory budget and cap as llama-server.
@@ -34,6 +42,12 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   sent back once to be cut to one fact.
 
 ### Changed
+
+- Validator rule 8 uses a fixed list of 27 roles, each with the evidence it needs (purpose.py). The
+  evidence must be on a quoted line, in the cited code of the function the role is about, or in a
+  verified record. The rule now applies to identity and relation claims too, and refuses purpose
+  phrases outside the list and words of intent. The writer's prompt lists the same roles.
+- A function's decompiled C, when imported, is shown first and pinned with its disassembly.
 
 - Every model reply is checked against the JSON schema it was asked for (schemacheck.py); one
   that breaks it is a bad reply, as one that does not parse already was. Servers that accept

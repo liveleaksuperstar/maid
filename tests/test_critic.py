@@ -20,8 +20,8 @@ class Claimant(HeuristicModel):
         out = super().act(messages, schema, ctx)
         if ctx.kinds != ("identity", "behavior", "data", "relation", "hypothesis") and ctx.task["kind"] == "func":
             src = [c for c in out["claims"] if c["cites"]][:1]
-            word = "hash" if ctx.task["id"] % 2 == 0 else "parser"  # by task, not address: clang aligns every function to 16
-            out["claims"] = [dict(c, claim=f"{ctx.task['payload']['name']} is a {word} routine.", kind="behavior",
+            word = "counting" if ctx.task["id"] % 2 == 0 else "summing"  # by task (clang aligns to 16); no role words
+            out["claims"] = [dict(c, claim=f"{ctx.task['payload']['name']} is a {word} loop.", kind="behavior",
                                   confidence="high") for c in src]
         return out
 
@@ -37,7 +37,7 @@ class Claimant(HeuristicModel):
             self.challenged.append(text)
             return {"alternative": "a plain memory copy", "check": {"tool": "xrefs.to", "args": {"addr": "0x0"}}}
         self.checks.append("xrefs.to" in text or "failed" in text)
-        return {"verdict": "alternative" if "a hash routine" in text else "claim"}
+        return {"verdict": "alternative" if "a counting loop" in text else "claim"}
 
 
 def test_critic_refutes_what_the_check_contradicts(elf_pair, tmp_path):
@@ -49,13 +49,13 @@ def test_critic_refutes_what_the_check_contradicts(elf_pair, tmp_path):
     assert m.challenged and all(m.checks)  # every verdict saw the check's result
     rows = [json.loads(r[0]) for r in c.con.execute("SELECT body FROM thread WHERE kind='disputed'")]
     by_critic = [r for r in rows if r.get("by") == "critic"]
-    assert by_critic and all("hash routine" in r["claim"]["claim"] for r in by_critic)
+    assert by_critic and all("counting loop" in r["claim"]["claim"] for r in by_critic)
     assert all(r["alternative"] == "a plain memory copy" for r in by_critic)
     notes = {r[0].split(" [kind=")[0] for r in c.con.execute("SELECT text FROM evidence WHERE tool='note.write'")}
-    assert not any("hash routine" in n for n in notes)  # a refuted claim never becomes evidence
-    assert any("parser routine" in n for n in notes)  # the claim that won stands
+    assert not any("counting loop" in n for n in notes)  # a refuted claim never becomes evidence
+    assert any("summing loop" in n for n in notes)  # the claim that won stands
     refuted = [r[0] for r in c.con.execute("SELECT text FROM ledger WHERE kind='refuted'")]
-    assert any("hash routine" in t for t in refuted)
+    assert any("counting loop" in t for t in refuted)
 
 
 def test_selection_skips_rules_low_confidence_and_caps():
@@ -83,10 +83,10 @@ def test_a_neither_verdict_lowers_the_claim_in_the_report(elf_pair, tmp_path):
     c = Coordinator(str(tmp_path / "c.db"), Binary(elf_pair[1]), Unsure(), log=lambda *_: None, timeout=90,
                     strict="interpretive", critic="all")
     assert c.run().status == "complete"
-    shown = [x for t in collect(c.con)["tasks"] for x in t["claims"] if "parser routine" in x["claim"]]
+    shown = [x for t in collect(c.con)["tasks"] for x in t["claims"] if "summing loop" in x["claim"]]
     assert shown and all(x["kind"] == "hypothesis" and x["confidence"] == "low" for x in shown)
     posted = [json.loads(r[0])["claim"] for r in c.con.execute("SELECT body FROM thread WHERE kind='claim'")]
-    assert any("parser routine" in p["claim"] and p["confidence"] == "high" for p in posted)  # not mutated
+    assert any("summing loop" in p["claim"] and p["confidence"] == "high" for p in posted)  # not mutated
 
 
 def test_run_does_not_change_the_callers_claims():

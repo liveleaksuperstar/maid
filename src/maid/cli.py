@@ -38,9 +38,11 @@ def _check_endpoints(args) -> None:
 
 
 def _votes(model, args):
-    """The judge's vote count travels with the model that judges (verify.judge_claims reads it)."""
+    """The judge's vote count travels with the model that judges (verify.judge_claims reads it), and the
+    writer's self-consistency sample count with the model that writes (vote.py, agent.run_agent)."""
     if model is not None:
         model.judge_votes = max(1, getattr(args, "judge_votes", 1) or 1)
+        model.author_votes = max(1, min(9, getattr(args, "author_votes", 1) or 1))
     return model
 
 
@@ -110,7 +112,8 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "symbolic", "judge_votes", "judge_endpoint",
+_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "symbolic", "judge_votes", "author_votes",
+              "judge_endpoint",
               "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
 
@@ -1075,6 +1078,10 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--judge-votes", type=int, default=int(os.environ.get("MAID_JUDGE_VOTES", "1")),
                         help="ask the judge this many times (claims in another order) and strike a claim only "
                              "when every answer disputes it (default 1, or $MAID_JUDGE_VOTES)")
+        sp.add_argument("--author-votes", type=int, default=int(os.environ.get("MAID_AUTHOR_VOTES", "1")),
+                        help="self-consistency: ask the writer this many times for each claim batch and keep a "
+                             "behaviour, identity or hypothesis claim only when at least half the answers make "
+                             "it (1 to 9; default 1, or $MAID_AUTHOR_VOTES; 3 costs about 3x the writer's time)")
         sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
                         help="OpenAI-compatible endpoint of a second model that judges claims")
         sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))

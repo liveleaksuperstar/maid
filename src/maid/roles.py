@@ -85,8 +85,9 @@ def _emulate(tools: Tools, t: dict, before: list[str]) -> list[str]:
 
 def _func_gather(tools: Tools, t: dict) -> list[str]:
     ev = tools.disasm_range(t["lo"], t["hi"])
-    return (ev + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _keys(tools, t) + _cfg(tools, t)
-            + _decompiled(tools, t) + _emulate(tools, t, ev))
+    # the pseudo-C, when imported, comes first: the prompt shows records in this order (agent.PIN_TOOLS)
+    return (_decompiled(tools, t) + ev + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _keys(tools, t)
+            + _cfg(tools, t) + _emulate(tools, t, ev))
 
 
 def _flow(tools: Tools, t: dict) -> list[str]:
@@ -170,7 +171,7 @@ KINDS: dict[str, KindSpec] = {
     "func": KindSpec(
         lambda t: (f"Explain function {_by_addr(t)}{_demangled(t)} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
                    "calls, which strings and data it uses, who calls it, and what it most likely does. If the "
-                   "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
+                   "evidence suggests a purpose from the ROLES list, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
                    "line: it already states each condition."),
         _func_gather,
         ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match", "crypto.keys",
