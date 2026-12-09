@@ -177,6 +177,11 @@ REG8 = r"(?:[abcd]l|[sd]il|[sb]pl|r\d+b)"
 MEM = r"(?:byte ptr )?\[([^\]]+)\]"
 
 
+def _fam(r: str) -> str:
+    from .vm import _fam as fam
+    return fam(r)
+
+
 def decrypt_loops(recs: list[dict]) -> list[tuple[str, list, str]]:
     """Short loops that XOR a buffer in place, byte by byte, with an index that moves through it.
 
@@ -206,9 +211,25 @@ def decrypt_loops(recs: list[dict]) -> list[tuple[str, list, str]]:
         if hit is None:  # load, xor in a register, store back
             load = next((b for b in body if re.match(rf"(?:movzx|mov) \w+, {MEM}$", b[2][2])
                          and "byte" in b[2][2]), None)
-            xr = next((b for b in body if re.match(r"xor (\w+), (\w+|0x[0-9a-f]+)$", b[2][2])
-                       and len(set(re.match(r"xor (\w+), (\S+)$", b[2][2]).groups())) == 2), None)
             st = next((b for b in body if re.match(rf"mov {MEM}, {REG8}$", b[2][2])), None)
+            # the XOR must change the byte that was loaded and is stored back, not an index or a
+            # counter (`xor r10, -2` in an unrolled string reverse is arithmetic on the index)
+            fam = _fam(re.match(r"(?:movzx|mov) (\w+)", load[2][2])[1]) if load else None
+            out_fam = _fam(re.search(rf", ({REG8})$", st[2][2])[1]) if st else None
+
+            # registers holding the loaded byte: the load's, and copies of it (`mov eax, r8d`
+            # when the loop also uses the original byte)
+            held = {fam}
+            for b in body:
+                cp = re.match(r"(?:mov|movzx|movsx) (\w+), (\w+)$", b[2][2])
+                if cp and _fam(cp[2]) in held:
+                    held.add(_fam(cp[1]))
+
+            def flows(b):  # xor D, S where D is what is stored and the loaded byte is D or S
+                x = re.match(r"xor (\w+), (\S+)$", b[2][2])
+                return _fam(x[1]) == out_fam and bool(held & {_fam(x[1]), _fam(x[2])})
+            xr = next((b for b in body if re.match(r"xor (\w+), (\w+|-?0x[0-9a-f]+)$", b[2][2])
+                       and len(set(re.match(r"xor (\w+), (\S+)$", b[2][2]).groups())) == 2 and flows(b)), None)
             if load and xr and st and not STACK.search(st[2][2]):
                 hit, mem = xr, re.match(rf"mov {MEM}", st[2][2])[1]
         if hit is None:
