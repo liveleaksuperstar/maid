@@ -58,7 +58,7 @@ huggingface-cli download Qwen/Qwen3.5-4B --local-dir ~/models/Qwen3.5-4B   # Apa
 python bench/finetune/check_env.py --model ~/models/Qwen3.5-4B --gguf tools/models/Qwen3.5-4B-Q4_K_M.gguf
 
 # 1. data: a self-play corpus run with recording on (GPU: the 4B serves maid)
-python bench/selfplay/selfplay.py gen --out ~/sp-ft --n 120 --builds 2 --cc gcc,clang
+python bench/selfplay/selfplay.py gen --out ~/sp-ft --n 40 --builds 2 --cc gcc,clang   # 80 builds, ~4 h at 3 min each
 python bench/selfplay/selfplay.py run ~/sp-ft --record -- --model openai --endpoint http://127.0.0.1:8081/v1
 python bench/selfplay/selfplay.py grade ~/sp-ft
 python bench/finetune/data.py ~/sp-ft --out ~/ft-data
@@ -69,7 +69,7 @@ python bench/finetune/train.py --model ~/models/Qwen3.5-4B --data ~/ft-data --ou
 
 # 3. GGUF: merge on the CPU, convert, quantize; --control converts the untuned base the same way
 python bench/finetune/export.py --model ~/models/Qwen3.5-4B --adapter ~/ft-run/adapter --out ~/ft-gguf \
-    --llama-cpp ~/llama.cpp --control
+    --llama-cpp ~/llama.cpp --llama-quantize /usr/bin/llama-quantize --control
 
 # 4. measure: each GGUF served in turn on the same port
 maid serve ~/ft-gguf/qwen3.5-4b-control-Q4_K_M.gguf --port 8081 &
