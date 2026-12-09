@@ -49,7 +49,8 @@ class Coordinator:
     def __init__(self, db_path: str, binary: Binary, model: Any, workers: dict[str, int] | None = None,
                  lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool | str = False,
                  log=print, judge_model: Any = None, model_wait: float = 600.0,
-                 critic: str = "headline", synth_model: Any = None, procs: list[list[str]] | None = None):
+                 critic: str = "headline", synth_model: Any = None, procs: list[list[str]] | None = None,
+                 symbolic: bool = True):
         """procs: command lines of extra worker processes (`maid worker ...`), started after the sweep
         and stopped with the run; the rules are CPU-bound Python, so threads share one core (R5)."""
         self.db_path = db_path
@@ -58,6 +59,7 @@ class Coordinator:
         self.outage = Outage(wait=model_wait)
         self.judge_model = judge_model
         self.critic = critic
+        self.symbolic = symbolic
         self.synth_model = synth_model  # the optional big-model pass: the rollup only, user-approved
         self.binary = binary
         self.model = model
@@ -97,7 +99,7 @@ class Coordinator:
             for i in range(n):
                 w = Worker(f"{role}-{i + 1}", role, self.db_path, self.binary, self.model, self.stop,
                            self.lease, self.poll, self.strict, judge_model=self.judge_model, outage=self.outage,
-                           critic=self.critic, synth_model=self.synth_model)
+                           critic=self.critic, synth_model=self.synth_model, symbolic=self.symbolic)
                 w.start()
                 self.workers.append(w)
         for argv in self.proc_argv:

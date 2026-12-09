@@ -119,7 +119,7 @@ class Worker(threading.Thread):
     def __init__(self, name: str, role: str, db_path: str, binary: Binary, model: Any,
                  stop: threading.Event, lease: float = 120.0, poll: float = 0.05, strict: bool | str = False,
                  judge_model: Any = None, outage: Outage | None = None, critic: str = "headline",
-                 synth_model: Any = None):
+                 synth_model: Any = None, symbolic: bool = True):
         super().__init__(name=name, daemon=True)
         if role not in ROLES:
             raise ValueError(f"unknown role {role!r}")
@@ -134,6 +134,8 @@ class Worker(threading.Thread):
         self.judge_model = judge_model  # a second model, so the author does not grade its own claims
         self.critic = critic
         self.synth_model = synth_model
+        self.symbolic = symbolic  # check claims about values and branches by symbolic execution
+        self._checker = None
         self.done = 0
         self.errors: list[str] = []
         self.outage = outage or Outage()
@@ -280,7 +282,7 @@ class Worker(threading.Thread):
             judge = None
         try:
             ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, judge,
-                                                   self.judge_mode)
+                                                   self.judge_mode, self.checker())
             if judge is not None:
                 self.outage.ok()
         except ModelUnavailable:
@@ -288,15 +290,19 @@ class Worker(threading.Thread):
             if not self.outage.degraded():
                 raise
             judge = None
-            ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, None, "off")
+            ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, None, "off",
+                                                   self.checker())
         if judge is None and self.judge_mode != "off":
             board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "degraded": "judge unavailable",
                                                           "text": "reviewed without the entailment check"})
         for c in disputed:
             board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c})
             why = c.get("judge_reason") or ""
-            ledger.refute(board.con, task, c, "disputed by the entailment check" + (f": {why}" if why else ""),
-                          self.name)
+            if (c.get("check") or {}).get("result") == "refuted":
+                ledger.refute(board.con, task, c, why, self.name)
+            else:
+                ledger.refute(board.con, task, c, "disputed by the entailment check" + (f": {why}" if why else ""),
+                              self.name)
         if ok and judge is not None and self.critic != "off":
             ok, reasons, claims = self._critique(board, store, task, claims, judge)
         if ok:
@@ -319,6 +325,19 @@ class Worker(threading.Thread):
                                                          "reasons": reasons})
             board.reject(task["id"], self.name, reasons)
 
+
+    def checker(self):
+        """The symbolic claim checker for this worker's binary, built once (it caches paths)."""
+        if not self.symbolic:
+            return None
+        if self._checker is None:
+            from .claimcheck import Checker
+            try:
+                self._checker = Checker(self.binary)
+            except Exception:  # an unreadable binary is the rest of the run's problem, not review's
+                self.symbolic = False
+                return None
+        return self._checker
 
     def _critique(self, board: Board, store: EvidenceStore, task: dict, claims: list[dict], judge: Any):
         """The adversarial critic on the task's headline model claims (critic.py)."""

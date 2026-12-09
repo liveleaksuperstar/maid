@@ -68,6 +68,7 @@ These apply to `run`, `eval` and `worker`.
 | `--judge-endpoint URL`, `--judge-model-name NAME` | a second model that judges, so the author never grades itself |
 | `--synth-endpoint URL`, `--synth-model-name NAME` | the big-model pass: a larger model writes the final summary (the rollup) only, still bound by the validator. Off unless given; every run needs your confirmation (`maid grant big-model-pass`) |
 | `--critic off\|headline\|all` | the adversarial critic (default `headline`: identity claims, and behaviours in specialist, module and rollup tasks; `all`: every model behaviour and identity claim). Runs only when the judge does |
+| `--symbolic on\|off` | check the model's claims about constants, arithmetic, branches, pointers and loop direction by symbolic execution of the code, before the judge; refuted claims are struck with the counter-evidence, fully checked ones skip the judge (default `on`). See [SYMBOLIC.md](SYMBOLIC.md) |
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
 
@@ -225,7 +226,8 @@ fills in verdicts a `--known` bank already has. `score` prints the truth rate of
 claims, of the kept ones, and how many false and true claims the judge and critic struck;
 `--log` appends a row to the results log. `replay` runs today's validator, and with a model
 today's judge, on a graded bank against its run's evidence, so a change to the gate is measured
-without a new run; it takes the model options, `--judge-votes` included. See [ACCURACY.md](ACCURACY.md).
+without a new run; it takes the model options, `--judge-votes` included. With `--binary`, the symbolic
+checks run too (`--symbolic off` to leave them out), so their effect is measured the same way. See [ACCURACY.md](ACCURACY.md).
 
 `--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
 each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.

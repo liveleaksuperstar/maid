@@ -187,6 +187,13 @@ a note.
 Approved claims become `note.write` evidence. Callers cite their callees' notes, and the
 rollup cites everything, so understanding builds from the leaves up.
 
+**Symbolic checks** (`symex.py`, `claimcheck.py`) run before the judge, on the model's claims.
+They read a claim for statements about values (a call's constant argument, what an opcode handler
+or a switch case computes, which outcome of a strcmp a call is on, whether a register is used as a
+pointer, which way a loop walks) and settle each by symbolic execution of the function in Python.
+A refuted claim is struck with the code's own values as the reason and a `symex.check` record as
+the citation; a claim whose every readable part held skips the judge. See [SYMBOLIC.md](SYMBOLIC.md).
+
 **The adversarial critic** (`critic.py`) runs after the judge, on at most two headline model
 claims per task (identities first; rule claims and low-confidence claims are skipped). The
 author model names the most likely other reading of the same evidence and one read-only tool
@@ -527,6 +534,8 @@ tests/test_memory_safety.py enforces all of this.
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |
+| symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
+| claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |

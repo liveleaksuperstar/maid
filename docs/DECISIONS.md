@@ -847,6 +847,19 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   instruction, write, call-depth and time caps. Runs start at a caller's argument set-up, so
   the decoder sees its real buffer, length and key; registers not set there are zero.
 
+- **Symbolic checks before the judge.** An outside critique made the point our numbers showed:
+  the judge is the same small model, so it repeats the author's misreadings (a hex constant read
+  as the wrong decimal, `lea [rcx+rcx*2]` as doubling, a print on both sides of a strcmp read as
+  an else branch). `symex.py` executes one function symbolically in Python and `claimcheck.py`
+  checks ten fixed claim shapes against it; refuted claims are struck with counter-evidence, and
+  claims every part of which held skip the judge. Pure Python, no z3 or angr (C++); the PR 35
+  emulator was not reused because it computes concrete values from one starting state, and these
+  checks need every input left open. Equality is tested by sampling inputs, so a refutation has a
+  witness and agreement is reported as "held", not "proved equal". On the three hand-graded banks
+  it refuted 18 of 95 false claims and 0 of 198 true ones; on claims written from 40 generated
+  builds it refuted 0 of 338 true ones ([SYMBOLIC.md](SYMBOLIC.md)). On by default: it reads only
+  shapes it can decide, and a check that fails to run leaves the claim alone.
+
 ## Open items
 
 - Go loaders that decode their payload in obfuscated code (the 4e73... Lumma loader: 32-bit Go,

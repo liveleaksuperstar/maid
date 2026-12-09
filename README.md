@@ -168,6 +168,7 @@ been graded this way yet.
 | [docs/MCP.md](docs/MCP.md) | the MCP server and Claude Code plugin |
 | [docs/SANDBOX.md](docs/SANDBOX.md) | design only: a future layered sandbox for running samples, and how traces become evidence |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | every design decision, its reason and the measurements behind it |
+| [docs/SYMBOLIC.md](docs/SYMBOLIC.md) | symbolic checks of claims about constants, arithmetic, branches and pointers, before the judge; what they caught |
 | [integrations/ghidra](integrations/ghidra) | import a report into Ghidra, mark claims right or wrong, export Ghidra's C as evidence |
 | [CHANGELOG.md](CHANGELOG.md) | what each release added |
 
