@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 
-from . import callgraph, ledger
+from . import callgraph, feedback, ledger
 from . import status as grades
 from .board import Board
 from .coverage import compute
@@ -24,6 +24,7 @@ def collect(con: sqlite3.Connection) -> dict:
     tasks = sorted(board.tasks(), key=lambda t: (ORDER.index(t["kind"]) if t["kind"] in ORDER else 99,
                                                  t["lo"] or 0, t["id"]))
     out = []
+    verdicts, sha = feedback.applied(con), get_meta(con, "sha256") or ""
     for t in tasks:
         th = board.thread(t["id"])
         claims = [dict(m["body"]["claim"], by=m["body"].get("by", "model")) for m in th
@@ -41,6 +42,8 @@ def collect(con: sqlite3.Connection) -> dict:
                        and isinstance(m["body"].get("downgraded"), dict)}
             claims = [dict(c, kind=lowered[c["claim"]]["kind"], confidence=lowered[c["claim"]]["confidence"])
                       if c["claim"] in lowered else c for c in claims]
+            claims, disputed = feedback.annotate(con, {**t, "name": t["payload"].get("name")}, claims, disputed,
+                                                  verdicts, sha)
         out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
@@ -244,8 +247,9 @@ def markdown(data: dict) -> str:
         if t["state"] != "done" and t["last_review"] and not t["last_review"].get("approved"):
             lines.append(f"_Last review: {_md('; '.join(t['last_review'].get('reasons', [])))}_")
         for c in t["claims"]:
+            ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
             lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}, "
-                         f"by {c.get('by', 'model')})_")
+                         f"by {c.get('by', 'model')}{ok})_" + (f" `{c['id']}`" if c.get("id") else ""))
             for ci in c["cites"]:
                 lines.append(f"  - {_cite(ci)}")
         for x in t.get("callsites", [])[:12]:
@@ -254,6 +258,10 @@ def markdown(data: dict) -> str:
         if len(t.get("callsites", [])) > 12:
             lines.append(f"- _and {len(t['callsites']) - 12} more call sites with unknown or candidate targets_")
         for c in t.get("disputed", []):
+            if c.get("analyst") == "wrong":
+                why = f": {_md(c['analyst_reason'])}" if c.get("analyst_reason") else ""
+                lines.append(f"- ~~{_md(c['claim'])}~~ _(marked wrong by the analyst{why})_ `{c['id']}`")
+                continue
             why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
             on = f" (relied on {_code(c['judge_line'])})" if c.get("judge_line") else ""
             lines.append(f"- ~~{_md(c['claim'])}~~ _(disputed by the entailment check{why}{on}; not verified)_")

@@ -6,7 +6,8 @@ or false. That is slow, so each graded sample is kept as a bank and reused:
 
   sheet   draws a random sample of a run's accepted model claims, kept and struck alike, as JSON
           lines with "true": null to fill in. Claims whose text a bank already graded get that
-          verdict, so a rerun only needs its new claims graded.
+          verdict, so a rerun only needs its new claims graded; a claim the analyst marked right
+          or wrong on this run (`maid feedback`) carries that verdict.
   score   the truth rate of all sampled claims, of the claims the report keeps, and of the claims
           the judge or critic struck; how many false claims the gate caught and how many true
           ones it lost. --log appends a row to docs/ACCURACY.md.
@@ -78,8 +79,14 @@ def sheet(con: sqlite3.Connection, n: int = 100, seed: int = 1, known: list[dict
     claims = bank(con)
     random.Random(seed).shuffle(claims)
     graded = {_key(r["claim"]["claim"]): r for r in known or [] if r.get("true") is not None}
+    from .feedback import grades
+    analyst = grades(con)  # the analyst's verdicts on this run come first (feedback.py)
     out = []
     for k, c in enumerate(claims[:n], 1):
+        a = analyst.get((c["task"], c["claim"]["claim"]))
+        if a is not None:
+            out.append({"n": k, **c, "true": a[0], "why": a[1], "graded_from": "analyst"})
+            continue
         g = graded.get(_key(c["claim"]["claim"]))
         out.append({"n": k, **c, "true": g["true"] if g else None, "why": g.get("why", "") if g else "",
                     **({"graded_from": "bank"} if g else {})})

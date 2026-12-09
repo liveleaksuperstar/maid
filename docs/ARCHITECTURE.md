@@ -280,6 +280,29 @@ its first jump or return; the rules state the shape and which opcodes each handl
 how far it moves the bytecode pointer, and the model labels the opcodes. Decompiled C is
 withheld for these functions, because a giant switch hides the machine's state.
 
+## Analyst verdicts
+
+feedback.py lets the person reading the report mark a claim right or wrong, or correct it, and
+feeds that back. Each claim has an ID, `c:` and 12 hex digits of a hash of the binary, the task
+and the claim's text; the report and the Ghidra comments show it. A verdict comes from
+`maid feedback mark` on the command line, from the file Ghidra's Tools > maid > Mark claim
+writes (`maid feedback import`), or from `maid_propose_verdict` over MCP, which only queues it.
+Applying a batch is the user-only action `analyst-verdict`: maid lists the verdicts and asks for
+a six-digit code on the controlling terminal (or a grant made there), so a model, the MCP server
+or text in the sample cannot apply one. The claim's text is read from the run by its ID, never
+from the verdict, and no comment or label is ever parsed for verdicts.
+
+An applied verdict is stored as an `analyst.verdict` evidence record (the claim, the verdict, the
+reason, the correction, the name, one per line), so a correction is a claim citing what the
+analyst wrote. "Wrong" refutes the claim in the ledger (by analyst) and moves it to the struck
+claims of the report; "right" confirms an open hypothesis with that text and brings back a claim
+the judge struck. For a func task, when the analysed file is at hand, the knowledge base keeps
+the verdict against the function's two fingerprints: a later run on a matching function sees it
+in its `kb.match` record, a name the analyst gave becomes a KB entry (source `analyst`), and a
+wrong verdict on a claim naming `x` stops the KB offering `x` there. The verdicts are also
+accuracy grades: `maid accuracy sheet` uses them, and `maid feedback export` writes them as a
+bank.
+
 ## The ledger
 
 ledger.py keeps two binary-wide tables next to the board.
@@ -439,7 +462,7 @@ authority.py sets three levels:
 |---|---|---|
 | model | call the read-only evidence tools offered for its task, with checked arguments | agent.py refuses any tool not on the task's list, whatever the backend returns; tools.py refuses unknown tools and arguments; there is no file, network, setting or process tool |
 | code (coordinator, workers) | schedule tasks, enforce budgets, ask for a user action | `require_user` can only ask; it cannot grant |
-| user | run the sample, turn on the sandbox, start a model server outside the memory plan, send evidence off the machine, run the big-model pass, delete data, run an unvetted Ghidra script | a six-digit challenge typed on the controlling terminal, or a one-use signed grant made that way with `maid grant` |
+| user | run the sample, emulate its decode loops (`maid run --emulate`), turn on the sandbox, start a model server outside the memory plan, send evidence off the machine, run the big-model pass, delete data, run an unvetted Ghidra script | a six-digit challenge typed on the controlling terminal, or a one-use signed grant made that way with `maid grant` |
 
 Every request, grant, use and refusal is appended to a log whose entries are chained by
 SHA-256; `maid audit` finds an edited or removed line. The MCP server never prompts and
@@ -503,6 +526,8 @@ tests/test_memory_safety.py enforces all of this.
 | heuristic.py | the rules |
 | cipherref.py | pure-Python reference ciphers for `crypto.try` (AES, ChaCha20, RC4, TEA, XTEA, XOR) |
 | anti.py | rules for environment checks and in-place XOR loops |
+| payload.py | static payload decoding (repeating XOR from the PE header, rolling XOR, base64, zlib) and RC4's shape |
+| emulate.py | the confined x86 interpreter behind `decode.emulate`: Python on a copy of the file, no system calls or imports, off unless the user allows it |
 | agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
 | llm.py | model backends, retries, fallback |
 | validator.py | citation rules |
@@ -517,6 +542,7 @@ tests/test_memory_safety.py enforces all of this.
 | stackstr.py | stack strings: text built by immediate stores into the stack frame, shown in the disassembly |
 | pin.py | model pinning: server build, sampling, GGUF sha256 and quantisation per model |
 | kb.py | the local knowledge base: two-view MinHash fingerprints, banded lookup, abstention |
+| feedback.py | analyst verdicts on claims: claim IDs, the pending queue, applying a batch the user confirmed |
 | critic.py | the adversarial critic: alternative readings, a check, a verdict |
 | specialists.py | domain reviews (crypto, network, vulnerabilities, anti-analysis) |
 | bottomup.py | call-graph heights, modules, note ranking for bottom-up summaries |

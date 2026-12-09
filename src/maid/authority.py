@@ -40,6 +40,8 @@ MODEL, CODE, USER = "model", "code", "user"
 
 USER_ONLY: dict[str, str] = {
     "execute-sample": "run or load the sample, in any sandbox",
+    "emulate-code": "interpret decode loops of the sample in maid's confined Python model of x86 (no system "
+                    "calls, imports, files or network; nothing runs on the CPU)",
     "sandbox-enable": "turn on the on-host sandbox",
     "memory-limits": "start a model server outside the default memory plan (second model, larger "
                      "cache, extra server arguments, another server binary)",
@@ -47,6 +49,8 @@ USER_ONLY: dict[str, str] = {
     "delete-data": "delete runs, evidence or reports",
     "ghidra-script": "run a Ghidra script that is not in the vetted set",
     "remote-endpoint": "send evidence to a model endpoint that is not on this machine",
+    "analyst-verdict": "record your verdicts on claims (right, wrong, a correction): they change the report, "
+                       "the ledger, the accuracy grades and what the knowledge base tells later runs",
 }
 
 GRANT_TTL = 15 * 60  # seconds a grant stays valid
@@ -237,12 +241,13 @@ class Terminal:
             fd = os.open(self.path, os.O_RDWR | os.O_NOCTTY)
         except OSError:
             return None
-        with os.fdopen(fd, "r+", buffering=1) as tty:
+        # unbuffered bytes: a text-mode "r+" stream needs a seekable file, and on Python 3.14 a
+        # terminal is refused as "not seekable", which ended every confirmation in a traceback
+        with os.fdopen(fd, "rb+", buffering=0) as tty:
             if not tty.isatty():
                 return None
-            tty.write(prompt)
-            tty.flush()
-            return tty.readline().strip()
+            tty.write(prompt.encode())
+            return tty.readline(4096).decode(errors="replace").strip()
 
 
 def confirm_on_terminal(action: str, detail: str, terminal: Terminal | None = None) -> bool:
