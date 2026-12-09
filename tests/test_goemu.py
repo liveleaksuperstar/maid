@@ -111,7 +111,9 @@ def test_decode_emulate_reports_what_go_allocated(gobuild, tmp_path):
     assert "Go: a stand-in goroutine (g)" in text
     assert re.search(r'run 1 wrote 0x[0-9a-f]+-0x[0-9a-f]+ \(30 bytes\) in memory the run allocated: '
                      r'"https://c2\.example\.test/api/v1"', text), text
-    from maid.heuristic import HeuristicModel  # the claim cites the run and the line it wrote
+    from maid.heuristic import (
+        HeuristicModel,  # the claim cites the run and the line it wrote
+    )
 
     recs = [t.store.get(t.decode_emulate(lo))] + [t.store.get(e) for e in t.disasm_range(lo, lo + 0x40)]
     claims = HeuristicModel._anti("main.unhide", recs)
@@ -156,7 +158,7 @@ def _run(code_hex: str, bitness: int = 32):
 def test_rotate_through_carry(code, eax, cf, of):
     m = _run(code)
     assert (m.get_reg(ix.Register.EAX), m.flags["cf"]) == (eax, cf)
-    if code.endswith("d1d8") or code.endswith("d1d0"):  # OF is defined for one-bit rotates
+    if code.endswith(("d1d8", "d1d0")):  # OF is defined for one-bit rotates
         assert m.flags["of"] == of
 
 

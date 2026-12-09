@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import iced_x86 as ix
 
-from .emulate import _HIGH8, _IMM, CC, M, PAGE, Stop, _mask, _msize, _rinfo, _signed
+from .emulate import _HIGH8, _IMM, CC, PAGE, M, Stop, _mask, _msize, _rinfo, _signed
 
 _ALU = {M.ADD, M.SUB, M.CMP, M.AND, M.OR, M.XOR, M.TEST, M.ADC, M.SBB}
 

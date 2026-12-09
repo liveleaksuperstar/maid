@@ -67,6 +67,14 @@ class Result:
     writes: list[tuple[int, bytes]] = field(default_factory=list)  # changed bytes in the file's sections
     stack: list[tuple[int, bytes]] = field(default_factory=list)  # changed bytes on the fake stack
     heap: list[tuple[int, bytes]] = field(default_factory=list)  # bytes in memory the run allocated (Go)
+    written: int = 0  # bytes written in all, changed or not
+
+
+# Caps for one run that decodes a whole embedded file: Lumma loader 4e73 copies a 909 KB blob into
+# its frame and decodes it in 79 million instructions (47 s in maid's interpreter). Used only for a
+# run that stopped on the ordinary caps after its set-up had written a large buffer.
+LONG = Limits(insns=300_000_000, write_bytes=64 << 20, depth=3, seconds=300.0)
+BIG_SETUP = 64 << 10  # bytes a set-up writes before maid tries the long caps
 
 
 # Go runtime functions the run computes in Python instead of following: the allocator and the
@@ -281,7 +289,7 @@ class Machine:
 
     def changed(self) -> tuple[list[tuple[int, bytes]], list[tuple[int, bytes]], list[tuple[int, bytes]]]:
         """Runs of bytes this run wrote whose value differs from the file's: (sections, stack, heap)."""
-        out: dict[str, list[tuple[int, list[bytes]]]] = {"secs": [], "stack": [], "heap": []}
+        out: dict[str, list[tuple[int, list[bytes]]]] = {"secs": [], "stack": []}
         for pn in sorted(self.dirty):
             if self.go and pn == self.g_page // PAGE:
                 continue  # the fake g
@@ -483,7 +491,7 @@ class Machine:
         except Stop as e:
             reason = str(e)
         secs, stack, heap = self.changed()
-        return Result(start, stop_at, reason, reached, n, secs, stack, heap)
+        return Result(start, stop_at, reason, reached, n, secs, stack, heap, self.written)
 
     def step(self, ins, depth: int) -> tuple[int, int]:
         mn = ins.mnemonic

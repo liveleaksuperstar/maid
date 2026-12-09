@@ -87,7 +87,7 @@ maid run ./sample --db out/maid.db --out out --resume         # after a crash or
 ## maid payload
 
 ```bash
-maid payload --db out/maid.db [--out maid-payloads] [--binary FILE]
+maid payload --db out/maid.db [--out maid-payloads] [--binary FILE] [--emulate]
 ```
 
 Writes each payload the run decoded (the `payload.scan` records: an XOR-, base64- or
@@ -95,6 +95,10 @@ zlib-encoded file inside a resource, the overlay or a data blob) to `--out/<sha2
 bytes are decoded again from the analysed file and the record's method and key, and checked
 against the recorded sha256. The files are not marked executable; analyse one with its own
 `maid run`. `--binary` gives the analysed file if it moved since the run.
+
+Files that `decode.emulate` found (an embedded executable a Go loader decodes, say) are written
+only with `--emulate`, which runs the confined interpreter again from the recorded start and
+asks for your code as `maid run --emulate` does; the result must match the recorded sha256.
 
 ## maid board, maid thread, maid evidence, maid report
 

@@ -792,13 +792,26 @@ class Tools:
             lines[0] += ("; Go: a stand-in goroutine (g) passes each stack check, and runtime.mallocgc, memmove "
                          "and the float conversions are computed by maid, giving memory the run allocated")
         budget = time.monotonic() + EMULATE_BUDGET
+        results: list[tuple[int, str, int, int, emulate.Result, bool]] = []
         for k, (why, start, stop) in enumerate(emulate.plan(self.b, f), 1):
             if time.monotonic() > budget:
                 lines.append(f"run {k} and later: not started, the runs took longer than {EMULATE_BUDGET:g} s in all")
                 break
-            r = emulate.run_from(self.b, start, stop)
-            lines.append(f"run {k}: {why}, from {start:#x} to {stop:#x}: {r.reason} after {r.executed} instructions")
-            out = []
+            results.append((k, why, start, stop, emulate.run_from(self.b, start, stop), False))
+        # one run whose set-up filled a large buffer and that stopped on the ordinary caps: a whole
+        # embedded file being decoded. It runs again, once, with the long caps
+        big = [x for x in results if not x[4].reached and x[4].written >= emulate.BIG_SETUP
+               and x[4].reason.startswith(("ran ", "took longer", "wrote more than"))]
+        if big:
+            k, why, start, stop, _, _ = max(big, key=lambda x: x[4].written)
+            again = (k, why, start, stop, emulate.run_from(self.b, start, stop, emulate.LONG), True)
+            results = [again if x[0] == k else x for x in results]
+        for k, why, start, stop, r, long in results:
+            caps = (f" (again, with the long caps: {emulate.LONG.insns} instructions, {emulate.LONG.seconds:g} s)"
+                    if long else "")
+            lines.append(f"run {k}: {why}, from {start:#x} to {stop:#x}{caps}: {r.reason} after {r.executed} "
+                         "instructions")
+            out, found = [], []
             picked = ([(a, d, None) for a, d in r.writes[:8]]
                       + [(a, d, "on the emulated stack") for a, d in r.stack if len(d) >= 4][:4]
                       + [(a, d, "in memory the run allocated") for a, d in r.heap if len(d) >= 2][:4])
@@ -806,7 +819,15 @@ class Tools:
                 if where is None:
                     sec = self.b.section_for(a)
                     where = f"in {sec.name}" if sec else "outside the file's sections"
+                kind = payload.magic(data) if len(data) >= 0x400 else None
                 text = data.rstrip(b"\0")
+                if kind:
+                    sha = payload.sha256(data)
+                    lines.append(f"run {k} wrote {a:#x}-{a + len(data):#x} ({len(data)} bytes) {where}: a {kind} file, "
+                                 f"sha256 {sha}")
+                    lines += [f"run {k} {x}" for x in payload.describe_pe(data, sha)] if kind == "PE" else []
+                    found.append({"addr": a, "size": len(data), "magic": kind, "sha256": sha, "long": long})
+                    continue
                 if text and cipherref.printable(text) >= 0.85:
                     shown = f'"{escape(text.decode("latin-1")[:200])}"'
                 elif text and _utf8_text(text):
@@ -816,7 +837,7 @@ class Tools:
                 lines.append(f"run {k} wrote {a:#x}-{a + len(data):#x} ({len(data)} bytes) {where}: {shown}")
                 out.append({"addr": a, "size": len(data), "where": where, "hex": data[:4096].hex()})
             rows.append({"start": start, "stop": stop, "why": why, "reached": r.reached, "reason": r.reason,
-                         "executed": r.executed, "writes": out})
+                         "executed": r.executed, "writes": out, "payloads": found, "long": long})
         if not rows:
             lines.append("no run: the function has no direct caller and no loop")
         return self.store.put("decode.emulate", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines), rows,

@@ -834,6 +834,24 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   process, so it is a user-only action (`emulate-code`, per invocation), off by default, with
   instruction, write, call-depth and time caps. Runs start at a caller's argument set-up, so
   the decoder sees its real buffer, length and key; registers not set there are zero.
+- **Go code in the interpreter (Lumma loader 4e73).** A Go function checks its stack on entry
+  through the goroutine (g), found through thread-local storage (fs on 32-bit Windows, gs on
+  32-bit Linux, r14 on x86-64). For a Go binary every fs/gs read gives the address of a fake g
+  whose stack guard is the fake stack's floor, laid out so both TLS forms find it; nothing of the
+  real runtime state exists. Go's allocator, memmove, memclr and the 386 x87 float helpers are
+  computed in Python (GO_STUBS), into a capped bump heap; a call to a panic, the scheduler or a
+  system call stops the run with the name. Other library code (duffcopy, makeslice) is followed
+  as ordinary code. Added for it: rcr/rcl, SSE2 scalar doubles, a .bss tail for PE sections
+  whose memory is larger than their file bytes, and a set-up start that skips stores through
+  registers computed before it. On 4e73 the obfuscated, control-flow-flattened decoder
+  (main.wrlmdlzuarpore) then runs from all 18 call sites: 11 imported names and decoy
+  strings, and from main.main a 909,301-byte blob copied from .rdata that decodes to a PE
+  file (79 million instructions, 47 s). That size needs speed: emufast.py compiles the common
+  instructions once into Python closures (3.7 times as fast, checked against the plain
+  interpreter on random code), and decode.emulate gives one run per call the long caps
+  (300 million instructions, 300 s, 64 MiB written) when its set-up wrote 64 KiB or more and
+  it stopped on the ordinary caps. A decoded executable is reported by sha256 and its
+  headers; `maid payload --emulate` writes it, after asking for the user's code again.
 
 - **Config extractors.** `config.extract` decodes three families' published layouts in Python:
   Lumma (base64 + 32-byte XOR key; from 2025 a ChaCha20 table of 0x80-byte slots, key then
@@ -849,11 +867,6 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   nothing.
 
 ## Open items
-
-- Go loaders that decode their payload in obfuscated code (the 4e73... Lumma loader: 32-bit Go,
-  control-flow flattening, opaque predicates, the goroutine pointer read through fs). The
-  interpreter stops at that fs read and at RCR; following Go code needs a modelled g block and
-  stubs for the runtime's allocation calls.
 
 - rizin as a second decompiler source (not installed on this machine).
 - Narrowing virtual-call candidates by the object's type; following shared structures past the first
