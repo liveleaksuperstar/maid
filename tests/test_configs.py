@@ -82,3 +82,26 @@ def test_cited_claims_in_the_report(built, tmp_path):
     text = con.execute("SELECT text FROM evidence WHERE tool='config.extract'").fetchone()[0]
     assert re.search(r'Emotet c2 "8\.209\.67\.104:8080" at 0x[0-9a-f]+: emulated sub_[0-9a-f]+: it stores '
                      r"0x08d14368 and 0x1f900001 through its pointer argument", text)
+
+
+def test_emotet_byte_order_ambiguity_is_reported():
+    import struct
+
+    from maid.payload import xor_repeat
+
+    entries = b"".join(bytes(map(int, ip.split("."))) + struct.pack("<HH", 443, 1)
+                       for ip in ("8.209.67.104", "51.75.33.120", "103.75.201.2"))
+    pairs = configx._c2_pairs(entries)
+    assert pairs == [("8.209.67.104:443", "104.67.209.8:443"), ("51.75.33.120:443", "120.33.75.51:443"),
+                     ("103.75.201.2:443", "2.201.75.103:443")]
+    assert configx._c2_pairs(xor_repeat(entries, b"\x01\x02\x03\x04")) is None
+
+
+def test_long_indicators_are_never_cut():
+    from maid.heuristic import HeuristicModel
+
+    host = "a" * 60 + ".example.shop/" + "p" * 160
+    rec = {"tool": "config.extract", "ev_id": "ev:000000000000",
+           "text": f'Lumma c2 "{host}" at 0x4000: base64 string, then XOR with its first 32 bytes (00...)'}
+    (claim,) = HeuristicModel._configs([rec])
+    assert f'"{host}"' in claim["claim"]

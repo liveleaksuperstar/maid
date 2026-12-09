@@ -229,8 +229,11 @@ class HeuristicModel:
                     out.append(_claim(f"The data at {m[4]} decodes as a {m[1]}-style string table ({m[3]}): "
                                       f"{m[5]}.", "hypothesis", cite, "medium"))
                 elif m[2] in what:
+                    how = m[5] if len(m[3]) + len(m[5]) <= 220 else next(  # the value whole, never cut
+                        (p.strip() for p in m[5].split(";") if "byte order unknown" in p or "other readings" in p), "")
+                    how = f" ({how})" if how else ""
                     out.append(_claim(f'Decoded with {m[1]}\'s config layout, the data at {m[4]} gives {what[m[2]]} '
-                                      f'"{m[3][:120]}" ({m[5][:160]}): the file stores it the way {m[1]} does.',
+                                      f'"{m[3]}"{how}: the file stores it the way {m[1]} does.',
                                       "hypothesis", cite, "medium"))
         return out
 

@@ -244,25 +244,29 @@ def _public(ip: str) -> bool:
     return a.is_global and not a.is_multicast
 
 
-def _c2_pairs(plain: bytes) -> list[str] | None:
-    """IPv4 and port entries of 8 bytes (address, port, flags), in either address byte order; all
-    must be public addresses on known ports."""
-    n = len(plain) // 8
-    if n < 2:
-        return None
-    for order in (">", "<"):
-        out = []
-        for i in range(n):
-            ip, port, _flag = struct.unpack(f"{order}IHH", plain[i * 8:i * 8 + 8])
-            if order == ">":  # the address bytes as stored, the port little-endian
-                port = struct.unpack("<H", plain[i * 8 + 4:i * 8 + 6])[0]
-            dotted = str(ipaddress.IPv4Address(ip))
-            if not (_public(dotted) and port in PORTS) or dotted.split(".").count("0"):
-                break
-            out.append(f"{dotted}:{port}")
-        else:
-            if len(set(out)) == len(out):  # a C2 list does not repeat itself
-                return out
+def _reading(plain: bytes, order: str) -> list[str] | None:
+    """One reading of 8-byte entries (IPv4 address, little-endian port, flags): the address bytes as
+    stored (">") or as a little-endian dword ("<"). None unless every entry is a public address
+    without a zero octet on a known port, and no entry repeats."""
+    out = []
+    for i in range(len(plain) // 8):
+        ip = struct.unpack_from(f"{order}I", plain, i * 8)[0]
+        port = struct.unpack_from("<H", plain, i * 8 + 4)[0]
+        dotted = str(ipaddress.IPv4Address(ip))
+        if not (_public(dotted) and port in PORTS) or dotted.split(".").count("0"):
+            return None
+        out.append(f"{dotted}:{port}")
+    return out if len(out) >= 2 and len(set(out)) == len(out) else None
+
+
+def _c2_pairs(plain: bytes) -> list[tuple[str, str | None]] | None:
+    """The C2 entries, each with the other byte order's reading when that one is plausible too: the
+    layout does not say which order the address has, so an ambiguous list is reported as such."""
+    stored, reversed_ = _reading(plain, ">"), _reading(plain, "<")
+    if stored:
+        return [(v, r) for v, r in zip(stored, reversed_ or [None] * len(stored))]
+    if reversed_:
+        return [(v, None) for v in reversed_]
     return None
 
 
@@ -281,10 +285,12 @@ def emotet_blocks(b: Binary) -> list[Found]:
             plain = xor_repeat(data[off + 8:off + 8 + n], struct.pack("<I", key))
             pairs = _c2_pairs(plain)
             if pairs:
-                for i, p in enumerate(pairs):
+                for i, (p, alt) in enumerate(pairs):
                     out.append(Found("Emotet", "c2", p, s.addr + off + 8 + 8 * i,
                                      f"XOR block at {s.addr + off:#x}: key {key:#010x}, length {n} (second dword "
-                                     "XOR the key), entry " + str(i)))
+                                     "XOR the key), entry " + str(i)
+                                     + (f"; byte order unknown: read as a little-endian dword it is {alt}"
+                                        if alt else "")))
                 return out
     return out
 
@@ -317,15 +323,16 @@ def emotet_functions(b: Binary, limit: int = 64) -> list[Found]:
             continue
         raw = m.read(scratch, 8)
         ip, word = struct.unpack("<II", raw)
-        for dotted, port in ((str(ipaddress.IPv4Address(ip)), word >> 16),
-                             (str(ipaddress.IPv4Address(int.from_bytes(raw[:4], "big"))), word >> 16),
-                             (str(ipaddress.IPv4Address(ip)), word & 0xFFFF)):
-            if _public(dotted) and port in PORTS and not dotted.split(".").count("0") \
-                    and f"{dotted}:{port}" not in {g.value for g in got}:
-                got.append(Found("Emotet", "c2", f"{dotted}:{port}", f.lo,
-                                 f"emulated sub_{f.lo:x}: it stores {ip:#010x} and {word:#010x} through its "
-                                 "pointer argument"))
-                break
+        readings = [f"{d}:{p}" for d, p in ((str(ipaddress.IPv4Address(ip)), word >> 16),
+                                            (str(ipaddress.IPv4Address(int.from_bytes(raw[:4], "big"))), word >> 16),
+                                            (str(ipaddress.IPv4Address(ip)), word & 0xFFFF))
+                    if _public(d) and p in PORTS and not d.split(".").count("0")]
+        readings = list(dict.fromkeys(readings))
+        if readings and readings[0] not in {g.value for g in got}:
+            alt = f"; other readings: {', '.join(readings[1:])}" if len(readings) > 1 else ""
+            got.append(Found("Emotet", "c2", readings[0], f.lo,
+                             f"emulated sub_{f.lo:x}: it stores {ip:#010x} and {word:#010x} through its pointer "
+                             f"argument (address as the dword's value, port in its high word){alt}"))
         if len(got) >= limit:
             break
     return got if len(got) >= 3 else []
