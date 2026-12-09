@@ -179,11 +179,16 @@ def markdown(data: dict) -> str:
         if t["state"] != "done" and t["last_review"] and not t["last_review"].get("approved"):
             lines.append(f"_Last review: {_md('; '.join(t['last_review'].get('reasons', [])))}_")
         for c in t["claims"]:
+            proved = ", verified by symbolic execution" if (c.get("check") or {}).get("result") == "proved" else ""
             lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}, "
-                         f"by {c.get('by', 'model')})_")
+                         f"by {c.get('by', 'model')}{proved})_")
             for ci in c["cites"]:
                 lines.append(f"  - {_cite(ci)}")
         for c in t.get("disputed", []):
+            if (c.get("check") or {}).get("result") == "refuted":  # the code contradicts it: say how, cite the check
+                lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'refuted by a symbolic check')}"
+                             f"; see {_code(c['check'].get('ev') or '')})_")
+                continue
             why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
             on = f" (relied on {_code(c['judge_line'])})" if c.get("judge_line") else ""
             lines.append(f"- ~~{_md(c['claim'])}~~ _(disputed by the entailment check{why}{on}; not verified)_")

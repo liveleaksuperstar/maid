@@ -103,7 +103,8 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "judge_votes", "judge_endpoint", "judge_model_name",
+_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "symbolic", "judge_votes", "judge_endpoint",
+              "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
 
 
@@ -173,7 +174,8 @@ def cmd_run(args) -> int:
     coord = Coordinator(db, binary, model, workers, lease=args.lease, procs=procs,
                         timeout=args.timeout, strict=_judge(args), log=log,
                         judge_model=_judge_model(args), model_wait=args.model_wait,
-                        critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args))
+                        critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args),
+                        symbolic=getattr(args, "symbolic", "on") != "off")
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -338,7 +340,7 @@ def cmd_worker(args) -> int:
 
     w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
                lease=args.lease, poll=0.5, strict=_judge(args), judge_model=_judge_model(args),
-               critic=args.critic, outage=Outage(wait=args.model_wait))
+               critic=args.critic, outage=Outage(wait=args.model_wait), symbolic=args.symbolic != "off")
     try:
         w.run()  # foreground; Ctrl-C to stop
     except KeyboardInterrupt:
@@ -405,7 +407,12 @@ def cmd_accuracy(args) -> int:
             return 2
         judge = None if args.model == "heuristic" else (_judge_model(args) or _model(args))
         names = Binary(args.binary).known_names() if args.binary else None
-        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive")
+        checker = None
+        if args.binary and args.symbolic != "off":
+            from .claimcheck import Checker
+
+            checker = Checker(open_binary(args.binary))
+        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive", checker)
         field = "replay_kept"
         if args.out:
             accuracy.save(args.out, rows)
@@ -541,6 +548,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--critic", choices=["off", "headline", "all"], default="headline",
                         help="challenge the model's headline claims with an alternative reading and a check "
                              "(needs the judge; default headline)")
+        sp.add_argument("--symbolic", choices=["on", "off"], default="on",
+                        help="check the model's claims about constants, arithmetic, branches and pointers by "
+                             "symbolic execution of the cited code, and strike the ones it refutes (default on)")
         sp.add_argument("--synth-endpoint", help="a larger model for the final summary only (the big-model pass); "
                                                  "needs your confirmation every run (maid grant big-model-pass)")
         sp.add_argument("--synth-model-name")
