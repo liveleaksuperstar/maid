@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import __version__, apihash, cfg, cipherref, flow, glosses, golib, stackstr, vm
+from . import __version__, apihash, cfg, cipherref, emulate, flow, glosses, golib, payload, stackstr, vm
 from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
@@ -80,7 +80,12 @@ TOOL_SPECS: dict[str, dict] = {
         "required": ["alg", "key", "key_len", "data", "data_len"],
         "additionalProperties": False,
     },
+    "payload.scan": {"type": "object", "properties": {}, "additionalProperties": False},
+    # offered only when the user turned emulation on for the run (maid run --emulate)
+    "decode.emulate": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"],
+                       "additionalProperties": False},
 }
+USER_GATED = {"decode.emulate": "emulate"}  # tool -> the run setting the user must have turned on
 
 
 class ToolError(Exception):
@@ -104,6 +109,11 @@ class Tools:
     def __init__(self, binary: Binary, store: EvidenceStore):
         self.b = binary
         self.store = store
+        from .db import get_meta
+        try:  # set by `maid run --emulate` after the user confirmed it on the terminal, per invocation
+            self.emulate = get_meta(store.con, "emulate") == "on"
+        except Exception:  # noqa: BLE001 - a store without the meta table (tests, MCP): off
+            self.emulate = False
 
     # ------------------------------------------------------------------ dispatch
     def call(self, name: str, args: dict) -> list[str]:
@@ -165,6 +175,10 @@ class Tools:
             iv = _hex_arg(args, "iv") if "iv" in args else None
             return [self.crypto_try(str(args.get("alg")), _hex_arg(args, "key"), args["key_len"],
                                     _hex_arg(args, "data"), args["data_len"], iv, args.get("order", "le"))]
+        if name == "payload.scan":
+            return [self.payload_scan()]
+        if name == "decode.emulate":
+            return [self.decode_emulate(_hex_arg(args, "addr"))]
         raise ToolError(name)  # unreachable
 
     # ------------------------------------------------------------------ adapters
@@ -473,7 +487,8 @@ class Tools:
         if desc is None:
             return None
         found, _best = kb.lookup(con, desc)
-        if not found:
+        notes = kb.verdicts(con, desc)  # what the analyst said about a matching function (feedback.py)
+        if not found and not notes:
             return None
         n = con.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
         lines = [f"; knowledge base: {len(found)} match(es) for [{lo:#x}, {hi:#x}), both views >= {kb.THRESHOLD}"]
@@ -481,8 +496,15 @@ class Tools:
             lib = " ".join(x for x in (m["library"], m["version"]) if x)
             lines.append(f"match {m['label']}" + (f" from {lib}" if lib else "")
                          + f" code={m['code']:.2f} profile={m['profile']:.2f} source={m['source']}")
+        for v in notes:
+            why = f" (why: {v['why']})" if v["why"] else ""
+            sha = str(v["provenance"].get("sha256", ""))[:12]
+            where = f"a matching function in {sha or 'another binary'}"
+            lines.append(f"analyst wrote, about {where}: {v['text']}" if v["verdict"] == "note" else
+                         f"analyst marked {v['verdict'].upper()} on {where}: {v['text']}{why}")
         return self.store.put("kb.match", VERSION, {"start": f"{lo:#x}", "end": f"{hi:#x}", "kb_entries": n},
-                              "\n".join(lines), found, lo, hi)
+                              "\n".join(lines), found + [{"analyst": v["verdict"], "text": v["text"]} for v in notes],
+                              lo, hi)
 
     def data_read(self, addr: int, size: int) -> str:
         buf = self.b.read(addr, min(size, MAX_DATA))
@@ -538,10 +560,12 @@ class Tools:
             raise ToolError(f"{dispatch:#x} is not the dispatch jump of an interpreter maid recognised")
         fetch = self.b.decode(it.fetch, it.fetch + 16)[0]
         lines = [f"; interpreter in {it.func}: fetch {it.fetch:#x}: {fetch.text}; dispatch {dispatch:#x} through the "
-                 f"table at {it.table:#x}, {len(it.targets)} cases, bytecode pointer {it.pc}"]
+                 f"table at {it.table:#x}, {len(it.targets)} cases, bytecode pointer {it.pc}"
+                 + (f"; the opcode is the table index + {it.bias} (the code subtracts {it.bias} before indexing; "
+                    f"opcodes below {it.bias:#04x} take the default case)" if it.bias else "")]
         seen: dict[int, list[int]] = {}
-        for op, t in enumerate(it.targets):
-            seen.setdefault(t, []).append(op)
+        for i, t in enumerate(it.targets):
+            seen.setdefault(t, []).append(i + it.bias)
         rows = []
         for t, ops in list(seen.items())[:vm.MAX_HANDLERS]:
             f = function_at(self.b, t)
@@ -574,15 +598,16 @@ class Tools:
                  "target": h.target, "lines": h.lines} for h in hops]
         return self.store.put("flow.trace", VERSION, {"addr": f"{site:#x}"}, "\n".join(lines), rows)
 
-    def crypto_keys(self, start: int, end: int) -> str:
+    def crypto_keys(self, start: int, end: int, strings: bool = False) -> str:
         """Data a function loads that could be key material or ciphertext: not code, not a string, not a
-        known constant table. Read 32 bytes each, with entropy; byte order is the file's."""
+        known constant table. Read 32 bytes each, with entropy; byte order is the file's. strings: keep
+        text too (RC4 keys are often a passphrase)."""
         lines = [f"; key and ciphertext candidates loaded in [{start:#x}, {end:#x})"]
         rows, seen = [], set()
         for ins in self.b.decode(start, end):
             for t in ins.refs:
                 sec = self.b.section_for(t)
-                if t in seen or sec is None or sec.exec or self.b.string_at(t) or self.b.sig_at(t):
+                if t in seen or sec is None or sec.exec or (self.b.string_at(t) and not strings) or self.b.sig_at(t):
                     continue
                 if self.b.pointer_at(t) and self.name(self.b.pointer_at(t)):
                     continue  # a pointer table, not key bytes
@@ -597,8 +622,8 @@ class Tools:
                 if len(rows) >= 12:
                     break
         lines.append(f"total candidates={len(rows)}")
-        return self.store.put("crypto.keys", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}"},
-                              "\n".join(lines), rows, start, end)
+        args = {"start": f"{start:#x}", "end": f"{end:#x}"} | ({"strings": True} if strings else {})
+        return self.store.put("crypto.keys", VERSION, args, "\n".join(lines), rows, start, end)
 
     def crypto_try(self, alg: str, key: int, key_len: int, data: int, data_len: int, iv: int | None,
                    order: str = "le") -> str:
@@ -635,6 +660,28 @@ class Tools:
             algs += [("aes-ecb", 16), ("aes-ecb", 32)]
         out: list[str] = []
         addrs = [c["addr"] for c in candidates][:12]
+        if "RC4" in sig_names:  # a stream cipher: any prefix of the output is the output of a prefix
+            for k in addrs:
+                raw = self.b.read(k, 64)
+                lens = [n for n in (raw.find(b"\0"),) if 4 <= n <= 64] + [16, 32, 8, 5]
+                for klen in dict.fromkeys(lens):
+                    key = raw[:klen]
+                    if len(key) != klen:
+                        continue
+                    for d in addrs:
+                        sec = self.b.section_for(d)
+                        n = min(data_len, (sec.end - d) if sec else 0)
+                        if d == k or n < 8:
+                            continue
+                        plain = cipherref.rc4(key, self.b.read(d, n))
+                        m = _readable_prefix(plain, 4)
+                        z = plain.find(b"\0")
+                        if 8 <= z and cipherref.printable(plain[:z]) >= 0.95:
+                            m = z + 1  # a C string: stop at its end, not in the bytes after it
+                        if m >= 8:
+                            out.append(self.crypto_try("rc4", k, klen, d, m, None))
+                            if len(out) >= limit:
+                                return out
         for alg, klen in algs:
             for k in addrs:
                 key = self.b.read(k, klen)
@@ -658,6 +705,85 @@ class Tools:
                             if len(out) >= limit:
                                 return out
         return out
+
+    def payload_scan(self) -> str:
+        """Try the static decodings of payload.py on every place file.layout says a payload may sit.
+        Only outputs that are a file (a PE whose header checks out, ELF, ZIP, ...) are reported as decoded."""
+        lay = self.store.get(self.file_layout())["result"] or {}
+        lines = ["; payload scan: resources, overlay, islands and high-entropy blobs, tried with repeating-key "
+                 "XOR (key read off the standard PE header), rolling XOR, base64 and zlib, in this process; "
+                 "the sample is never run"]
+        rows: list[dict] = []
+        done: set[str] = set()  # sources (by label and size) already decoded or reported
+        shas: set[str] = set()
+        for src in payload.sources(self.b, lay):
+            tag = f"{src['label']}:{src.get('offset') if 'addr' not in src else src['size'] // 65536}"
+            blob = self.b.data[src["offset"]:src["offset"] + min(src["size"], payload.MAX_SOURCE)]
+            where = f"{src['addr']:#x}" if "addr" in src else f"offset {src['offset']:#x}"
+            if src["kind"] in ("overlay", "island") and payload.entropy_of(blob[:1 << 16]) < 1.0:
+                continue  # filler that pumps the file up (file.layout says so), not an encoded payload
+            hit = payload.try_decode(blob) if blob else None
+            if hit is None:
+                if tag not in done:
+                    lines.append(f"source {src['kind']} {src['label']} at {where} ({len(blob)} bytes): "
+                                 "no method gives a file")
+                    done.add(tag)
+                continue
+            method, key, plain = hit
+            sha = payload.sha256(plain)
+            if sha in shas:
+                continue
+            shas.add(sha)
+            done.add(tag)
+            lines = [ln for ln in lines if not (ln.startswith(f"source {src['kind']} {src['label']} at ")
+                                                and ln.endswith("no method gives a file"))]
+            kind = payload.magic(plain)
+            keytxt = f" key {key.hex()} ({len(key)} bytes)" if key else ""
+            lines.append(f"source {src['kind']} {src['label']} at {where} ({len(blob)} bytes): {method}{keytxt} "
+                         f"gives a {kind} file of {len(plain)} bytes, sha256 {sha}")
+            if kind in ("PE", "ELF", "Mach-O"):
+                lines += payload.describe_pe(plain, sha)
+            for off, text in payload.notable(plain):
+                lines.append(f'payload {sha[:12]} string at +{off:#x}: "{escape(text)}"')
+            rows.append({"kind": src["kind"], "label": src["label"], "offset": src["offset"], "size": len(blob),
+                         "addr": src.get("addr"), "method": method, "key": key.hex(), "sha256": sha,
+                         "magic": kind, "out_size": len(plain)})
+        lines.append(f"decoded={len(rows)}")
+        return self.store.put("payload.scan", VERSION, {}, "\n".join(lines), rows)
+
+    def decode_emulate(self, addr: int) -> str:
+        """Run the function holding addr in maid's confined interpreter (emulate.py): from each direct
+        caller's argument set-up to the return, or from its entry to each loop's exit, and report the
+        bytes it wrote. Refused unless the user turned emulation on for this run."""
+        if not self.emulate:
+            raise ToolError("emulation is off for this run: only the user can turn it on (maid run --emulate)")
+        f = function_at(self.b, addr)
+        if f is None:
+            raise ToolError(f"{addr:#x} is not inside a known function")
+        lines = [f"; confined emulation of sub_{f.lo:x} [{f.lo:#x}, {f.hi:#x}): maid's Python interpreter of x86, "
+                 "on a copy of the file's bytes; no system calls, imports or host memory; registers the run "
+                 "did not set start at 0"]
+        rows = []
+        for k, (why, start, stop) in enumerate(emulate.plan(self.b, f), 1):
+            r = emulate.run_from(self.b, start, stop)
+            lines.append(f"run {k}: {why}, from {start:#x} to {stop:#x}: {r.reason} after {r.executed} instructions")
+            out = []
+            for a, data in r.writes[:8] + [w for w in r.stack if len(w[1]) >= 4][:4]:
+                sec = self.b.section_for(a)
+                where = f"in {sec.name}" if sec else "on the emulated stack"
+                text = data.rstrip(b"\0")
+                if text and cipherref.printable(text) >= 0.85:
+                    shown = f'"{escape(text.decode("latin-1")[:200])}"'
+                else:
+                    shown = f"hex {data[:64].hex()}" + ("..." if len(data) > 64 else "")
+                lines.append(f"run {k} wrote {a:#x}-{a + len(data):#x} ({len(data)} bytes) {where}: {shown}")
+                out.append({"addr": a, "size": len(data), "where": where, "hex": data[:4096].hex()})
+            rows.append({"start": start, "stop": stop, "why": why, "reached": r.reached, "reason": r.reason,
+                         "executed": r.executed, "writes": out})
+        if not rows:
+            lines.append("no run: the function has no direct caller and no loop")
+        return self.store.put("decode.emulate", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines), rows,
+                              f.lo, f.hi)
 
     # ------------------------------------------------------------------ helpers
     def name(self, addr: int) -> str | None:

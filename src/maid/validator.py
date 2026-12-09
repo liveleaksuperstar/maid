@@ -243,7 +243,8 @@ class Validator:
                 claim["kind"] = "hypothesis"
                 notes.append("rests on a hypothesis note without citing code: downgraded to hypothesis")
         if claim["kind"] == "identity":  # rule 5
-            sig = any(r["tool"] in ("sig.match", "kb.match") for r in recs)
+            sig = any(r["tool"] == "sig.match" or (r["tool"] == "kb.match" and any(  # a match, not a verdict note
+                isinstance(m, dict) and "label" in m for m in r["result"] or [])) for r in recs)
             code = {r["ev_id"] for r in recs if r["tool"] in CODE_TOOLS}
             if not sig and len(code) < 2:
                 claim["kind"] = "hypothesis"

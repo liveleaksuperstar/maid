@@ -39,6 +39,7 @@ MAX_SESSIONS = 4  # opened binaries kept in memory; the least recently used is c
 MAX_WORKERS = 16  # per role, from a client that may have been steered by the sample
 MAX_TIMEOUT = 7 * 24 * 3600.0
 MAX_MODEL_WAIT = 3600.0
+MAX_PENDING = 200  # verdicts proposed over MCP and not yet applied or dropped by the user
 
 
 @dataclass
@@ -120,6 +121,18 @@ class Server:
         self._tool("maid_thread", "Show one task's thread: evidence, claims, rejections, reviews.",
                    {**bin_arg, "task": {"type": "integer"}}, ["task"], self.thread)
         self._tool("maid_report", "Return the cited Markdown report for the binary.", bin_arg, [], self.report)
+        self._tool("maid_claims", "List the claims of the binary's run with their IDs (c:...), the IDs a verdict "
+                   "names, and any verdict the analyst already gave.",
+                   {**bin_arg, "task": {"type": "integer", "description": "only this task's claims"}}, [], self.claims)
+        self._tool("maid_propose_verdict",
+                   "Propose a verdict on one claim for the analyst: right or wrong, a reason, and with wrong a "
+                   "correction or the function's real name. It is only queued: nothing changes until the user "
+                   "applies it on a terminal with `maid feedback accept`.",
+                   {**bin_arg, "claim": {"type": "string", "description": "the claim ID, c:..."},
+                    "verdict": {"enum": ["right", "wrong"]}, "why": {"type": "string"},
+                    "correction": {"type": "string", "description": "with wrong: what is true instead"},
+                    "name": {"type": "string", "description": "the function's real name"}},
+                   ["claim", "verdict"], self.propose_verdict)
         self._tool("maid_story", "Return the run told as a timeline from the entry point down through its calls, "
                    "each step a verified claim with its citations, tagged with what it does (the attack chain "
                    "for malware). Dissect first.", bin_arg, [], self.story)
@@ -310,6 +323,30 @@ class Server:
             raise ToolError("no such task")
         return {"task": {k: t[k] for k in ("id", "kind", "key", "state", "attempts", "rework")},
                 "thread": [{"author": m["author"], "kind": m["kind"], "body": m["body"]} for m in b.thread(t["id"])]}
+
+    def claims(self, args: dict) -> dict:
+        from . import feedback
+        s = self._session(args)
+        done = feedback.applied(s.con)
+        return {"claims": [{"id": c["id"], "task": c["task"], "func": c["func"] or c["key"],
+                            "claim": c["claim"]["claim"], "kind": c["claim"].get("kind"), "kept": c["kept"],
+                            "analyst": done[c["id"]]["verdict"] if c["id"] in done else None}
+                           for c in feedback.claims(s.con, args.get("task"))]}
+
+    def propose_verdict(self, args: dict) -> dict:
+        """Queued only. The client is a model that may have read the sample, so a verdict from here
+        changes nothing until the user applies it on a terminal (feedback.apply asks)."""
+        from . import feedback
+        s = self._session(args)
+        if len(feedback.rows(s.con, "pending")) >= MAX_PENDING:
+            raise ToolError(f"{MAX_PENDING} verdicts are already waiting for the user (maid feedback pending)")
+        try:
+            ids = feedback.propose(s.con, [{k: args.get(k) for k in ("claim", "verdict", "why", "correction", "name")}],
+                                   "mcp")
+        except feedback.BadVerdict as e:
+            raise ToolError(str(e)) from e
+        return {"queued": ids, "status": "pending",
+                "next": f"the user applies it with: maid feedback accept --db {s.db_path}"}
 
     def report(self, args: dict) -> str:
         s = self._session(args)
