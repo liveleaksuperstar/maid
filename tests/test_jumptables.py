@@ -59,7 +59,9 @@ def test_every_dispatch_jump_is_resolved(tmp_path, cc, opt, mode):
         calls = [(bl.start, i) for bl in blocks for i in bl.insns if i.flow == "call"]
         assert all(s in live for s, _ in calls), f"{name}: a call sits in a block the CFG cannot reach"
     from maid.vm import interpreters
-    assert {i.func for i in interpreters(b)} == {"interp", "threaded"}
+    with_table = {n for n in ("interp", "threaded") if any(  # gcc 16 -O0: interp is a compare chain
+        i.flow == "ijump" for a, (m, size) in b.symbols.items() if m == n for i in b.decode(a, a + size))}
+    assert {i.func for i in interpreters(b)} == with_table
 
 
 @pytest.mark.parametrize("cc", ["gcc", "clang"])
@@ -121,7 +123,7 @@ def test_a_tail_call_through_a_function_table_is_not_a_switch(tmp_path, cc, mode
         if t.kind == "calls":
             assert set(t.targets) == wanted
         else:  # clang 23 turns the table into a switch whose cases tail-jump to a0..a4: that is one
-            hops = {i.target for x in t.targets for i in b.decode(x, x + 16)[:2] if i.flow == "jump"}
+            hops = {next(i.target for i in b.decode(x, x + 64) if i.flow in ("jump", "call", "ret")) for x in t.targets}
             assert hops == wanted, [hex(x) for x in t.targets]
     assert not wanted & {x for _, ts in b.jump_tables().values() for x in ts}  # never hidden as cases
     from maid.inventory import inventory
