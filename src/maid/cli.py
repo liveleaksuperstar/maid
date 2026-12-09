@@ -579,6 +579,31 @@ def cmd_payload(args) -> int:
                 f.write(plain)
             print(f"{dest}  {row['magic']} {len(plain)} bytes from {row['label']} ({row['method']})")
             n += 1
+    emulated = [(rec, row, p) for rec in EvidenceStore(con, sha).by_tool("decode.emulate")
+                for row in rec["result"] or [] for p in row.get("payloads") or []]
+    if emulated and not args.emulate:
+        print(f"maid: {len(emulated)} file(s) found by emulation are not written: add --emulate to run "
+              "the interpreter again", file=sys.stderr)
+    elif emulated:
+        from . import emulate
+        from .authority import Refused, require_user
+        try:
+            require_user("emulate-code", f"emulate decode loops of {binary.path} (sha256 {binary.sha256[:12]})")
+        except Refused as e:
+            print(f"maid: {e}", file=sys.stderr)
+            return 2
+        for rec, row, p in emulated:
+            r = emulate.run_from(binary, row["start"], row["stop"], emulate.LONG if p.get("long") else None)
+            plain = next((d for _, d in r.writes + r.stack + r.heap if payload.sha256(d) == p["sha256"]), None)
+            if plain is None:
+                print(f"maid: {p['sha256'][:12]}: emulating again gave other bytes, skipped", file=sys.stderr)
+                continue
+            dest = os.path.join(args.out, p["sha256"] + ".bin")
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # not executable
+            with os.fdopen(fd, "wb") as f:
+                f.write(plain)
+            print(f"{dest}  {p['magic']} {len(plain)} bytes emulated from {row['start']:#x} ({rec['ev_id']})")
+            n += 1
     if not n:
         print("no decoded payloads in this run")
     return 0
@@ -843,6 +868,9 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--db", required=True)
     pl.add_argument("--out", default="maid-payloads")
     pl.add_argument("--binary", help="the analysed file, if it moved since the run")
+    pl.add_argument("--emulate", action="store_true",
+                    help="also make again the files decode.emulate found, by running its confined interpreter "
+                         "(asks for your code, as maid run --emulate does)")
     pl.set_defaults(fn=cmd_payload)
 
     e = sub.add_parser("evidence", help="print one evidence record (reopen a citation)")
