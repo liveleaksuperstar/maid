@@ -6,6 +6,7 @@ both share the board through the same SQLite file, so the locking story is ident
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -282,7 +283,7 @@ class Worker(threading.Thread):
             judge = None
         try:
             ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, judge,
-                                                   self.judge_mode, self.checker())
+                                                   self.judge_mode, self.checker(), *self.keep_gate(board.con))
             if judge is not None:
                 self.outage.ok()
         except ModelUnavailable:
@@ -291,14 +292,18 @@ class Worker(threading.Thread):
                 raise
             judge = None
             ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, None, "off",
-                                                   self.checker())
+                                                   self.checker(), *self.keep_gate(board.con))
         if judge is None and self.judge_mode != "off":
             board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "degraded": "judge unavailable",
                                                           "text": "reviewed without the entailment check"})
         for c in disputed:
-            board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c})
+            by = c.pop("struck_by", None)  # blind, calibration; the judge and a symbolic check post without one
+            board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c,
+                                                           **({"by": by} if by else {})})
             why = c.get("judge_reason") or ""
-            if (c.get("check") or {}).get("result") == "refuted":
+            if by == "calibration":
+                continue  # a low score is not a refutation: the claim may be restated on better evidence
+            if (c.get("check") or {}).get("result") == "refuted" or by == "blind":
                 ledger.refute(board.con, task, c, why, self.name)
             else:
                 ledger.refute(board.con, task, c, "disputed by the entailment check" + (f": {why}" if why else ""),
@@ -325,6 +330,25 @@ class Worker(threading.Thread):
                                                          "reasons": reasons})
             board.reject(task["id"], self.name, reasons)
 
+
+    def keep_gate(self, con) -> tuple:
+        """(blind checker, calibrated keep gate) for review, from the run's "keep_gate" meta that `maid run`
+        writes, so worker processes (--procs) use the same settings. Built once per worker."""
+        if getattr(self, "_keep", None) is None:
+            from .db import get_meta
+            blind = gate = None
+            try:
+                conf = json.loads(get_meta(con, "keep_gate") or "{}")
+            except ValueError:
+                conf = {}
+            if conf.get("blind", True):  # on unless the run turned it off
+                from .blindcheck import BlindChecker
+                blind = BlindChecker(self.binary)
+            if conf.get("calibration"):
+                from .calibrate import KeepGate
+                gate = KeepGate(conf["calibration"], conf.get("target"), conf.get("confidence"), conf.get("mode"))
+            self._keep = (blind, gate)
+        return self._keep
 
     def checker(self):
         """The symbolic claim checker for this worker's binary, built once (it caches paths)."""

@@ -90,7 +90,8 @@ def describe(model) -> dict:
     out["endpoint"] = model.base_url
     out["request"] = {"model": model.model, "temperature": model.temperature, "max_tokens": model.max_tokens,
                       "seed": getattr(model, "seed", None),
-                      "thinking": False, "output": "json_schema"}
+                      "thinking": False, "output": "json_schema",
+                      **({"reason_first": True} if getattr(model, "reason_first", False) else {})}
     props = model.props() if hasattr(model, "props") else None
     if props:
         gen = props.get("default_generation_settings") or {}

@@ -195,6 +195,12 @@ pointer, which way a loop walks) and settle each by symbolic execution of the fu
 A refuted claim is struck with the code's own values as the reason and a `symex.check` record as
 the citation; a claim whose every readable part held skips the judge. See [SYMBOLIC.md](SYMBOLIC.md).
 
+**Blind questions and the keep threshold** (`blindcheck.py`, `calibrate.py`) run after the
+symbolic checks. Each role claim becomes yes/no questions answered from the binary alone, without
+the claim; a "no" over a closed call reach strikes it. With `--calibration`, the judge's verdict,
+the checks' results and the claim's own shape are combined into one score, and a claim is kept when
+the score passes a threshold calibrated on graded claims (docs/CALIBRATION.md).
+
 **The adversarial critic** (`critic.py`) runs after the judge, on at most two headline model
 claims per task (identities first; rule claims and low-confidence claims are skipped). The
 author model names the most likely other reading of the same evidence and one read-only tool
@@ -565,6 +571,8 @@ tests/test_memory_safety.py enforces all of this.
 | verify.py | review and judging |
 | symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
 | claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
+| blindcheck.py | blind role questions: does the code a claim is about print, use the network, encrypt, check for a debugger, compare strings or run a command, answered from the binary without the claim |
+| calibrate.py | the combined claim score, its keep threshold (claims or functions mode) and the calibrated keep gate in review |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
 | selfplay.py, selfplay_gen.py | self-play: generated programs with answer keys, and the grader that marks claims against them ([SELFPLAY.md](SELFPLAY.md)) |
 | coordinator.py | the task graph and main loop |

@@ -227,6 +227,21 @@ without citing its code, which the rule asks the writer to do. Most role claims 
 note that already gives the role, so a replay cannot show the rule's main effect: a writer told
 to cite the grounds, and turned back when it does not. That needs a new run.
 
+## Iteration 5: blind role questions and a calibrated keep threshold
+
+Details in [CALIBRATION.md](CALIBRATION.md).
+
+1. Blind role questions (default on): a role claim is checked by asking whether the code it is about,
+   or anything it calls, does that job at all, answered from the binary without the claim. A "no"
+   over a closed call reach strikes it. On all three banks it contradicted 8 claims, all false; the
+   replay strikes one more false claim on the baseline bank and no true one (36/44 kept true, 82%).
+2. A combined claim score and a keep threshold calibrated on held-out functions (`--calibration`,
+   off by default). In functions mode at an 80% target, 80% of held-out functions had no false claim
+   kept (review alone: 70%), keeping 237 of review's 332 claims; at 90%, 91% clean and a third of the
+   claims kept. The score's AUROC is 0.66: not yet strong enough to certify "kept claims at least 90%
+   true" (claims mode), which needs about 160 kept calibration claims or a stronger score.
+3. Reason first, then JSON (`--reason-first`, off): needs a new run and a graded sample.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
@@ -246,5 +261,8 @@ of the report would be misled by; "true struck" is what the gate threw away.
 | 2026-12-08 | iter 2 full run (PR 30), judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 49/61 (80%) ¹ | 12 | 64/93 (69%) | 17/29 | 15/64 |
 | 2026-12-09 | replay on the baseline bank: symbolic checks (validator rerun, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/47 (77%) | 11 | 60/100 (60%) | 29/40 | 24/60 |
 | 2026-12-09 | replay on the PR 27 bank: symbolic checks (validator rerun, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 44/47 (94%) | 3 | 72/100 (72%) | 25/28 | 28/72 |
+| 2026-12-09 | replay on the baseline bank: blind role questions (validator, symbolic, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/44 (82%) | 8 | 60/100 (60%) | 32/40 | 24/60 |
+| 2026-12-09 | held-out functions, 8 splits pooled: calibrated keep, functions mode 80% (review alone: 278/332) | qwen3.5-4b Q4_K_M | combo (42 functions) | 201/237 (85%) | 36 | - | - | - |
+| 2026-12-09 | held-out functions, 8 splits pooled: calibrated keep, functions mode 90% | qwen3.5-4b Q4_K_M | combo (42 functions) | 96/109 (88%) | 13 | - | - | - |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.
