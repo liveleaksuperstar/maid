@@ -12,6 +12,7 @@ the same evidence text a model would see. It is the offline baseline and test do
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from typing import Any, Protocol
@@ -55,6 +56,28 @@ JUDGE_SYSTEM = ("You check reverse-engineering claims against tool output. Answe
                 "braces on a line are correct: do not argue against them. Dispute a claim for what its own "
                 "words get wrong, not for detail it leaves out. Write the reason first, then the verdict. "
                 + UNTRUSTED_NOTE)
+RECORD_ENV = "MAID_RECORD_DIR"  # bench/finetune: every request and reply, as JSON lines, one file per process
+
+
+def record(kind: str, messages: list[dict], schema: dict, reply: Any, meta: dict | None = None) -> None:
+    """Append one model call to $MAID_RECORD_DIR/<pid>.jsonl when that is set (`--record-dir`).
+
+    Fine-tuning data (docs/FINETUNE.md) needs the exact prompt the model saw, which the run
+    database does not keep. One file per process, so `--procs` workers never share a file; a
+    recording that cannot be written is skipped, never a reason to stop the run."""
+    d = os.environ.get(RECORD_ENV)
+    if not d:
+        return
+    try:
+        os.makedirs(d, exist_ok=True)
+        line = json.dumps({"kind": kind, "ts": time.time(), "meta": meta or {}, "messages": messages,
+                           "schema": schema, "reply": reply}, ensure_ascii=False)
+        with open(os.path.join(d, f"{os.getpid()}.jsonl"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except (OSError, TypeError, ValueError):
+        pass
+
+
 JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; the 4B's context is 16K tokens
 
 
@@ -151,7 +174,7 @@ class OpenAICompatModel:
         return n if isinstance(n, int) and 0 < n <= 64 else None
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
-              purpose: str = "author") -> dict:
+              kind: str = "act", meta: dict | None = None, purpose: str = "author") -> dict:
         body = {
             "model": self.model,
             "messages": messages,
@@ -172,13 +195,15 @@ class OpenAICompatModel:
             if choice.get("finish_reason") == "length":
                 budget = body["max_tokens"]
                 if retry:  # a cut-off reply is never valid JSON: ask once more with twice the room
-                    return self._chat(messages, schema, max_tokens=2 * budget, retry=False, purpose=purpose)
+                    return self._chat(messages, schema, max_tokens=2 * budget, retry=False, kind=kind, meta=meta,
+                                      purpose=purpose)
                 raise ModelError(f"model reply cut off at {budget} tokens")
             out = json.loads(choice["message"]["content"])
         except (requests.RequestException, KeyError, IndexError, ValueError) as e:
             raise ModelError(f"model call failed: {e}") from e
         if not isinstance(out, dict):
             raise ModelError("model reply is not a JSON object")
+        record(kind, messages, schema, out, {"model": self.model, "seed": self.seed, **(meta or {})})
         return out
 
     def _count(self, purpose: str, reply: Any, seconds: float) -> None:
@@ -215,11 +240,13 @@ class OpenAICompatModel:
         task = getattr(ctx, "task", None)
         kind = task.get("kind") if isinstance(task, dict) else None
         # summaries over other tasks' notes are the decomposition's own cost: counted apart
-        return self._chat(messages, schema, purpose="summary" if kind in SUMMARY_KINDS else "author")
+        return self._chat(messages, schema, purpose="summary" if kind in SUMMARY_KINDS else "author",
+                          meta={"task": task.get("id"), "attempt": task.get("attempts")}
+                          if isinstance(task, dict) else None)
 
     def critique(self, messages: list[dict], schema: dict) -> dict:
         """One critic step (critic.py): a challenge or a verdict, as JSON."""
-        return self._chat(messages, schema, max_tokens=512, purpose="critic")
+        return self._chat(messages, schema, max_tokens=512, kind="critique", purpose="critic")
 
     def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
         """(verdict, reason, the evidence line it relied on) per claim, in one call (M2.6): a few
@@ -246,7 +273,7 @@ class OpenAICompatModel:
                "say whether they support it."},
         ]
         try:
-            out = self._chat(msgs, schema, max_tokens=48 + 150 * n, purpose="judge")["verdicts"]
+            out = self._chat(msgs, schema, max_tokens=48 + 150 * n, kind="judge", purpose="judge")["verdicts"]
         except ModelUnavailable:
             raise  # no verdict because nobody answered: the review waits, it is not waved through
         except (ModelError, KeyError, TypeError):

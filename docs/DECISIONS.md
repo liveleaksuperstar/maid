@@ -782,6 +782,26 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   misreading `lea`, shifts and `setcc` or by arguing with facts the rules had proven. More notes
   (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
   facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
+- **Self-play claim bank.** Hand grading gives a hundred claims at a time. Generated C programs
+  (33 templates, random constants, keys and opcodes, built with gcc and clang at every `-O`
+  level) come with a spec of every function, and `selfplay.py` grades claims against it and the
+  unstripped build: calls, call sites, strings, numbers, the canary, algorithms, purposes,
+  arguments, opcodes. A part that fails makes the claim false; a claim is true only when checked
+  parts remain and few, and no arithmetic or branch words, are left unchecked; the rest stay open.
+  On the two hand-graded banks every false verdict (27) matched and 50 of 54 true ones did, with
+  about 40% decided. Grading the rules' own claims on 60 builds found two rule bugs (the
+  interpreter's jump-table bias, an XOR-loop false positive). See [SELFPLAY.md](SELFPLAY.md).
+- **Fine-tuning on maid's own mistakes.** The self-play bank trains a QLoRA adapter for the 4B
+  (bench/finetune). The judge learns from the exact request review sends it, rebuilt from the run
+  database, with the grader's verdicts as targets and reasons that name only the kind of check
+  that failed (the answer key's names are invisible to the judge, so a target using them would
+  teach invention). The author learns from its own recorded replies with false and unchecked
+  claims removed (rejection sampling), since no better author exists to imitate. The split is by
+  program; the hand-graded combo binary is refused by SHA-256, so its banks measure transfer.
+  On 8 GB: NF4 weights, checkpointing, and the output layer only on the reply's positions (a
+  248K vocabulary makes full logits the largest tensor). The adapter is merged and the result
+  quantized, and compared with the base quantized the same way, not with the imatrix GGUF in use.
+  See [FINETUNE.md](FINETUNE.md).
 - **Accuracy, iteration 3 (writer side).** The judge passed all eleven false claims the iteration
   2 run kept, so the fix is in what the writer sees: an `{args: ...}` note on each call line
   (which value goes in which argument, read back to the previous call or jump), a validator

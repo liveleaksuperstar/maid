@@ -617,6 +617,71 @@ def cmd_accuracy(args) -> int:
     return 0
 
 
+def cmd_selfplay(args) -> int:
+    """Self-play: write a test program with its answer key, grade a run's claims against a key, or
+    measure the grader against a hand-graded bank (docs/SELFPLAY.md)."""
+    import sqlite3
+
+    from . import accuracy, selfplay
+
+    if args.action == "gen":
+        from .selfplay_gen import program
+        if not args.out:
+            print("maid selfplay gen: --out DIR is required", file=sys.stderr)
+            return 2
+        os.makedirs(args.out, exist_ok=True)
+        src, spec = program(args.seed)
+        with open(os.path.join(args.out, "prog.c"), "w") as f:
+            f.write(src)
+        with open(os.path.join(args.out, "spec.json"), "w") as f:
+            json.dump(spec, f, indent=1)
+        print(f"{args.out}/prog.c and spec.json: {len(spec['functions'])} functions", file=sys.stderr)
+        return 0
+    if not (args.db and args.truth):
+        print(f"maid selfplay {args.action}: --db (the run) and --truth (the unstripped build) are required",
+              file=sys.stderr)
+        return 2
+    con = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)  # never migrates or writes the run
+    con.row_factory = sqlite3.Row
+    spec = selfplay.load_spec(args.spec)
+    if args.names_visible:
+        spec["names_visible"] = True
+    truth = selfplay.Truth(args.truth, spec, con)
+    if args.action == "agree":
+        if not args.file:
+            print("maid selfplay agree: FILE (a hand-graded bank) is required", file=sys.stderr)
+            return 2
+        a = selfplay.agreement(accuracy.load(args.file), truth, args.max_unchecked)
+        if args.json:
+            print(json.dumps(a, indent=2))
+            return 0
+        cm = a["confusion"]
+        print(f"decided {a['decided']}/{a['graded']} ({a['coverage']}); agree {a['agree']}\n"
+              f"auto true:  {cm['tt']} hand true, {cm['ft']} hand false (precision {a['auto_true_precision']})\n"
+              f"auto false: {cm['ff']} hand false, {cm['tf']} hand true (precision {a['auto_false_precision']})\n"
+              f"left open:  {cm['t?']} hand true, {cm['f?']} hand false")
+        for d in a["disagreements"]:
+            print(f"- hand {'true' if d['hand'] else 'false'}, auto {'false' if d['hand'] else 'true'}: "
+                  f"{d['claim'][:110]}  [{d['auto_why'][:90] or ', '.join(d['unchecked'])}]")
+        return 0
+    rows = accuracy.bank(con)
+    known = [r for path in args.known or [] for r in accuracy.load(path)]
+    graded = {accuracy._key(r["claim"]["claim"]): r for r in known if r.get("true") is not None}
+    for r in rows:
+        g = graded.get(accuracy._key(r["claim"]["claim"]))
+        r["true"], r["why"] = (g["true"], g.get("why", "")) if g else (None, "")
+        if g:
+            r["graded_by"] = g.get("graded_by", "hand")
+    rows = selfplay.grade_rows(rows, truth, args.max_unchecked)
+    if args.out:
+        accuracy.save(args.out, rows)
+    s = accuracy.score(rows)
+    print(json.dumps(s, indent=2) if args.json else accuracy.markdown(s, args.label or "self-play grade"))
+    print(f"{len(rows)} claims; {s['graded']} graded ({sum(r.get('graded_by') == 'auto' for r in rows)} by the "
+          f"rules), {s['ungraded']} left open" + (f"; written to {args.out}" if args.out else ""), file=sys.stderr)
+    return 0
+
+
 def cmd_payload(args) -> int:
     """Write the payloads a run decoded (payload.scan records) to files, made again from the binary
     and each record's method and key. The files are data for a separate `maid run`; nothing is run."""
@@ -815,6 +880,8 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--fallback-endpoint", default=os.environ.get("MAID_FALLBACK_ENDPOINT"),
                         help="a second server used while the first is unavailable (e.g. a 4B on the CPU)")
         sp.add_argument("--fallback-model-name", default=os.environ.get("MAID_FALLBACK_MODEL"))
+        sp.add_argument("--record-dir", help="append every model request and reply to DIR/<pid>.jsonl, for "
+                                             "fine-tuning data (docs/FINETUNE.md); the files hold the sample's text")
         sp.add_argument("--model-wait", type=float, default=600.0,
                         help="seconds tasks wait for an unavailable model before the run goes on with the rules alone")
         sp.add_argument("--retry-blocked", action="store_true", help="with --resume: give blocked tasks another try")
@@ -957,6 +1024,25 @@ def main(argv: list[str] | None = None) -> int:
     model_opts(ac)
     ac.set_defaults(fn=cmd_accuracy)
 
+    sp = sub.add_parser("selfplay", help="grade claims automatically against a program's answer key")
+    sp.add_argument("action", choices=["gen", "grade", "agree"],
+                    help="gen: write a generated program and its spec to --out; grade: mark a run's claims "
+                         "true/false against --truth and --spec; agree: compare the grader with a hand-graded FILE")
+    sp.add_argument("file", nargs="?", help="agree: a hand-graded bank (JSON lines)")
+    sp.add_argument("--db", help="the run's maid.db (read only)")
+    sp.add_argument("--truth", help="the unstripped build (symbols, ideally -g)")
+    sp.add_argument("--spec", help="the program's spec.json (roles, algorithms, arguments, opcodes)")
+    sp.add_argument("--out", help="gen: a folder; grade: where to write the graded claims")
+    sp.add_argument("--seed", type=int, default=1, help="gen: the program's seed")
+    sp.add_argument("--known", action="append", help="grade: a graded bank whose verdicts carry over")
+    sp.add_argument("--max-unchecked", type=int, default=4,
+                    help="content words a claim may leave unchecked and still be graded true (default 4)")
+    sp.add_argument("--names-visible", action="store_true",
+                    help="maid read a build with symbols: function names in claims refer to functions")
+    sp.add_argument("--label", help="a title for the printed scores")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_selfplay)
+
     pl = sub.add_parser("payload", help="write the payloads a run decoded to files (for a separate maid run)")
     pl.add_argument("--db", required=True)
     pl.add_argument("--out", default="maid-payloads")
@@ -1023,6 +1109,9 @@ def main(argv: list[str] | None = None) -> int:
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 
     args = p.parse_args(argv)
+    if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
+        from .llm import RECORD_ENV
+        os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)
     from .authority import Refused
     if args.cmd != "serve":  # llama-server, started by serve, would inherit the limit
         limit_memory(args.max_memory)

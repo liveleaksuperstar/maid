@@ -175,6 +175,8 @@ been graded this way yet.
 | [docs/MODELS.md](docs/MODELS.md) | model servers, `maid serve` and memory, author and judge, outages |
 | [docs/MCP.md](docs/MCP.md) | the MCP server and Claude Code plugin |
 | [docs/SANDBOX.md](docs/SANDBOX.md) | design only: a future layered sandbox for running samples, and how traces become evidence |
+| [docs/SELFPLAY.md](docs/SELFPLAY.md) | self-play: generated programs with answer keys, and a grader that marks claims true or false without a person |
+| [docs/FINETUNE.md](docs/FINETUNE.md) | a LoRA fine-tune of the 4B on its own graded mistakes, on one 8 GB card, measured on banks it never saw |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | every design decision, its reason and the measurements behind it |
 | [docs/SYMBOLIC.md](docs/SYMBOLIC.md) | symbolic checks of claims about constants, arithmetic, branches and pointers, before the judge; what they caught |
 | [integrations/ghidra](integrations/ghidra) | import a report into Ghidra, mark claims right or wrong, export Ghidra's C as evidence |

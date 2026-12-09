@@ -33,9 +33,10 @@ from .evidence import EvidenceStore
 from .validator import INTERPRETIVE, Validator, norm
 
 
-def bank(con: sqlite3.Connection) -> list[dict]:
+def bank(con: sqlite3.Connection, rules: bool = False) -> list[dict]:
     """Every accepted model claim of the latest attempt of each Done task, with whether the report
-    keeps it (struck: disputed by the judge or refuted by the critic)."""
+    keeps it (struck: disputed by the judge or refuted by the critic). rules: the rules' own
+    claims too, marked "by": "rules" (self-play uses them to test its grader: they are true)."""
     rows = con.execute(
         "SELECT th.task_id, th.kind, th.body, t.kind AS tkind, t.payload FROM thread th JOIN tasks t "
         "ON t.id = th.task_id WHERE th.kind IN ('claim', 'disputed') AND t.state = 'done' "
@@ -48,11 +49,11 @@ def bank(con: sqlite3.Connection) -> list[dict]:
     out = []
     for r in rows:
         b = json.loads(r["body"])
-        if r["kind"] != "claim" or b.get("by") == "rules":
+        if r["kind"] != "claim" or (b.get("by") == "rules" and not rules):
             continue
         c = b["claim"]
         by = struck.get((r["task_id"], c.get("claim")))
-        out.append({"task": r["task_id"], "task_kind": r["tkind"],
+        out.append({**({"by": "rules"} if b.get("by") == "rules" else {}), "task": r["task_id"], "task_kind": r["tkind"],
                     "func": (json.loads(r["payload"] or "{}") or {}).get("name"),
                     "claim": {k: v for k, v in c.items() if k != "validator_notes"},
                     "kept": by is None, "struck_by": by})
@@ -165,16 +166,20 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
             continue
         ask.setdefault(r["task"], []).append((r, v.claim))
     for task, group in sorted(ask.items()):
-        proven = [r["ev_id"] for r in con.execute(
-            "SELECT e.ev_id FROM evidence e JOIN tasks t ON t.id = json_extract(e.args, '$.task') "
-            "WHERE e.tool = 'rules.proven' AND e.sha = ? AND t.id = ? "
-            "AND json_extract(e.args, '$.attempt') = t.attempts", (store.sha, task))]
-        verdicts, reasons = judge_claims(store, judge, [c for _, c in group], proven)
+        verdicts, reasons = judge_claims(store, judge, [c for _, c in group], proven_ids(con, store.sha, task))
         for (r, _), v, (why, line) in zip(group, verdicts, reasons):
             r["replay_kept"] = v is not False  # no verdict: review would not strike it
             r["replay_why"] = f"judge: {why}" if v is False else ""
             r["replay_judge_line"] = line
     return out
+
+
+def proven_ids(con: sqlite3.Connection, sha: str, task: int) -> list[str]:
+    """The task's rules.proven records of its latest attempt: the context review shows the judge."""
+    return [r["ev_id"] for r in con.execute(
+        "SELECT e.ev_id FROM evidence e JOIN tasks t ON t.id = json_extract(e.args, '$.task') "
+        "WHERE e.tool = 'rules.proven' AND e.sha = ? AND t.id = ? "
+        "AND json_extract(e.args, '$.attempt') = t.attempts", (sha, task))]
 
 
 def markdown(s: dict, title: str = "") -> str:

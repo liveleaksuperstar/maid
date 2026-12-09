@@ -8,6 +8,7 @@ maid worker    run one extra worker process against an existing board
 maid eval      dissect a stripped build and score it against the unstripped build
 maid judgebench  measure the judge: plant false claims with valid citations in a run
 maid accuracy  truth rate of kept claims: sample to grade, score, replay the gate
+maid selfplay  grade claims automatically against a generated program's answer key
 maid compare-agents  one agent against the multi-agent default: accuracy and inference cost
 maid evidence  print one evidence record (reopen a citation)
 maid payload   write the payloads a run decoded to files (for a separate maid run)
@@ -75,6 +76,7 @@ These apply to `run`, `eval` and `worker`.
 | `--critic off\|headline\|all` | the adversarial critic (default `headline`: identity claims, and behaviours in specialist, module and rollup tasks; `all`: every model behaviour and identity claim). Runs only when the judge does |
 | `--symbolic on\|off` | check the model's claims about constants, arithmetic, branches, pointers and loop direction by symbolic execution of the code, before the judge; refuted claims are struck with the counter-evidence, fully checked ones skip the judge (default `on`). See [SYMBOLIC.md](SYMBOLIC.md) |
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
+| `--record-dir DIR` | append every model request and reply to `DIR/<pid>.jsonl`; fine-tuning data ([FINETUNE.md](FINETUNE.md)). The files hold the sample's text |
 | `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
 
 Environment: `MAID_API_KEY`, `MAID_JUDGE_API_KEY` and `MAID_FALLBACK_API_KEY` are sent as
@@ -241,6 +243,24 @@ checks run too (`--symbolic off` to leave them out), so their effect is measured
 `--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
 each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.
 Default 1.
+
+## maid selfplay
+
+```
+maid selfplay gen --seed N --out DIR
+maid selfplay grade --db RUN.db --truth FULL --spec SPEC.json [--out FILE] [--known BANK.jsonl ...]
+                    [--max-unchecked 4] [--names-visible] [--label TEXT] [--json]
+maid selfplay agree BANK.jsonl --db RUN.db --truth FULL --spec SPEC.json [--max-unchecked 4] [--json]
+```
+
+Grades claims without a person, for programs whose answer key is known. `gen` writes one
+generated program (`prog.c`) and its spec (`spec.json`: each function's roles, algorithm,
+arguments, callees and, for an interpreter, its opcodes). `grade` marks every accepted model claim
+of a run true, false or open against `--truth` (the unstripped build) and `--spec`, and prints the
+rates over the claims it decided. `--names-visible` says maid read a build with symbols, so names
+in claims are functions. `agree` measures the grader against a hand-graded bank. The database is
+opened read-only. The batch (many programs, many builds, `maid eval` on each) is
+`bench/selfplay/selfplay.py`. See [SELFPLAY.md](SELFPLAY.md).
 
 ## maid compare-agents
 

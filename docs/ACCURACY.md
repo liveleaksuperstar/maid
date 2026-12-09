@@ -54,6 +54,9 @@ disassembly lines) needs a new run and a newly graded sample.
 Report both rates. A fix that raises the kept truth rate by striking many true claims has not
 made the report better: "true claims struck" must not rise much.
 
+A larger, automatically graded bank comes from self-play on generated programs: see
+[SELFPLAY.md](SELFPLAY.md). The hand-graded banks here stay the ground truth it is checked against.
+
 ## Baseline (2026-12-08): why false claims survived
 
 Qwen3.5-4B Q4_K_M as author and judge, critic `headline`, main at e0a101e plus PR 25. 112
