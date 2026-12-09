@@ -30,12 +30,15 @@ from .coverage import Coverage, compute
 from .db import connect, get_meta, set_meta, to_db, tx
 from .inventory import exec_bytes
 from .inventory import data_objects, function_at
-from .roles import DEFAULT_WORKERS
+from .roles import DEFAULT_WORKERS, ROLES
 from .tools import MAX_LIB
 from .worker import Outage, Worker
 from .llm import usage_of
 from .junk import clusters as _clusters
 from .inventory import inventory as _inventory
+
+
+MAX_RESTARTS = 2  # times a dead worker thread is started again (R2)
 
 
 @dataclass
@@ -74,6 +77,9 @@ class Coordinator:
         self.board = Board(self.con)
         self.stop = threading.Event()
         self.workers: list[Worker] = []
+        self.restarts: dict[str, int] = {}  # worker name -> times restarted (R2)
+        self.gone: dict[str, str] = {}  # worker name -> why it died for good
+        self.stall_reason: str | None = None
 
     def seed(self) -> None:
         self.binary.sweep()  # outside the transaction: a large sweep must not hold the write lock
@@ -95,18 +101,58 @@ class Coordinator:
                 set_meta(self.con, "judge_model", getattr(self.judge_model, "name", "?"))
         self.board.add("triage", "binary", priority=100)
 
+    def _worker(self, name: str, role: str) -> Worker:
+        w = Worker(name, role, self.db_path, self.binary, self.model, self.stop,
+                   self.lease, self.poll, self.strict, judge_model=self.judge_model, outage=self.outage,
+                   critic=self.critic, synth_model=self.synth_model, symbolic=self.symbolic)
+        w.start()
+        return w
+
     def spawn(self) -> None:
         for role, n in self.counts.items():
             for i in range(n):
-                w = Worker(f"{role}-{i + 1}", role, self.db_path, self.binary, self.model, self.stop,
-                           self.lease, self.poll, self.strict, judge_model=self.judge_model, outage=self.outage,
-                           critic=self.critic, synth_model=self.synth_model, symbolic=self.symbolic)
-                w.start()
-                self.workers.append(w)
+                self.workers.append(self._worker(f"{role}-{i + 1}", role))
         for argv in self.proc_argv:
             name = argv[argv.index("--name") + 1]
             self.procs[name] = procs.start(argv)
             self.log(f"[coordinator] started worker process {name} (pid {self.procs[name].pid})")
+
+    def tend(self) -> str | None:
+        """Restart worker threads that died (review R2), each at most MAX_RESTARTS times. Returns why
+        the run cannot go on when a role has open work and no live worker left, else None."""
+        if self.stop.is_set():
+            return None
+        for k, w in enumerate(self.workers):
+            if w.is_alive() or w.name in self.gone:
+                continue
+            why = w.died or (w.errors[-1] if w.errors else "the thread ended")
+            n = self.restarts.get(w.name, 0)
+            if n >= MAX_RESTARTS:
+                self.gone[w.name] = why
+                self.log(f"[coordinator] worker {w.name} died {n + 1} times, not restarted: {why}")
+                continue
+            self.restarts[w.name] = n + 1
+            self.log(f"[coordinator] worker {w.name} died ({why}); restarted ({n + 1}/{MAX_RESTARTS})")
+            fresh = self._worker(w.name, w.role)
+            fresh.done, fresh.errors = w.done, w.errors
+            self.workers[k] = fresh
+        if self.procs:  # worker processes may hold any role: their deaths are procs.py's to report
+            return None
+        live = {w.role for w in self.workers if w.is_alive()}
+        for role in {w.role for w in self.workers} - live:
+            if role == "verify":
+                waiting = self.con.execute("SELECT COUNT(*) FROM tasks WHERE state='review'").fetchone()[0]
+            else:
+                kinds = ROLES[role]
+                if any(kinds and set(kinds) <= set(ROLES[r]) for r in live):
+                    continue  # another live role does this work
+                marks = ",".join("?" * len(kinds))
+                waiting = self.con.execute(f"SELECT COUNT(*) FROM tasks WHERE state IN ('backlog', 'in_progress')"
+                                           f" AND kind IN ({marks})", kinds).fetchone()[0] if kinds else 0
+            if waiting:
+                why = "; ".join(sorted({v for n, v in self.gone.items() if n.startswith(role + "-")}))
+                return f"no {role} worker is alive and {waiting} task(s) wait for one ({why})"
+        return None
 
     def _alive(self) -> set[str]:
         return ({w.name for w in self.workers if w.is_alive()}
@@ -303,6 +349,12 @@ class Coordinator:
                     n = self.board.extend_leases(gap)
                     self.log(f"[coordinator] {gap:.0f} s passed between turns (sleep?): {n} lease(s) extended")
                 turn = time.monotonic()
+                dead = self.tend()
+                if dead:
+                    self.stall_reason = dead
+                    self.log(f"[coordinator] stalled: {dead}")
+                    status = "stalled"
+                    break
                 self.board.reap(alive=self._alive())
                 for tid, gone in self.board.release_blocked_deps():
                     self.log(f"[coordinator] task {tid} goes on without blocked task(s) {', '.join(map(str, gone))}")
@@ -358,6 +410,8 @@ class Coordinator:
             with tx(self.con):
                 set_meta(self.con, "elapsed", f"{time.time() - start:.1f}")
                 set_meta(self.con, "status", status)
+                if status == "stalled":
+                    set_meta(self.con, "stall_reason", self.stall_reason or "only blocked work remains")
                 record_usage(self.con, {"author": usage_of(self.model), "judge": usage_of(self.judge_model),
                                                "synthesis": usage_of(self.synth_model)})
         return RunResult(status, compute(self.con), time.time() - start,

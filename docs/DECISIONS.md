@@ -994,6 +994,42 @@ passes maid's action schema). Loading a real model is one test, run with MAID_ML
 The reference PC's card is an RX 7600 (gfx1102, 8 GiB, as check_env.py reports it), not an
 RX 7600 XT (a 16 GB card); the docs said XT and now say RX 7600.
 
+## Second review fixes (December 2026)
+
+An independent review at 2fccb41 (item IDs below are its own) found places where maid's gate
+failed open or its recovery did not recover. Each fix has the review's probe as a test in
+tests/test_fable_review.py.
+
+- **A2, the judge fails closed.** A judge reply that cannot be read (HTTP 4xx, prose, a cut-off
+  reply, a schema break) used to keep every claim as if judged. Now the judge is asked once more
+  with half the evidence, then the claim is kept marked `unjudged` with the error as its reason.
+  An unjudged claim does not count toward "interpreted" (status.py), the report marks it and
+  counts unjudged claims in its header. Handing the review back like an outage was rejected: an
+  overflowing prompt overflows again, so the task would never finish. The judge's evidence is
+  sized from the server's context (/props n_ctx, 2 characters a token for disassembly) instead of
+  a fixed 16,000 characters, which could overflow an 8K context. With `--judge-votes`, a dispute
+  plus a non-answer used to count as support; now it is a dispute.
+- **Review marks reach the report.** The symbolic checker's `proved` and the unjudged mark are
+  set during review, after the claim was posted, and the report read only the posted claim, so a
+  real run could never grade a function "verified" (the test injected the mark by hand). The
+  approved review now carries `marks` per claim text, and the report merges them.
+- **A5, sleep units.** "Sleeps for 5 seconds" was proved for `usleep(5)`: any unit other than ms or
+  minutes also accepted the bare argument. Now a claim that names a unit is converted with the
+  callee's unit (sleep seconds, usleep microseconds, Sleep/SleepEx milliseconds) and compared
+  exactly; only a claim with no unit may mean the bare argument.
+- **R1, a review that raises.** It used to wait for its lease and be retried for ever. Now it is
+  given back at once, and after two failures on one attempt the task is Blocked with the error as
+  the reason, which the report shows next to the blocked task.
+- **R2, dead workers.** A database error while claiming ended the worker thread unnoticed. The
+  claim is now inside the loop's error handling, with backoff; after five failures in a row the
+  worker stops and says why. The coordinator restarts a dead worker thread twice; when a role has
+  open work and no live worker left, the run ends `stalled` with the reason (meta `stall_reason`,
+  the report's status line and the CLI's last lines).
+- **R3, a model that never answered.** `maid run` asks the endpoint once before seeding and stops
+  with an error when it does not answer (`--skip-model-check` starts anyway and waits as before).
+  The report header and the final lines say how many tasks were done without the model and how
+  many reviews ran without the judge.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

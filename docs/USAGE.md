@@ -78,6 +78,7 @@ These apply to `run`, `eval` and `worker`.
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--record-dir DIR` | append every model request and reply to `DIR/<pid>.jsonl`; fine-tuning data ([FINETUNE.md](FINETUNE.md)). The files hold the sample's text |
 | `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
+| `--skip-model-check` | start even when the model server does not answer; without it `maid run` checks the endpoint once and stops with an error |
 
 Environment: `MAID_API_KEY`, `MAID_JUDGE_API_KEY` and `MAID_FALLBACK_API_KEY` are sent as
 bearer tokens; `MAID_JUDGE_ENDPOINT`, `MAID_JUDGE_MODEL`, `MAID_FALLBACK_ENDPOINT` and

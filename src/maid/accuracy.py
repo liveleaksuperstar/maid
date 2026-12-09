@@ -168,7 +168,9 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
     for task, group in sorted(ask.items()):
         verdicts, reasons = judge_claims(store, judge, [c for _, c in group], proven_ids(con, store.sha, task))
         for (r, _), v, (why, line) in zip(group, verdicts, reasons):
-            r["replay_kept"] = v is not False  # no verdict: review would not strike it
+            r["replay_kept"] = v is not False  # no verdict: review keeps it, marked unjudged (A2)
+            if v is None:
+                r["replay_unjudged"] = True
             r["replay_why"] = f"judge: {why}" if v is False else ""
             r["replay_judge_line"] = line
     return out

@@ -391,7 +391,7 @@ package maid never imports), only inside a memory budget, under a hard cap. See
 | Bad model reply (invalid JSON, cut off) | A cut-off reply is asked again with twice the token budget. Otherwise the step counts as a tool error and the task goes on. |
 | The machine sleeps (laptop lid) | The coordinator sees more time pass between two turns than its polling explains and extends every lease by the gap, so nothing is reaped on wake. A lease that expires while its worker is still alive gives the task its attempt back. |
 | A bug in an optional post-sweep step (junk clusters, modules, flow sites, interpreters, data objects) | That step is skipped with a comment on the sweep task; the run goes on without it, and `--resume` no longer hits it again. |
-| Worker exception | The task is given back (attempts apply) and the error goes into its thread. A verifier gives its review back at once. |
+| Worker exception | The task is given back (attempts apply) and the error goes into its thread. A verifier gives its review back at once; after two failed reviews of one attempt the task is Blocked with the error as the reason. A worker whose thread dies is restarted twice; a role with open work and no live worker ends the run `stalled`, with the reason. |
 | Worker dies silently | Its lease expires and the coordinator returns the task. |
 | Whole run killed (crash, reboot, OOM) | `maid run --resume` checks the board belongs to the same binary, returns every claim and review the dead process held, and continues. Done work stays done. `--retry-blocked` gives blocked tasks another try. |
 | Model server out of memory | Prevented by `maid serve`: a memory budget, a 512 MiB prompt cache and a per-server `MemoryMax`, so only the server can be killed. |

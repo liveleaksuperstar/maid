@@ -15,7 +15,7 @@ from .coverage import compute
 from .db import connect
 from .heuristic import HeuristicModel
 from .llm import FallbackModel, OpenAICompatModel
-from .report import write
+from .report import _model_lines, collect, write
 from .roles import ROLES
 from .worker import Worker
 
@@ -58,6 +58,11 @@ def _author_model(args):
     fallback = OpenAICompatModel(args.fallback_endpoint, args.fallback_model_name or args.model_name,
                                  os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"))
     return FallbackModel([primary, fallback])
+
+
+def _unreachable(model) -> str | None:
+    """Why the model (or the vote wrapper's inner model) cannot be reached, or None."""
+    return model.reachable() if hasattr(model, "reachable") else None
 
 
 def _judge_model(args):
@@ -159,6 +164,11 @@ def cmd_run(args) -> int:
             if os.path.exists(db + suffix):
                 os.remove(db + suffix)
     model = _model(args)
+    gone = None if getattr(args, "skip_model_check", False) else _unreachable(model)
+    if gone:
+        print(f"maid: the model server {gone}. Start it (maid serve MODEL), check --endpoint, or pass "
+              "--skip-model-check to start anyway and wait for it (--model-wait).", file=sys.stderr)
+        return 2
     workers = _workers(args.workers)
     single = getattr(args, "agents", "multi") == "single"
     if single:  # the baseline: one agent does every task, review is code alone (docs/AGENTS.md)
@@ -226,6 +236,10 @@ def cmd_run(args) -> int:
     cov = res.coverage
     print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
           f"| bytes {cov.bytes_done}/{cov.exec_bytes} | blocked {len(cov.blocked)}")
+    if res.status == "stalled" and coord.stall_reason:
+        print(f"stalled: {coord.stall_reason}")
+    for line in _model_lines(collect(coord.con)):
+        print(line.lstrip("- ").replace("**", ""))
     print(_depth_line(js))
     print(f"report: {md}\njson:   {js}" + (f"\nstory:  {story}" if story else ""))
     if res.status == "interrupted":
@@ -885,6 +899,8 @@ def main(argv: list[str] | None = None) -> int:
                                              "fine-tuning data (docs/FINETUNE.md); the files hold the sample's text")
         sp.add_argument("--model-wait", type=float, default=600.0,
                         help="seconds tasks wait for an unavailable model before the run goes on with the rules alone")
+        sp.add_argument("--skip-model-check", action="store_true",
+                        help="start even when the model server does not answer yet (tasks wait --model-wait)")
         sp.add_argument("--retry-blocked", action="store_true", help="with --resume: give blocked tasks another try")
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
         sp.add_argument("--decompiled", help="decompiler export (JSON from integrations/ghidra/"

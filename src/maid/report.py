@@ -32,9 +32,13 @@ def collect(con: sqlite3.Connection) -> dict:
         degraded = sorted({m["body"]["degraded"] for m in th if m["kind"] == "comment"
                            and m["body"].get("attempt") == t["attempts"] and m["body"].get("degraded")})
         reviews = [m["body"] for m in th if m["kind"] == "review"]
+        why_blocked = [m["body"]["blocked"] for m in th if m["kind"] == "comment" and m["body"].get("blocked")]
         disputed = [m["body"]["claim"] for m in th
                     if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
         if t["state"] == "done":
+            approved = [r for r in reviews if r.get("approved") and r.get("attempt") == t["attempts"]]
+            mk = (approved[-1].get("marks") or {}) if approved else {}
+            claims = [dict(c, **mk[c["claim"]]) if c["claim"] in mk else c for c in claims]
             gone = {d["claim"] for d in disputed}
             claims = [c for c in claims if c["claim"] not in gone]
             lowered = {m["body"]["downgraded"]["claim"]: m["body"]["downgraded"] for m in th
@@ -48,6 +52,7 @@ def collect(con: sqlite3.Connection) -> dict:
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
                     "missing": t["payload"].get("missing") or [], "degraded": degraded,
+                    "blocked_reason": why_blocked[-1] if why_blocked and t["state"] == "blocked" else None,
                     "last_review": reviews[-1] if reviews else None})
     summary, sites = callgraph.load(con)
     for t in out:
@@ -58,6 +63,7 @@ def collect(con: sqlite3.Connection) -> dict:
                        "image_base": get_meta(con, "image_base")},
             "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
             "coverage": compute(con).as_dict(), "tasks": out, "status": get_meta(con, "status"),
+            "stall_reason": get_meta(con, "stall_reason"),
             "ledger": ledger.rows(con), "knowledge": grades.summarize(con, out), "callgraph": summary,
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out)}
 
@@ -75,7 +81,37 @@ def _status(data: dict, cov: dict) -> str:
         return f"incomplete: the sweep was capped, {cov['sweep_cut']} executable bytes not reached"
     if data.get("status") == "unreadable":
         return "unreadable: no executable bytes found"
-    return "incomplete" + (f" ({data['status']})" if data.get("status") in ("stalled", "timeout", "interrupted") else "")
+    st = data.get("status")
+    why = f": {data['stall_reason']}" if st == "stalled" and data.get("stall_reason") else ""
+    return "incomplete" + (f" ({st}{why})" if st in ("stalled", "timeout", "interrupted") else "")
+
+
+RULES_ONLY_KINDS = ("sweep", "strings", "imports", "data", "junk", "library")  # worker.RULES_ONLY
+
+
+def unjudged(data: dict) -> int:
+    """Kept claims the judge was asked about and gave no verdict on (review A2)."""
+    return sum(1 for t in data["tasks"] for c in t["claims"] if c.get("judge") == "unjudged")
+
+
+def _model_lines(data: dict) -> list[str]:
+    """What the model did and did not do in this run, next to the model's name (review A2, R3)."""
+    out = []
+    uses = [t for t in data["tasks"] if t["state"] == "done" and t["kind"] not in RULES_ONLY_KINDS]
+    without = [t for t in uses if any("model unavailable" in d for d in t.get("degraded", []))]
+    nojudge = [t for t in uses if any("judge unavailable" in d for d in t.get("degraded", []))]
+    if without:
+        out.append(f"- **{len(without)} of {len(uses)} tasks done without the model**: it did not answer, so the "
+                   "rules alone wrote their claims" + (" (the model never answered in this run)"
+                                                       if len(without) == len(uses) else ""))
+    if nojudge:
+        out.append(f"- **{len(nojudge)} task{'s' if len(nojudge) != 1 else ''} reviewed without the entailment "
+                   "check** (the judge did not answer)")
+    n = unjudged(data)
+    if n:
+        out.append(f"- **{n} claim{'s' if n != 1 else ''} unjudged**: the entailment check gave no verdict; "
+                   "they passed the validator only and do not count toward interpreted")
+    return out
 
 
 def _knowledge(data: dict) -> list[str]:
@@ -135,7 +171,8 @@ def _blocked_lines(data: dict) -> list[str]:
     out = ["Blocked tasks (no verified claims after every attempt):", ""]
     for t in blocked:
         rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
-        out.append(f"- {t['kind']} {_code(t['name'] or t['key'])}{rng}")
+        why = t.get("blocked_reason") or "; ".join((t.get("last_review") or {}).get("reasons", []))
+        out.append(f"- {t['kind']} {_code(t['name'] or t['key'])}{rng}" + (f": {_md(why[:300])}" if why else ""))
     went_on = [t for t in data["tasks"] if t["missing"] and t["state"] != "blocked"]
     if went_on:
         out += ["", "Summaries written without some members:", ""]
@@ -210,6 +247,7 @@ def markdown(data: dict) -> str:
         f"- model: {data['model']}",
         *_pin_lines(data.get("model_pin")),
         f"- status: **{_status(data, cov)}**",
+        *_model_lines(data),
         "",
         "## Coverage",
         "",
@@ -249,8 +287,10 @@ def markdown(data: dict) -> str:
         for c in t["claims"]:
             proved = ", verified by symbolic execution" if (c.get("check") or {}).get("result") == "proved" else ""
             ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
+            nj = (f", **unjudged**: the entailment check gave no verdict ({_md(c.get('judge_reason') or '')})"
+                  if c.get("judge") == "unjudged" else "")
             lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}, "
-                         f"by {c.get('by', 'model')}{proved}{ok})_" + (f" `{c['id']}`" if c.get("id") else ""))
+                         f"by {c.get('by', 'model')}{proved}{ok}{nj})_" + (f" `{c['id']}`" if c.get("id") else ""))
             for ci in c["cites"]:
                 lines.append(f"  - {_cite(ci)}")
         for x in t.get("callsites", [])[:12]:

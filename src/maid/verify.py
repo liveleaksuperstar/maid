@@ -82,7 +82,11 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         disputed = [dict(c, judge_reason=r, judge_line=ln) if (r or ln) else c
                     for c, v, (r, ln) in zip(ask, verdicts, reasons_by) if v is False]
         gone = {id(c) for c, v in zip(ask, verdicts) if v is False}
-        checked = [c for c in checked if id(c) not in gone]  # keep the claims' order
+        # no verdict is not approval (review A2): the claim stays, marked unjudged with the reason, and
+        # status.py grades it no higher than an unread one; the report counts and marks it
+        unjudged = {id(c): r for c, v, (r, _) in zip(ask, verdicts, reasons_by) if v is None}
+        checked = [dict(c, judge="unjudged", judge_reason=unjudged[id(c)] or "no verdict") if id(c) in unjudged
+                   else c for c in checked if id(c) not in gone]  # keep the claims' order
         if not checked:
             reasons.append("the entailment check disputed every claim")
     if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked):
@@ -170,15 +174,24 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
         verdicts, reasons = [v for v, _, _ in out], [(r, ln) for _, r, ln in out]
         for k in range(1, max(1, int(getattr(judge, "judge_votes", 1) or 1))):
             again = _vote(judge, ask, texts, k)
-            # a claim stays disputed only if this answer disputes it too; no answer is not a dispute
-            verdicts = [False if (v is False and w is False) else (True if v is not None or w is not None else None)
-                        for v, (w, _, _) in zip(verdicts, again)]
+            verdicts = [combine(v, w) for v, (w, _, _) in zip(verdicts, again)]
         return verdicts, reasons
     if hasattr(judge, "judge_all"):
         verdicts = judge.judge_all(ask, texts)
     else:
         verdicts = [judge.judge(c, cited_lines(store, [c])) for c in ask]
     return verdicts, [("", "")] * len(ask)
+
+
+def combine(v: bool | None, w: bool | None) -> bool | None:
+    """Two votes on one claim: kept when either supports it, struck when one disputes it and none
+    supports it, no verdict only when neither answered. (It used to call one dispute plus one
+    non-answer "supported": a missing answer approved the claim. Review A2.)"""
+    if v is True or w is True:
+        return True
+    if v is False or w is False:
+        return False
+    return None
 
 
 def _vote(judge: Any, ask: list[dict], texts: list[str], k: int) -> list:
@@ -269,6 +282,16 @@ def _window(lines: list[str], hits: set[int], around: int) -> list[str]:
         body.append(lines[j])
         prev = j
     return body
+
+
+MARKS = ("check", "judge", "judge_reason")
+
+
+def marks(claims: list[dict]) -> dict[str, dict]:
+    """What review learned about each kept claim (the symbolic check, an unjudged mark), by claim
+    text. The approved review carries it, so the report and the grades see it: the claim posts in
+    the thread were written before review and do not."""
+    return {c["claim"]: {k: c[k] for k in MARKS if k in c} for c in claims if any(k in c for k in MARKS)}
 
 
 def write_notes(task: dict, claims: list[dict], store: EvidenceStore) -> list[str]:

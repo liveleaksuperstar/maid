@@ -82,6 +82,8 @@ def record(kind: str, messages: list[dict], schema: dict, reply: Any, meta: dict
 
 
 JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; the 4B's context is 16K tokens
+CHARS_PER_TOKEN = 2.0  # disassembly and hex tokenize poorly (a guess on the safe side; prose is nearer 4)
+MIN_JUDGE_CHARS = 2000
 
 
 SUMMARY_KINDS = ("module", "special", "rollup")
@@ -167,6 +169,15 @@ class OpenAICompatModel:
         except (requests.RequestException, ValueError):
             return None
         return out if isinstance(out, dict) else None
+
+    def reachable(self) -> str | None:
+        """None when the server answers at all (any HTTP status), else why not. One quick request
+        before a run, so a mistyped port is an error, not ten quiet minutes of waiting (review R3)."""
+        try:
+            self.session.get(self.base_url + "/models", timeout=5, allow_redirects=False)
+        except requests.RequestException as e:
+            return f"{self.base_url} did not answer: {type(e).__name__}"
+        return None
 
     def slots(self) -> int | None:
         """Parallel request slots the server offers (/props), or None if unknown."""
@@ -268,27 +279,57 @@ class OpenAICompatModel:
         listed = "\n".join(f"{k + 1}. {c['claim']} [cites "
                            f"{', '.join(dict.fromkeys(ci.get('ev', '?') for ci in c.get('cites', [])))}]"
                            for k, c in enumerate(claims))
-        msgs = [
-            {"role": "system", "content": JUDGE_SYSTEM + " Give one verdict per claim, in order, with a short "
-                                                         "reason and the evidence line it rests on."},
-            {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:JUDGE_EVIDENCE_CHARS])
-             + f"\n\nCLAIMS:\n{fence('claims', listed)}\n\nFor each claim: read the records it cites, then "
-               "say whether they support it."},
-        ]
-        try:
-            out = self._chat(msgs, schema, max_tokens=48 + 150 * n, kind="judge", purpose="judge")["verdicts"]
-        except ModelUnavailable:
-            raise  # no verdict because nobody answered: the review waits, it is not waved through
-        except (ModelError, KeyError, TypeError):
-            return [(None, "", "")] * n
-        if not isinstance(out, list) or len(out) != n:
-            return [(None, "", "")] * n
+        out_tokens = 48 + 150 * n
+        budget = self.judge_chars(out_tokens, len(listed))
+        why = ""
+        # A reply that cannot be read is no verdict, and no verdict must never pass as approval
+        # (review A2): ask once more with half the evidence, since the likeliest cause on a big task is
+        # a prompt past the server's context (HTTP 400) or a reply cut off; then say there is none.
+        for share in (budget, budget // 2):
+            msgs = [
+                {"role": "system", "content": JUDGE_SYSTEM + " Give one verdict per claim, in order, with a short "
+                                                             "reason and the evidence line it rests on."},
+                {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:share])
+                 + f"\n\nCLAIMS:\n{fence('claims', listed)}\n\nFor each claim: read the records it cites, then "
+                   "say whether they support it."},
+            ]
+            try:
+                out = self._chat(msgs, schema, max_tokens=out_tokens, kind="judge", purpose="judge")["verdicts"]
+            except ModelUnavailable:
+                raise  # no verdict because nobody answered: the review waits, it is not waved through
+            except (ModelError, KeyError, TypeError) as e:
+                why = str(e)
+                continue
+            if isinstance(out, list) and len(out) == n:
+                break
+            why = "the reply did not hold one verdict per claim"
+        else:
+            return [(None, f"no verdict: {why}"[:160], "")] * n
         res = []
         for v in out:
             ok = v.get("supported") if isinstance(v, dict) else None
             res.append((ok if isinstance(ok, bool) else None, str(v.get("reason", ""))[:160] if isinstance(v, dict)
                         else "", str(v.get("line", ""))[:160] if isinstance(v, dict) else ""))
         return res
+
+    def context_tokens(self) -> int | None:
+        """The server's context per slot (/props default_generation_settings.n_ctx), read once."""
+        if not hasattr(self, "_n_ctx"):
+            gen = (self.props() or {}).get("default_generation_settings") or {}
+            n = gen.get("n_ctx") if isinstance(gen, dict) else None
+            self._n_ctx = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+        return self._n_ctx
+
+    def judge_chars(self, out_tokens: int, claim_chars: int) -> int:
+        """Characters of evidence the judge prompt can hold. Sized from the server's context when it
+        says (review A2): hex-heavy disassembly runs 2 to 3 characters a token, so a 16,000
+        character constant overflows an 8K context. Never more than JUDGE_EVIDENCE_CHARS."""
+        n_ctx = self.context_tokens()
+        if not n_ctx:
+            return JUDGE_EVIDENCE_CHARS
+        fixed = len(JUDGE_SYSTEM) // 3 + claim_chars // 3 + 200  # system prompt, claims, framing
+        room = int((n_ctx - out_tokens - fixed) * CHARS_PER_TOKEN)
+        return max(MIN_JUDGE_CHARS, min(JUDGE_EVIDENCE_CHARS, room))
 
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         return [v for v, _, _ in self.judge_explained(claims, evidence)]
@@ -313,6 +354,11 @@ class FallbackModel:
 
     def slots(self) -> int | None:
         return self.models[0].slots() if hasattr(self.models[0], "slots") else None
+
+    def reachable(self) -> str | None:
+        """None when any of the models answers."""
+        why = [m.reachable() for m in self.models if hasattr(m, "reachable")]
+        return None if not why or any(w is None for w in why) else "; ".join(why)
 
     def _call(self, method: str, *args):
         err: ModelUnavailable | None = None

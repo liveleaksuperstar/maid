@@ -38,8 +38,11 @@ def proved(claim: dict) -> bool:
 
 
 def interpretive(claims: list[dict]) -> list[dict]:
-    """The model's readings of the code: claims that need judgement, written by the model."""
-    return [c for c in claims if c.get("kind") in INTERPRETIVE and c.get("by", "model") not in ("rules",)]
+    """The model's readings of the code: claims that need judgement, written by the model. A claim
+    the judge was asked about and gave no verdict on (judge == "unjudged") does not count: it passed
+    the validator only, which is what the rules' claims pass too (review A2)."""
+    return [c for c in claims if c.get("kind") in INTERPRETIVE and c.get("by", "model") not in ("rules",)
+            and c.get("judge") != "unjudged"]
 
 
 def of_task(task: dict) -> str:

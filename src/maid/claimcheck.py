@@ -27,6 +27,8 @@ claim with an unchecked remainder stays "unknown". Phrases outside these shapes 
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -45,7 +47,25 @@ FUNC = re.compile(r"\bsub_([0-9a-fA-F]+)\b")
 NUM = r"(0x[0-9a-fA-F]+|\d[\d,]*)"
 CMP_FUNCS = {"strcmp", "strncmp", "memcmp", "wcscmp", "strcasecmp", "strncasecmp", "lstrcmpA", "lstrcmpW",
              "lstrcmpiA", "lstrcmpiW", "_stricmp", "_strcmpi", "wcsncmp", "bcmp", "strcmpi", "_wcsicmp"}
-SLEEP = {"sleep": 1, "usleep": 1_000_000, "nanosleep": None, "Sleep": 1000, "SleepEx": 1000}
+SLEEP = {"sleep": 1, "usleep": 1_000_000, "nanosleep": None, "Sleep": 1000, "SleepEx": 1000}  # argument units a second
+UNIT_SECONDS = (("ms", Fraction(1, 1000)), ("milli", Fraction(1, 1000)), ("us", Fraction(1, 10**6)),
+                ("µs", Fraction(1, 10**6)), ("micro", Fraction(1, 10**6)), ("ns", Fraction(1, 10**9)),
+                ("nano", Fraction(1, 10**9)), ("min", Fraction(60)), ("h", Fraction(3600)), ("s", Fraction(1)))
+
+
+def sleep_matches(n, unit: str, arg: int, per_second: int) -> bool:
+    """Does "sleeps for n <unit>" match a call whose argument is `arg`, in 1/per_second seconds?
+    A claim that names a unit is converted and compared exactly: usleep(5) is 5 microseconds, never
+    "5 seconds" (review A5). Only a claim with no unit may mean the bare argument."""
+    if not unit:
+        return arg == n or Fraction(arg, per_second) == Fraction(n)
+    scale = next((f for pre, f in UNIT_SECONDS if unit.startswith(pre)), None)
+    if scale is None:
+        return False
+    try:
+        return Fraction(n) * scale == Fraction(arg, per_second)
+    except (TypeError, ValueError):
+        return False
 EXIT = {"exit", "_exit", "_Exit", "ExitProcess", "quick_exit"}
 STOP = set("""a an the of to in on at by for with and or it its is are be as that this which from into
 then than if when only also any each every register registers its their was were will would""".split())
@@ -199,7 +219,8 @@ class Checker:
         out = []
         pats = [
             (r"\b(?:sleeps?|sleeping|delays?(?: execution)?|waits?|pauses?)\b[^.;]{0,40}?\bfor\s+" + NUM
-             + r"\s*(ms|milliseconds?|seconds?|secs?|s|minutes?)?\b", "sleep"),
+             + r"\s*(ms|milliseconds?|us|µs|microseconds?|ns|nanoseconds?|seconds?|secs?|s|minutes?|mins?"
+             r"|hours?|hrs?)?\b", "sleep"),
             (r"\bexit(?:s|ing)?\b[^.;]{0,30}?\b(?:status|code|value)\s+(?:of\s+)?" + NUM + r"()", "exit"),
             (r"\bexit(?:@plt)?\(\s*" + NUM + r"()\s*\)", "exit"),
             (r"\b(sleep|usleep|Sleep|SleepEx)(?:@plt)?\b[^.;]{0,30}?\bargument\s+" + NUM
@@ -228,16 +249,9 @@ class Checker:
                     continue
                 ok = False
                 for c, v in vals:
-                    scale = SLEEP.get(c.name, 1) if kind_ == "sleep" else 1
-                    want = {n}
-                    if kind_ == "sleep" and scale:
-                        if unit.startswith(("ms", "milli")):
-                            want = {n * scale // 1000} if scale >= 1000 else {n / 1000, n}
-                        elif unit.startswith(("min",)):
-                            want = {n * 60 * scale}
-                        else:
-                            want = {n * scale, n}
-                    if v in want:
+                    if kind == "sleep" and SLEEP.get(c.name):
+                        ok = ok or sleep_matches(n, unit, v, SLEEP[c.name])
+                    elif v == n:  # an exit status, or "usleep argument 5": the raw argument
                         ok = True
                 got = "; ".join(f"{c.name}({v} = {v:#x}) at {c.site:#x}" for c, v in vals)
                 out.append(Fact("arg", "held" if ok else "refuted", m.group(0),
