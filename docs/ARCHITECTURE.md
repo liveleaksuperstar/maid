@@ -163,7 +163,7 @@ validator.py checks each claim:
 | 2 | a cited address is inside the record's range |
 | 3 | the quote is in the record, and on the line for that address; a quote under 12 characters is a whole line or holds a name or a string, not only `mov` or `0x1` |
 | 4 | every address, `sub_XXXX`, quoted string, `name` and `name@plt` in the claim text appears in the cited records; so does a bare known symbol or capability API (`CreateRemoteThread`, `my_helper`), and any known name after "calls", "imports" or "via" |
-| 5 | an `identity` claim needs a signature hit or two code records, or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
+| 5 | an `identity` claim needs a signature or knowledge-base match (or cites a verified identity note), or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
 | 6 | bindings: "X at 0xADDR" needs X on the cited line for 0xADDR, and "calls X" needs a cited call or jump line naming X |
 | 7 | readings: a claim naming fs:[0x28] calls it the stack canary; "is not called" cites an `xrefs.to` with no references (pointers in data count); "makes no calls" cites code without calls; "the first argument (rsi)" names an ordinal its register can have |
 | 8 | grounds: a behaviour or hypothesis claim that gives code a role (prints, network, cipher, debugger check, password check, runs a command) cites the call, string or signature that shows it |

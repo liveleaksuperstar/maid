@@ -124,7 +124,8 @@ def test_rule_7_readings(tmp_path):
     sleep = [{"ev": page, "addr": "0x1008", "quote": "0x1008: mov edi, 0x258"}]
     assert not check("sub_1000 sleeps 0x258 (400 seconds).", sleep).ok
     assert check("sub_1000 sleeps 0x258 (600 seconds).", sleep).ok
-    assert check("sub_1000 reads the table at 0x258 (10 cases).", sleep).ok  # another fact, not a conversion
+    # another fact, not a conversion (rule 4c still asks that the 10 be in the evidence: review A3)
+    assert not any("in decimal" in e for e in check("sub_1000 reads the table at 0x258 (10 cases).", sleep).errors)
     assert check("sub_1000 reads the field at offset 0x258 (4 bytes).", sleep).ok  # a size, not a conversion
     assert check("sub_1000 reads the field at offset 0x258 (600 bytes).", sleep).ok
     assert not check("sub_1000 sleeps for 0x258 (400) seconds.", sleep).ok

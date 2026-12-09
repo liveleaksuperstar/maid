@@ -1029,6 +1029,34 @@ tests/test_fable_review.py.
   with an error when it does not answer (`--skip-model-check` starts anyway and waits as before).
   The report header and the final lines say how many tasks were done without the model and how
   many reviews ran without the judge.
+- **R4, the rules' own claims.** On a stripped static C++ program (4,694 functions) a rules-only run
+  stalled with 42 functions Blocked: the validator rules added for the model rejected 255 of the
+  rules' own claims. "Makes no direct calls" ignored direct calls with no name (ifunc PLT slots,
+  `call 0`), which rule 7 rightly sees; the rules now say "calls code at 0x..." for those and
+  claim no calls only when there are none. The PEB read (fs:[0x30], gs:[0x60]) is reported only in
+  PE and COFF files: glibc keeps its pointer guard at fs:[0x30]. A string too short or blank to
+  identify its line is cited by its line alone. A function the rules can only place (layout facts)
+  now passes as "accounted for"; the "needs a behaviour claim" rule applies when the model wrote a
+  claim. A rule claim the validator rejects is dropped and counted in the report header as a bug
+  in the rules. The same run now ends `complete` in 537 s with 0 rule claims rejected. A static
+  C++ and a Rust program run in tests/test_fable_review.py with MAID_SLOW=1 (minutes each).
+- **A3, rule 8 grounds.** A role is grounded only on cited lines: the line each quote is on, the
+  lines whose address the claim names, and the four lines after each (a named branch target is
+  where the work starts). Matches, verified notes, proven facts and decoded configs count whole.
+  Cipher words need a signature or xor/rotate work with distinct operands (`xor eax, eax` only
+  zeroes) in code with a backward jump. Rule 8 also covers identity claims, and five capability
+  families: keylogging, screen capture, persistence, injection into a process ("command
+  injection", a vulnerability class, is not one) and credential theft. Rule 4c grounds decimal
+  numbers that are values in the code ("returns 7", "loops 4096 times", "a threshold of 10",
+  "sleeps 600 seconds"): the number must be in the cited evidence, in decimal or hex, in the
+  callee's time unit, as a loop bound (n - 1) or element bytes, or as a shift (33 is shl 5 plus
+  an add). Counts the rules make ("holds 19 instructions") are not values and are not checked.
+  The review's probes are all rejected. Validator replay, recorded judge, on the three graded
+  banks: true claims struck 24/60, 29/71, 17/64 (before: 24, 29, 16); false claims struck 32/40,
+  25/29, 20/29 (before: 31, 25, 20); kept truth 36/44, 42/46, 47/56 (before: 36/45, 42/46, 48/57).
+- **A4, identity.** Two views of the same bytes (a function's disassembly and its CFG) counted as
+  two code records. An identity now needs a signature or knowledge-base match, or a cited verified
+  identity note; otherwise it is a hypothesis.
 
 ## Open items
 

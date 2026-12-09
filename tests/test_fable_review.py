@@ -238,3 +238,161 @@ def test_marks_from_review_reach_the_report_and_the_grades(probe_bin, tmp_path):
     data = collect(con)
     assert data["knowledge"]["functions"]["verified"] == 0 and data["knowledge"]["functions"]["interpreted"] == 0
     assert "1 claim unjudged" in markdown(data)
+
+
+# ---------------------------------------------------------------- R4: the rules pass their own validator
+
+R4_FUNC = """; function sub_480f60 [0x480f60, 0x480fcb) page 1/1
+0x480f60: endbr64
+0x480f64: push rbp
+0x480f65: mov rbp, rsp
+0x480f68: mov rax, fs:[0x30]
+0x480f71: lea rsi, [rip+0x100]  ; "                                "
+0x480f78: lea rdi, [rip+0x120]  ; "."
+0x480f9b: call 0x401090  ; {args: 2nd rsi = rax, 3rd rdx = rcx}
+0x480fa0: call 0
+0x480fb6: ret"""
+
+
+def _rules_on(text, fmt):
+    from maid.heuristic import HeuristicModel
+    con = connect(":memory:")
+    store = EvidenceStore(con, "sha")
+    ev = store.put("disasm.range", "1", {"start": "0x480f60"}, text, None, 0x480f60, 0x480fcb)
+
+    class B:
+        format = fmt
+
+    class T:
+        b = B()
+
+    class Ctx:
+        task = {"id": 1, "kind": "func", "key": "0x480f60", "lo": 0x480f60, "hi": 0x480fcb, "payload": {}}
+        evidence = [ev]
+        tools = T()
+        heuristic_done = False
+    Ctx.store = store
+    claims = HeuristicModel().act([], {}, Ctx())["claims"]
+    V = Validator(store, set())
+    return claims, [(c["claim"], V.check(c).errors) for c in claims if not V.check(c).ok]
+
+
+def test_rules_claims_pass_the_validator_on_static_linux_code():
+    claims, bad = _rules_on(R4_FUNC, "ELF64")
+    assert not bad, bad
+    texts = [c["claim"] for c in claims]
+    assert not any("no direct calls" in t for t in texts)  # it calls 0x401090: rule 7 would reject it
+    assert any("calls code at 0x401090" in t for t in texts)
+    assert not any("environment block" in t for t in texts)  # fs:[0x30] is glibc's pointer guard on Linux
+
+
+def test_peb_read_is_still_reported_on_windows():
+    claims, _ = _rules_on(R4_FUNC.replace("fs:[0x30]", "gs:[0x60]"), "PE32+")
+    assert any("environment block" in c["claim"] for c in claims)
+
+
+def test_a_function_the_rules_can_only_place_passes_as_accounted_for(probe):
+    b, store, tools, V, funcs = probe
+    f = funcs["tally"]
+    ev = _disasm(tools, f)
+    head = store.get(ev)["text"].splitlines()[0]
+    layout = {"claim": f"Function tally occupies [{f.lo:#x}, {f.hi:#x}).", "kind": "data", "confidence": "high",
+              "cites": [{"ev": ev, "quote": head}]}
+    task = {"id": 7, "kind": "func", "lo": f.lo, "hi": f.hi, "attempts": 1, "payload": {}}
+    thread = [{"kind": "evidence", "body": {"attempt": 1, "ev": [ev]}},
+              {"kind": "claim", "body": {"attempt": 1, "claim": layout, "by": "rules"}}]
+    ok, reasons, kept, _ = review(task, thread, store, V)
+    assert ok, reasons
+    thread[1]["body"]["by"] = "model"  # the model must say what it does
+    ok, reasons, *_ = review(task, thread, store, V)
+    assert not ok and "layout facts" in reasons[0]
+
+
+@pytest.mark.skipif(not os.environ.get("MAID_SLOW"), reason="a full rules-only run on static binaries (minutes); "
+                                                           "set MAID_SLOW=1")
+@pytest.mark.parametrize("lang", ["c++", "rust"])
+def test_static_cpp_and_rust_runs_complete_with_no_rule_claim_rejected(tmp_path, lang):
+    import json
+    from maid.cli import main
+    d = tmp_path
+    if lang == "c++":
+        if not shutil.which("g++"):
+            pytest.skip("needs g++")
+        src = d / "p.cpp"
+        src.write_text('#include <iostream>\n#include <map>\n#include <string>\nint main(int c, char** v){'
+                       'std::map<std::string,int> m; for(int i=0;i<c;i++) m[v[i]]++; for(auto& [k,n]: m) '
+                       'std::cout << k << " " << n << "\\n"; return 0;}\n')
+        r = subprocess.run(["g++", "-O2", "-static", "-s", "-o", str(d / "p"), str(src)], capture_output=True)
+    else:
+        if not shutil.which("rustc"):
+            pytest.skip("needs rustc")
+        src = d / "p.rs"
+        src.write_text('use std::collections::HashMap;\nfn main(){ let mut m = HashMap::new(); for a in '
+                       'std::env::args() { *m.entry(a).or_insert(0) += 1; } for (k, n) in &m { '
+                       'println!("{} {}", k, n); } }\n')
+        r = subprocess.run(["rustc", "-O", "-C", "strip=symbols", "-o", str(d / "p"), str(src)], capture_output=True)
+    if r.returncode:
+        pytest.skip(f"cannot build: {r.stderr[:200]!r}")
+    assert main(["run", str(d / "p"), "--out", str(d / "o"), "--quiet"]) == 0
+    con = connect(str(d / "o" / "maid.db"))
+    bad = [json.loads(b) for (b,) in con.execute("SELECT body FROM thread WHERE kind='rejected'")]
+    assert not [x for x in bad if x.get("by") == "rules"], bad[:3]
+
+
+# ---------------------------------------------------------------- A3, A4: role and identity grounds
+
+def _cite_line(store, ev, k):
+    ln = _lines(store, ev)[k]
+    return {"ev": ev, "addr": ln.split(":")[0], "quote": ln.split(";")[0].strip()}
+
+
+@pytest.mark.parametrize("fn,text,kind", [
+    ("count", "count decrypts the string in place with a rolling cipher.", "behavior"),
+    ("tally", "tally encrypts the buffer with a rolling cipher before returning it.", "behavior"),
+    ("tally", "tally is a password check that logs each attempt.", "identity"),
+    ("tally", "tally is a keylogger that steals browser cookies and installs persistence.", "behavior"),
+    ("tally", "tally injects shellcode into another process.", "behavior"),
+    ("tally", "tally takes screenshots of the desktop.", "behavior"),
+    ("tally", "tally loops exactly 4096 times and returns 7.", "behavior"),
+])
+def test_probe_claims_are_rejected(probe, fn, text, kind):
+    b, store, tools, V, funcs = probe
+    ev = _disasm(tools, funcs[fn])
+    cf = tools.call("cfg.view", {"addr": hex(funcs[fn].lo)})[0]
+    cites = [_cite_line(store, ev, 1)] + ([{"ev": cf, "quote": store.get(cf)["text"].splitlines()[1][:40]}]
+                                          if kind == "identity" else [])
+    v = V.check({"claim": text, "kind": kind, "confidence": "high", "cites": cites})
+    assert not v.ok, text
+
+
+def test_identity_on_two_views_of_one_function_is_a_hypothesis(probe):
+    b, store, tools, V, funcs = probe
+    f = funcs["tally"]
+    ev = _disasm(tools, f)
+    cf = tools.call("cfg.view", {"addr": hex(f.lo)})[0]
+    v = V.check({"claim": "tally is the CRC32 checksum routine of zlib.", "kind": "identity", "confidence": "high",
+                 "cites": [_cite_line(store, ev, 2), {"ev": cf, "quote": store.get(cf)["text"].splitlines()[1][:40]}]})
+    assert v.ok and v.claim["kind"] == "hypothesis"
+
+
+def test_true_numbers_and_roles_still_pass(probe):
+    b, store, tools, V, funcs = probe
+    ev = _disasm(tools, funcs["nap"])
+    call = next(k for k, ln in enumerate(_lines(store, ev)) if "usleep" in ln)
+    v = V.check({"claim": "nap calls usleep with 5.", "kind": "behavior", "confidence": "high",
+                 "cites": [_cite_line(store, ev, call - 1), _cite_line(store, ev, call)]})
+    assert v.ok, v.errors
+    ev = _disasm(tools, funcs["main"])
+    pr = next(k for k, ln in enumerate(_lines(store, ev)) if "printf" in ln)
+    v = V.check({"claim": "main prints the two results with printf.", "kind": "behavior", "confidence": "high",
+                 "cites": [_cite_line(store, ev, pr)]})
+    assert v.ok, v.errors
+
+
+def test_xor_zeroing_is_not_cipher_work_but_xor_in_a_loop_is():
+    from maid.validator import Validator as Val
+    rec = lambda t: {"tool": "disasm.range", "text": t, "ev_id": "e"}  # noqa: E731
+    zero = "; function f\n0x10: xor eax, eax\n0x12: ret\n0x13: nop\n0x14: nop"
+    loop = "; function f\n0x10: xor al, [rdi]\n0x12: inc rdi\n0x13: jne short 0x10\n0x15: ret"
+    assert Val._grounds("f decrypts the buffer.", [rec(zero)], [{"ev": "e", "quote": "xor eax, eax"}])
+    assert not Val._grounds("f decrypts the buffer.", [rec(loop)], [{"ev": "e", "quote": "xor al, [rdi]"}])
