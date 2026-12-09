@@ -103,7 +103,8 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "judge_votes", "judge_endpoint", "judge_model_name",
+_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "symbolic", "judge_votes", "judge_endpoint",
+              "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
 
 
@@ -182,7 +183,8 @@ def cmd_run(args) -> int:
     coord = Coordinator(db, binary, model, workers, lease=args.lease, procs=procs,
                         timeout=args.timeout, strict=_judge(args), log=log,
                         judge_model=_judge_model(args), model_wait=args.model_wait,
-                        critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args))
+                        critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args),
+                        symbolic=getattr(args, "symbolic", "on") != "off")
     from .db import set_meta
     set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
     if getattr(args, "decompiled", None):
@@ -451,7 +453,7 @@ def cmd_worker(args) -> int:
 
     w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, _model(args), stop,
                lease=args.lease, poll=0.5, strict=_judge(args), judge_model=_judge_model(args),
-               critic=args.critic, outage=Outage(wait=args.model_wait))
+               critic=args.critic, outage=Outage(wait=args.model_wait), symbolic=args.symbolic != "off")
     try:
         w.run()  # foreground; Ctrl-C to stop
     except KeyboardInterrupt:
@@ -518,7 +520,12 @@ def cmd_accuracy(args) -> int:
             return 2
         judge = None if args.model == "heuristic" else (_judge_model(args) or _model(args))
         names = Binary(args.binary).known_names() if args.binary else None
-        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive")
+        checker = None
+        if args.binary and args.symbolic != "off":
+            from .claimcheck import Checker
+
+            checker = Checker(open_binary(args.binary))
+        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive", checker)
         field = "replay_kept"
         if args.out:
             accuracy.save(args.out, rows)
@@ -636,6 +643,31 @@ def cmd_payload(args) -> int:
             with os.fdopen(fd, "wb") as f:
                 f.write(plain)
             print(f"{dest}  {row['magic']} {len(plain)} bytes from {row['label']} ({row['method']})")
+            n += 1
+    emulated = [(rec, row, p) for rec in EvidenceStore(con, sha).by_tool("decode.emulate")
+                for row in rec["result"] or [] for p in row.get("payloads") or []]
+    if emulated and not args.emulate:
+        print(f"maid: {len(emulated)} file(s) found by emulation are not written: add --emulate to run "
+              "the interpreter again", file=sys.stderr)
+    elif emulated:
+        from . import emulate
+        from .authority import Refused, require_user
+        try:
+            require_user("emulate-code", f"emulate decode loops of {binary.path} (sha256 {binary.sha256[:12]})")
+        except Refused as e:
+            print(f"maid: {e}", file=sys.stderr)
+            return 2
+        for rec, row, p in emulated:
+            r = emulate.run_from(binary, row["start"], row["stop"], emulate.LONG if p.get("long") else None)
+            plain = next((d for _, d in r.writes + r.stack + r.heap if payload.sha256(d) == p["sha256"]), None)
+            if plain is None:
+                print(f"maid: {p['sha256'][:12]}: emulating again gave other bytes, skipped", file=sys.stderr)
+                continue
+            dest = os.path.join(args.out, p["sha256"] + ".bin")
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # not executable
+            with os.fdopen(fd, "wb") as f:
+                f.write(plain)
+            print(f"{dest}  {p['magic']} {len(plain)} bytes emulated from {row['start']:#x} ({rec['ev_id']})")
             n += 1
     if not n:
         print("no decoded payloads in this run")
@@ -757,6 +789,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--critic", choices=["off", "headline", "all"], default="headline",
                         help="challenge the model's headline claims with an alternative reading and a check "
                              "(needs the judge; default headline)")
+        sp.add_argument("--symbolic", choices=["on", "off"], default="on",
+                        help="check the model's claims about constants, arithmetic, branches and pointers by "
+                             "symbolic execution of the cited code, and strike the ones it refutes (default on)")
         sp.add_argument("--synth-endpoint", help="a larger model for the final summary only (the big-model pass); "
                                                  "needs your confirmation every run (maid grant big-model-pass)")
         sp.add_argument("--synth-model-name")
@@ -919,6 +954,9 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--db", required=True)
     pl.add_argument("--out", default="maid-payloads")
     pl.add_argument("--binary", help="the analysed file, if it moved since the run")
+    pl.add_argument("--emulate", action="store_true",
+                    help="also make again the files decode.emulate found, by running its confined interpreter "
+                         "(asks for your code, as maid run --emulate does)")
     pl.set_defaults(fn=cmd_payload)
 
     e = sub.add_parser("evidence", help="print one evidence record (reopen a citation)")
@@ -970,6 +1008,9 @@ def main(argv: list[str] | None = None) -> int:
     au.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_audit())
     dr = sub.add_parser("doctor", help="check Python, dependencies, tools, the state folder and the audit log")
     dr.set_defaults(fn=lambda a: __import__("maid.doctor").doctor.main())
+
+    from .sandbox.cli import add_parser as add_sandbox
+    add_sandbox(sub)
 
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])

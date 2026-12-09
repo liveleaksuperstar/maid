@@ -180,6 +180,24 @@ The eleven false claims kept show where to go next, since the judge passed them 
   attributed to clock_gettime, decode's length read as the key length, "combined input" printed.
 - Argument roles: an int read as a pointer (main_switch), inner's second argument called its first.
 
+## Iteration 3 (writer side)
+
+The judge passed every false claim the iteration 2 run kept, so this round changes what the
+writer sees and is told:
+
+1. An `{args: 1st edi = 0x3, 2nd rsi = rdi}` note on each call line in `disasm.range` (64-bit
+   code), read back to the previous call or jump. A stack address says so ("address of stack
+   rsp+0x40"), `lea esi, [rdi+0x1]` reads as arithmetic, and a load reads "value at [...]".
+   The run kept "the first argument (rsi)" for inner(3, r), "takes a pointer in rdi" for an
+   int, and "the same stack buffer" for buffers at rsp and rsp+0x40.
+2. Validator rule 7: "the first argument (rsi)" fails, since rsi is only ever the 2nd
+   (System V); an ordinal any convention gives the register passes.
+3. Prompt: name arguments by the note's ordinals; name a role only when the code shows it (a
+   check is a compare whose result picks the return or a branch; a loop that adds is a sum);
+   two stack buffers are the same only at the same offset; the canary says nothing about intent.
+
+Changes 1 and 3 need a new run and a graded sample; the validator replay measures 2.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
@@ -197,5 +215,7 @@ of the report would be misled by; "true struck" is what the gate threw away.
 | 2026-12-08 | iter 2 replay, PR 27 bank, judge votes 1 | qwen3.5-4b Q4_K_M | combo (42 functions) | 52/60 (87%) | 8 | 72/100 (72%) | 20/28 | 20/72 |
 | 2026-12-08 | iter 2 replay, PR 27 bank, judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 65/76 (86%) | 11 | 72/100 (72%) | 17/28 | 7/72 |
 | 2026-12-08 | iter 2 full run (PR 30), judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 49/61 (80%) ¹ | 12 | 64/93 (69%) | 17/29 | 15/64 |
+| 2026-12-09 | replay on the baseline bank: symbolic checks (validator rerun, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/47 (77%) | 11 | 60/100 (60%) | 29/40 | 24/60 |
+| 2026-12-09 | replay on the PR 27 bank: symbolic checks (validator rerun, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 44/47 (94%) | 3 | 72/100 (72%) | 25/28 | 28/72 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.

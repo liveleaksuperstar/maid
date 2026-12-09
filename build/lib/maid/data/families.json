@@ -1,0 +1,70 @@
+{
+  "_about": "What public write-ups say each family does, as patterns matched against maid's report. A trait counts as found when any claim in the report matches its pattern. Static analysis cannot see what a packed sample hides, so every sample is also scored for whether maid said it is packed or obfuscated. Samples are often the loader, not the stealer itself: the 'Packed or loader' column says when maid found a packed or encrypted payload, and then the stealer's own traits are expected misses. Claims about Go runtime or standard-library code never count: every Go program carries it. A trait marked \"evidence\": \"code\" (crypto, encoding) needs a claim from a task about the sample's own code that cites a disassembly line, and, when it has a \"with\" pattern, another claim of that task showing the data being worked on (a loop, an XOR, a decode): a constant alone is not the trait.",
+  "lumma": {
+    "aliases": [
+      "lumma",
+      "lummastealer",
+      "lummac2"
+    ],
+    "sources": {
+      "eset": "https://www.welivesecurity.com/en/eset-research/eset-takes-part-global-operation-disrupt-lumma-stealer/",
+      "microsoft": "https://www.microsoft.com/en-us/security/blog/2025/05/21/lumma-stealer-breaking-down-the-delivery-techniques-and-capabilities-of-a-prolific-infostealer/",
+      "trellix": "https://www.trellix.com/blogs/research/lumma-stealer-analysis/",
+      "acronis": "https://www.acronis.com/en/tru/threat-catalog/malware/infostealers/lumma.md"
+    },
+    "traits": [
+      {
+        "id": "chacha20",
+        "what": "C2 list encrypted with ChaCha20 (builds from 2025)",
+        "source": "eset",
+        "pattern": "CHACHA|ChaCha|expand 32-byte k",
+        "evidence": "code",
+        "with": "[Ll]oop|XOR|[Xx]or|keystream|[Qq]uarter.?round|rotat"
+      },
+      {
+        "id": "base64_xor",
+        "what": "C2 list XOR-ed and base64-encoded (builds before 2025)",
+        "source": "eset",
+        "pattern": "BASE64|[Bb]ase64|decode loop|XORs? .* in place",
+        "evidence": "code",
+        "with": "[Ll]oop|XOR|[Xx]or|[Dd]ecod|in place"
+      },
+      {
+        "id": "http_c2",
+        "what": "talks to its C2 over HTTP POST",
+        "source": "microsoft",
+        "pattern": "WinHttp|InternetOpen|HttpSendRequest|HttpOpenRequest|\\bPOST\\b|Content-Type"
+      },
+      {
+        "id": "telegram",
+        "what": "Telegram dead drop for a fallback C2 (builds from Feb 2025)",
+        "source": "eset",
+        "pattern": "t\\.me/|[Tt]elegram"
+      },
+      {
+        "id": "browser_data",
+        "what": "steals browser credentials and cookies",
+        "source": "microsoft",
+        "pattern": "Login Data|Web Data|Local State|Cookies|User Data"
+      },
+      {
+        "id": "anti_analysis",
+        "what": "evades analysis (direct syscalls, ETW and AMSI tampering)",
+        "source": "trellix",
+        "pattern": "timing check|long delay|language check|virtual-machine check|VM, sandbox|debugger check|EtwEventWrite|AmsiScanBuffer|NtQueryInformationProcess"
+      },
+      {
+        "id": "injection",
+        "what": "in-memory execution and process hollowing",
+        "source": "acronis",
+        "pattern": "writing into other processes|WriteProcessMemory|SetThreadContext|NtUnmapViewOfSection"
+      },
+      {
+        "id": "obfuscation",
+        "what": "packed, or delivered by a loader that carries it encrypted",
+        "source": "acronis",
+        "pattern": "suggests packed|probably packed|generated-looking|may hold a payload|encrypted or compressed payload|embedded (PE|ELF) executable|embedded encrypted or compressed payload"
+      }
+    ]
+  }
+}

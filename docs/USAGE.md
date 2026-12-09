@@ -69,6 +69,7 @@ These apply to `run`, `eval` and `worker`.
 | `--judge-endpoint URL`, `--judge-model-name NAME` | a second model that judges, so the author never grades itself |
 | `--synth-endpoint URL`, `--synth-model-name NAME` | the big-model pass: a larger model writes the final summary (the rollup) only, still bound by the validator. Off unless given; every run needs your confirmation (`maid grant big-model-pass`) |
 | `--critic off\|headline\|all` | the adversarial critic (default `headline`: identity claims, and behaviours in specialist, module and rollup tasks; `all`: every model behaviour and identity claim). Runs only when the judge does |
+| `--symbolic on\|off` | check the model's claims about constants, arithmetic, branches, pointers and loop direction by symbolic execution of the code, before the judge; refuted claims are struck with the counter-evidence, fully checked ones skip the judge (default `on`). See [SYMBOLIC.md](SYMBOLIC.md) |
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--record-dir DIR` | append every model request and reply to `DIR/<pid>.jsonl`; fine-tuning data ([FINETUNE.md](FINETUNE.md)). The files hold the sample's text |
 | `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
@@ -90,7 +91,7 @@ maid run ./sample --db out/maid.db --out out --resume         # after a crash or
 ## maid payload
 
 ```bash
-maid payload --db out/maid.db [--out maid-payloads] [--binary FILE]
+maid payload --db out/maid.db [--out maid-payloads] [--binary FILE] [--emulate]
 ```
 
 Writes each payload the run decoded (the `payload.scan` records: an XOR-, base64- or
@@ -98,6 +99,10 @@ zlib-encoded file inside a resource, the overlay or a data blob) to `--out/<sha2
 bytes are decoded again from the analysed file and the record's method and key, and checked
 against the recorded sha256. The files are not marked executable; analyse one with its own
 `maid run`. `--binary` gives the analysed file if it moved since the run.
+
+Files that `decode.emulate` found (an embedded executable a Go loader decodes, say) are written
+only with `--emulate`, which runs the confined interpreter again from the recorded start and
+asks for your code as `maid run --emulate` does; the result must match the recorded sha256.
 
 ## maid board, maid thread, maid evidence, maid report
 
@@ -227,7 +232,8 @@ fills in verdicts a `--known` bank already has. `score` prints the truth rate of
 claims, of the kept ones, and how many false and true claims the judge and critic struck;
 `--log` appends a row to the results log. `replay` runs today's validator, and with a model
 today's judge, on a graded bank against its run's evidence, so a change to the gate is measured
-without a new run; it takes the model options, `--judge-votes` included. See [ACCURACY.md](ACCURACY.md).
+without a new run; it takes the model options, `--judge-votes` included. With `--binary`, the symbolic
+checks run too (`--symbolic off` to leave them out), so their effect is measured the same way. See [ACCURACY.md](ACCURACY.md).
 
 `--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
 each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.
@@ -334,7 +340,7 @@ maid grant remote-endpoint --for https://host/v1   # an endpoint grant names its
 maid audit             # check the audit log of user-only actions
 ```
 
-Some actions belong to you alone: `execute-sample`, `emulate-code`, `sandbox-enable`, `memory-limits`,
+Some actions belong to you alone: `execute-sample`, `emulate-code`, `sandbox-enable`, `live-detonation`, `register-drill`, `memory-limits`,
 `big-model-pass`, `delete-data`, `ghidra-script`, `remote-endpoint` and `analyst-verdict`. When maid needs one it
 shows a six-digit code on the controlling terminal and waits for you to type it; a model, a
 script or a pipe on stdin cannot answer. For a run without a terminal (the MCP server, a
@@ -364,3 +370,30 @@ log); a missing helper program is only a warning.
 ## maid mcp
 
 Serves maid over MCP on stdio. See [MCP.md](MCP.md).
+
+## maid sandbox
+
+The dynamic-analysis sandbox (docs/SANDBOX.md). maid never runs a program itself: it checks a
+program against every gate, writes a capped job for the detonation host, and later reads the
+host's results bundle as hostile input in a confined child process.
+
+```bash
+maid sandbox status                    # what is accepted now: drills only, or live samples too
+maid sandbox register-drill ./hello    # add a benign drill you built (asks on the terminal)
+maid grant execute-sample --for SHA256 # one send of that one program, for a run without a terminal
+maid sandbox send ./hello --out /dev/sdX-exchange   # or --udp HOST:PORT on a test bench
+maid sandbox ingest bundle.tar --db run.db          # store the results as dyn.* evidence
+maid sandbox approve-live              # allow real samples (asks; lapses in 30 days)
+maid sandbox revoke-live
+maid sandbox enable-single-host        # single-host mode (asks); then send with
+                                       # --single-host-i-accept-the-risk BATCH
+maid sandbox disable-single-host
+```
+
+`send` options: `--env` picks one of the fixed guest environments, `--seconds` the run time
+(at most 1800), `--repeats` how many times each frame goes out (a diode has no acknowledgements).
+Until you approve live detonation only registered drills pass. A program with escape indicators
+(hypervisor instructions, the VMware backdoor port, kernel or firmware reach, packed code maid
+cannot see into) needs the bare-metal tier and is otherwise refused; in single-host mode it is
+always refused. The host keeps its own switch: it refuses real samples unless its own config says
+`live = true`.

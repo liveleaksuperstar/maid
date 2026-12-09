@@ -118,18 +118,27 @@ def score(rows: list[dict], kept_field: str = "kept") -> dict:
 
 
 def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_names: set[str] | None = None,
-           judge_mode: str = "interpretive") -> list[dict]:
+           judge_mode: str = "interpretive", checker: Any = None) -> list[dict]:
     """Each row with "replay_kept" and "replay_why": would today's gate keep this claim?
 
     The validator always runs again. With a judge, the judge runs again on the claims it would
     see in review (the model's interpretive claims), grouped by task as review groups them, and
     its verdict replaces the recorded one. Without a judge, the recorded judge and critic verdicts
-    stand. The critic is not replayed: it needs the author model and live tools."""
+    stand. The critic is not replayed: it needs the author model and live tools.
+    With a checker (claimcheck.Checker on the run's binary), the symbolic checks run after the
+    validator, as in review: a refuted claim is struck ("replay_check" holds the check either way),
+    and a proved one is kept without asking the judge."""
     from .verify import judge_claims
 
     store = EvidenceStore(con, get_meta(con, "sha256") or "")
     validator = Validator(store, known_names)
     out = [dict(r) for r in rows]
+    tasks = {}
+    if checker is not None:
+        for t in con.execute("SELECT * FROM tasks"):
+            d = dict(t)
+            d["payload"] = json.loads(d.get("payload") or "{}")
+            tasks[d["id"]] = d
     ask: dict[int, list[tuple[dict, dict]]] = {}
     for r in out:
         v = validator.check(r["claim"])
@@ -137,6 +146,18 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
             r["replay_kept"], r["replay_why"] = False, "validator: " + "; ".join(v.errors)
             continue
         r["replay_claim_kind"] = v.claim["kind"]
+        if checker is not None and r.get("by", "model") != "rules":
+            t = tasks.get(r["task"]) or {"id": r["task"], "kind": r.get("task_kind")}
+            res = checker.check(v.claim, t)
+            r["replay_check"] = {"result": res.result, "facts": [f.line() for f in res.facts]} if res.facts else None
+            if res.result == "refuted":
+                r["replay_kept"] = False
+                r["replay_why"] = "symbolic: " + "; ".join(f"{f.says}: {f.found}" for f in res.facts
+                                                           if f.result == "refuted")
+                continue
+            if res.result == "proved":
+                r["replay_kept"], r["replay_why"] = True, ""
+                continue
         if judge is None or judge_mode == "off" or (judge_mode == "interpretive" and v.claim["kind"] not in INTERPRETIVE):
             if judge is None:
                 r["replay_kept"], r["replay_why"] = r["kept"], "" if r["kept"] else f"recorded: {r['struck_by']}"

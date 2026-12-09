@@ -1,0 +1,452 @@
+"""Final report: only verified claims, each with its citations, plus the coverage table."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+
+from . import feedback, ledger
+from .board import Board
+from .coverage import compute
+from .demangle import demangle
+from .anti import EXIT, _base
+from .db import get_meta
+from .evidence import EvidenceStore
+
+ORDER = ["triage", "sweep", "imports", "strings", "func", "flow", "vm", "module", "special", "junk", "library", "region", "data", "rollup"]
+
+
+def collect(con: sqlite3.Connection) -> dict:
+    board = Board(con)
+    tasks = sorted(board.tasks(), key=lambda t: (ORDER.index(t["kind"]) if t["kind"] in ORDER else 99,
+                                                 t["lo"] or 0, t["id"]))
+    out = []
+    verdicts, sha = feedback.applied(con), get_meta(con, "sha256") or ""
+    for t in tasks:
+        th = board.thread(t["id"])
+        claims = [dict(m["body"]["claim"], by=m["body"].get("by", "model")) for m in th
+                  if m["kind"] == "claim" and m["body"].get("attempt") == t["attempts"]] if t["state"] == "done" else []
+        degraded = sorted({m["body"]["degraded"] for m in th if m["kind"] == "comment"
+                           and m["body"].get("attempt") == t["attempts"] and m["body"].get("degraded")})
+        reviews = [m["body"] for m in th if m["kind"] == "review"]
+        disputed = [m["body"]["claim"] for m in th
+                    if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
+        if t["state"] == "done":
+            gone = {d["claim"] for d in disputed}
+            claims = [c for c in claims if c["claim"] not in gone]
+            lowered = {m["body"]["downgraded"]["claim"]: m["body"]["downgraded"] for m in th
+                       if m["kind"] == "comment" and m["body"].get("attempt") == t["attempts"]
+                       and isinstance(m["body"].get("downgraded"), dict)}
+            claims = [dict(c, kind=lowered[c["claim"]]["kind"], confidence=lowered[c["claim"]]["confidence"])
+                      if c["claim"] in lowered else c for c in claims]
+            claims, disputed = feedback.annotate(con, {**t, "name": t["payload"].get("name")}, claims, disputed,
+                                                  verdicts, sha)
+        out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
+                    "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
+                    "rework": t["rework"], "claims": claims, "disputed": disputed,
+                    "missing": t["payload"].get("missing") or [], "degraded": degraded,
+                    "last_review": reviews[-1] if reviews else None})
+    return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256"),
+                       "image_base": get_meta(con, "image_base")},
+            "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
+            "coverage": compute(con).as_dict(), "tasks": out, "status": get_meta(con, "status"),
+            "ledger": ledger.rows(con),
+            "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out)}
+
+
+def _status(data: dict, cov: dict) -> str:
+    if cov["complete"]:
+        return "fully dissected"
+    if cov.get("sweep_cut"):
+        return f"incomplete: the sweep was capped, {cov['sweep_cut']} executable bytes not reached"
+    if data.get("status") == "unreadable":
+        return "unreadable: no executable bytes found"
+    return "incomplete" + (f" ({data['status']})" if data.get("status") in ("stalled", "timeout", "interrupted") else "")
+
+
+def _blocked_lines(data: dict) -> list[str]:
+    """Which tasks were blocked, and which summaries went on without them (docs/REVIEW.md R1)."""
+    by_id = {t["id"]: t for t in data["tasks"]}
+    blocked = [t for t in data["tasks"] if t["state"] == "blocked"]
+    if not blocked:
+        return []
+    out = ["Blocked tasks (no verified claims after every attempt):", ""]
+    for t in blocked:
+        rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
+        out.append(f"- {t['kind']} {_code(t['name'] or t['key'])}{rng}")
+    went_on = [t for t in data["tasks"] if t["missing"] and t["state"] != "blocked"]
+    if went_on:
+        out += ["", "Summaries written without some members:", ""]
+        for t in went_on:
+            gone = ", ".join(_code(by_id[i]["name"] or by_id[i]["key"]) if i in by_id else str(i) for i in t["missing"])
+            out.append(f"- {t['kind']} {_code(t['name'] or t['key'])} without {gone}")
+    return out + [""]
+
+
+def _code(s) -> str:
+    """Sample text as a code span: viewers show it as text, never as a link, image or HTML (S4).
+    The fence is one backtick longer than any run inside, as CommonMark specifies."""
+    s = str(s).replace("\n", " ")
+    run = max((len(m) for m in re.findall(r"`+", s)), default=0)
+    fence = "`" * (run + 1)
+    pad = " " if s.startswith("`") or s.endswith("`") or (s.startswith(" ") and s.endswith(" ") and s.strip()) else ""
+    return f"{fence}{pad}{s}{pad}{fence}"
+
+
+# `_` between two word characters cannot open or close emphasis (CommonMark), so names like
+# sub_1277 stay readable and searchable; every other `_` and the rest of the punctuation is escaped.
+_MD_PUNCT = re.compile(r"([\\`*\[\]()!#|~{}+]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9]))")
+
+
+def _md(text) -> str:
+    """Claim text with sample-derived parts made inert (S4). Backtick pairs the claim writes stay code
+    spans (names); everything else has Markdown punctuation backslash-escaped and <, >, & as
+    entities, so a string like ![x](https://attacker/beacon.png) or <img onerror=...> renders as text."""
+    text = str(text).replace("\n", " ")
+    parts = text.split("`")
+    if len(parts) % 2 == 0:  # an odd number of backticks: no code spans at all
+        parts = [text.replace("`", "\\`")]
+    out = []
+    for k, part in enumerate(parts):
+        if k % 2:
+            out.append(_code(part))
+        else:
+            part = part.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            out.append(_MD_PUNCT.sub(r"\\\1", part))
+    return "".join(out)
+
+
+def _ev_file(ev: str) -> str:
+    return "evidence/" + ev.replace(":", "_") + ".txt"
+
+
+def _cite(c: dict) -> str:
+    a = f" @ {c['addr']}" if c.get("addr") else ""
+    return f"[`{c['ev']}`]({_ev_file(c['ev'])}){a}: {_code(c['quote'])}"
+
+
+def _pin_lines(pins: dict | None) -> list[str]:
+    """One line per model a run used: the weights and server build that produced the claims."""
+    out = []
+    for role, p in (pins or {}).items():
+        for m in p.get("models", [p]):
+            srv = m.get("server", {})
+            bits = [x for x in (m.get("quant"), m.get("gguf_sha256", "")[:16] and f"sha256 {m['gguf_sha256'][:16]}...",
+                                srv.get("build") and f"llama.cpp {srv['build']}") if x]
+            if bits:
+                out.append(f"- {role} model: {os.path.basename(srv.get('model_path') or m.get('name', '?'))} "
+                           f"({', '.join(bits)})")
+    return out
+
+
+def markdown(data: dict) -> str:
+    cov = data["coverage"]
+    lines = [
+        f"# maid report: {os.path.basename(data['binary']['path'] or '?')}",
+        "",
+        f"- sha256: `{data['binary']['sha256']}`",
+        f"- model: {data['model']}",
+        *_pin_lines(data.get("model_pin")),
+        f"- status: **{_status(data, cov)}**",
+        "",
+        "## Coverage",
+        "",
+        "| measure | value |",
+        "|---|---|",
+        f"| functions verified | {cov['functions_done']} / {cov['functions_total']} ({cov['function_ratio']:.0%}) |",
+        f"| executable bytes verified | {cov['bytes_done']} / {cov['exec_bytes']} ({cov['byte_ratio']:.0%}) |",
+        f"| inventory partitions exec bytes | {cov['inventory_bytes'] == cov['exec_bytes']} |",
+        f"| catalogue tasks done | {', '.join(k for k, v in cov['catalog_done'].items() if v) or 'none'} |",
+        f"| rollup done | {cov['rollup_done']} |",
+        f"| blocked tasks | {len(cov['blocked'])} |",
+        "",
+        *_blocked_lines(data),
+        "Every claim below passed the validator twice: when it was made, and again at review, where each",
+        "cited record is also checked to still hash to its ID. Review then checks the task's scope and",
+        "disassembly coverage" + (", and a model judged whether the cited lines support the claims it was asked about"
+                                  if data.get("judged") else "; no model judged the claims in this run") + ".",
+        "Each citation names the evidence record, the address, and the exact text quoted from the tool output.",
+    ]
+    current = None
+    for t in data["tasks"]:
+        if t["kind"] != current:
+            current = t["kind"]
+            lines += ["", f"## {current}"]
+        rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
+        title = t["name"] or t["key"]
+        lines += ["", f"### {_md(title)}{rng} — {t['state']}"]
+        if t.get("degraded"):  # done without the model or without the entailment check (D1.3)
+            lines.append(f"_Done in degraded mode: {'; '.join(t['degraded'])}._")
+        if t["state"] != "done" and t["last_review"] and not t["last_review"].get("approved"):
+            lines.append(f"_Last review: {_md('; '.join(t['last_review'].get('reasons', [])))}_")
+        for c in t["claims"]:
+            ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
+            lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}, "
+                         f"by {c.get('by', 'model')}{ok})_" + (f" `{c['id']}`" if c.get("id") else ""))
+            for ci in c["cites"]:
+                lines.append(f"  - {_cite(ci)}")
+        for c in t.get("disputed", []):
+            if c.get("analyst") == "wrong":
+                why = f": {_md(c['analyst_reason'])}" if c.get("analyst_reason") else ""
+                lines.append(f"- ~~{_md(c['claim'])}~~ _(marked wrong by the analyst{why})_ `{c['id']}`")
+                continue
+            why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
+            on = f" (relied on {_code(c['judge_line'])})" if c.get("judge_line") else ""
+            lines.append(f"- ~~{_md(c['claim'])}~~ _(disputed by the entailment check{why}{on}; not verified)_")
+    groups = structures(data)
+    if groups:
+        lines += ["", "## Shared structures", "",
+                  "Pointer arguments handed on unchanged from caller to callee point to the same structure, so",
+                  "their field accesses are pooled. Each row rests on the verified claims above.", "",
+                  "| structure | used by | offsets read | offsets written |", "|---|---|---|---|"]
+        for k, g in enumerate(groups, 1):
+            lines.append(f"| S{k} | {', '.join(f'{f} ({r})' for f, r in g['members'])} | "
+                         f"{', '.join(g['reads']) or '-'} | {', '.join(g['writes']) or '-'} |")
+    lines += _behaviour(data)
+    lines += _ledger(data)
+    names = _cpp_names("\n".join(lines))
+    if names:
+        lines += ["", "## C++ names", "", "Mangled names as they appear above, with their demangled form.", "",
+                  "| mangled | demangled |", "|---|---|"]
+        lines += [f"| `{m}` | `{d}` |" for m, d in names]
+    return "\n".join(lines) + "\n"
+
+
+FIELDS_RE = re.compile(r"^(\S+) treats (rdi|rsi|rdx|rcx|r8|r9) as a pointer to a structure or array: it (.*)\.$")
+PASS_RE = re.compile(r"^(\S+) calls (\S+) at 0x[0-9a-f]+ with its (rdi|rsi|rdx|rcx|r8|r9) in (rdi|rsi|rdx|rcx|r8|r9)\.$")
+
+
+def structures(data: dict) -> list[dict]:
+    """Pool field claims across functions joined by "passes its R unchanged to g as R'" claims."""
+    parent: dict[tuple, tuple] = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    fields: dict[tuple, tuple[set, set]] = {}
+    passes = []
+    for t in data["tasks"]:
+        for c in t["claims"]:
+            if m := FIELDS_RE.match(c["claim"]):
+                rd, wr = fields.setdefault((m[1], m[2]), (set(), set()))
+                for part in m[3].split(" and "):
+                    offs = re.findall(r"\b(0x[0-9a-f]+|\d+)\b", part)
+                    (wr if part.startswith("writes") else rd).update(int(o, 0) for o in offs)
+                find((m[1], m[2]))
+            elif m := PASS_RE.match(c["claim"]):
+                passes.append(((m[1], m[3]), (m[2], m[4])))
+    # A register still holding a value at a call is an argument only if the callee uses it: it
+    # reads fields through it or hands it on in turn. Leftover copies in higher registers join nothing.
+    used = set(fields) | {src for src, _ in passes}
+    for src, dst in passes:
+        if dst in used:
+            parent[find(src)] = find(dst)
+    groups: dict[tuple, list] = {}
+    for node in list(parent):
+        groups.setdefault(find(node), []).append(node)
+    out = []
+    for members in groups.values():
+        used = [n for n in members if n in fields]
+        if len(members) < 2 or not used:
+            continue
+        rd = set().union(*(fields[n][0] for n in used))
+        wr = set().union(*(fields[n][1] for n in used))
+        out.append({"members": sorted(members), "reads": [f"{o:#x}" for o in sorted(rd)],
+                    "writes": [f"{o:#x}" for o in sorted(wr)]})
+    out.sort(key=lambda g: -len(g["members"]))
+    return out
+
+
+CALL_RE = re.compile(r"^(\S+) calls (\S+) at (0x[0-9a-f]+)\.$")
+ANTI_RE = re.compile(r"^(\S+) (.*); this looks like (.*)\.$")
+LOOP_RE = re.compile(r"^(\S+) has a loop from (0x[0-9a-f]+) to (0x[0-9a-f]+) .* A breakpoint at (0x[0-9a-f]+),")
+EXIT_RE = re.compile(r"^In (\S+), when (.*?) it goes to (0x[0-9a-f]+), which calls (\S+) \(does not return\)")
+ENTRY_RE = re.compile(r"^Execution starts at the entry point (0x[0-9a-f]+)\.$")
+MAIN_RE = re.compile(r"^(\S+) is probably main:")
+OCCUPIES_RE = re.compile(r"^Function (\S+) occupies \[(0x[0-9a-f]+),")
+SINK_RE = re.compile(r"^In (\S+), input from (\S+) reaches (\S+) at (0x[0-9a-f]+) as (\w+): it (.*)\.$")
+ROOT_NAMES = {"main", "wmain", "WinMain", "wWinMain", "DllMain", "_start", "start", "mainCRTStartup",
+              "WinMainCRTStartup", "DllMainCRTStartup"}
+
+
+def behaviour(data: dict) -> dict:
+    """Call ranks, environment checks, decode loops, and checks that end the program, from verified claims.
+
+    Nothing here is new evidence: each row restates claims the validator and the reviewer accepted.
+    """
+    edges: dict[str, set] = {}
+    callers: dict[str, set] = {}
+    sites: dict[str, int] = {}
+    checks, loops, exits, sinks = [], [], [], []
+    entry, roots, starts = None, set(), {}
+    for t in data["tasks"]:
+        for c in t["claims"]:
+            text = c["claim"]
+            if m := CALL_RE.match(text):
+                f, g = m[1].strip("`"), m[2].strip("`")
+                edges.setdefault(f, set()).add(g)
+                callers.setdefault(g, set()).add(f)
+                sites[g] = sites.get(g, 0) + 1
+            elif m := ANTI_RE.match(text):
+                checks.append({"function": m[1].strip("`"), "what": m[3], "detail": m[2],
+                               "at": (c["cites"][0].get("addr") if c["cites"] else None)})
+            elif m := SINK_RE.match(text):
+                sinks.append({"function": m[1].strip("`"), "source": m[2], "sink": m[3], "at": m[4], "reg": m[5],
+                              "meaning": m[6], "task": t["key"]})
+            elif m := LOOP_RE.match(text):
+                loops.append({"function": m[1].strip("`"), "from": m[2], "to": m[3], "breakpoint": m[4]})
+            elif (m := EXIT_RE.match(text)) and _base(m[4].strip("`").split("@")[0]) in EXIT:
+                exits.append({"function": m[1].strip("`"), "when": m[2], "at": m[3], "exit": m[4]})
+            elif m := ENTRY_RE.match(text):
+                entry = int(m[1], 16)
+            elif m := MAIN_RE.match(text):
+                roots.add(m[1].strip("`"))
+            elif m := OCCUPIES_RE.match(text):
+                starts[int(m[2], 16)] = m[1].strip("`")
+    if entry in starts:
+        roots.add(starts[entry])
+    roots |= {f for f in edges if f in ROOT_NAMES}
+    depth = {r: 0 for r in roots}
+    frontier = list(roots)
+    while frontier:  # breadth-first over verified call edges: how far each function sits from the entry
+        nxt = []
+        for f in frontier:
+            for g in edges.get(f, ()):
+                if g not in depth:
+                    depth[g] = depth[f] + 1
+                    nxt.append(g)
+        frontier = nxt
+    internal = {f for f in edges} | {g for g in sites if "@" not in g}
+    ranked = sorted(((g, n, len(callers[g])) for g, n in sites.items() if g in internal and "@" not in g),
+                    key=lambda x: (-x[1], -x[2], x[0]))
+    checked = {c["function"] for c in checks}
+    gated = []
+    for e in exits:  # a function that ends the program on a branch, and runs a check itself or calls one
+        found = sorted({e["function"]} & checked | (edges.get(e["function"], set()) & checked))
+        if found:
+            gated.append({**e, "checks": found, "depth": depth.get(e["function"])})
+    gated.sort(key=lambda g: (g["depth"] is None, g["depth"] or 0, g["function"]))
+    for c in checks:
+        c["depth"] = depth.get(c["function"])
+    checks.sort(key=lambda c: (c["depth"] is None, c["depth"] or 0, c["function"]))
+    return {"most_called": ranked[:15], "checks": checks, "loops": loops, "gated_exits": gated,
+            "roots": sorted(roots), "sinks": sinks}
+
+
+def _behaviour(data: dict) -> list[str]:
+    b = behaviour(data)
+    lines = []
+    if b["checks"] or b["gated_exits"]:
+        lines += ["", "## Anti-analysis checks", "",
+                  "Environment checks found by rules (timing, language, VM, debugger), nearest the entry first.",
+                  "\"Depth\" counts calls from the entry point or main along verified call claims.", "",
+                  "| function | depth | check | evidence |", "|---|---|---|---|"]
+        for c in b["checks"]:
+            lines.append(f"| {_md(c['function'])} | {'-' if c['depth'] is None else c['depth']} | {_md(c['what'])} | "
+                         f"{_md(c['detail'])} |")
+    if b["gated_exits"]:
+        lines += ["", "### Checks that end the program", "",
+                  "A function that runs or calls a check and, on a branch, ends the program (exit, ExitProcess,",
+                  "TerminateProcess, abort ...).",
+                  "In a debugger, the branch condition is where to steer past the check.", "",
+                  "| function | depth | checks | exits when | exit call |", "|---|---|---|---|---|"]
+        seen = set()
+        for g in b["gated_exits"]:
+            key = (g["function"], g["at"])
+            if key in seen:
+                continue
+            seen.add(key)
+            lines.append(f"| {_md(g['function'])} | {'-' if g['depth'] is None else g['depth']} | "
+                         f"{_md(', '.join(g['checks']))} | {_md(g['when'])} (to {g['at']}) | {_md(g['exit'])} |")
+    if b["sinks"]:
+        lines += ["", "## Input reaching sensitive calls", "",
+                  "From flow tasks: input read by a source call, followed by register and stack slot through calls.",
+                  "Straight-line tracking: each row is a hypothesis backed by the cited hops above.", "",
+                  "| source | reaches | in function | at | meaning |", "|---|---|---|---|---|"]
+        lines += [f"| {_md(x['source'])} | {_md(x['sink'])} | {_md(x['function'])} | {x['at']} | it {_md(x['meaning'])} |"
+                  for x in b["sinks"]]
+    if b["loops"]:
+        lines += ["", "## Possible decode loops", "",
+                  "Loops that XOR a buffer in place. Break right after the loop to read the decoded bytes.", "",
+                  "| function | loop | breakpoint |", "|---|---|---|"]
+        lines += [f"| {_md(x['function'])} | {x['from']}–{x['to']} | {x['breakpoint']} |" for x in b["loops"]]
+    if b["most_called"]:
+        lines += ["", "## Most-called functions", "",
+                  "Functions in this binary by number of verified call sites. Helpers called from many places",
+                  "(string decoders, API resolvers, allocators) are worth naming first.", "",
+                  "| function | call sites | distinct callers |", "|---|---|---|"]
+        lines += [f"| {_md(g)} | {n} | {k} |" for g, n, k in b["most_called"]]
+    return lines
+
+
+def _ledger(data: dict) -> list[str]:
+    rows = data.get("ledger") or []
+    hyps = [r for r in rows if r["kind"] == "hypothesis"]
+    refuted = [r for r in rows if r["kind"] == "refuted"]
+    lines = []
+    confirmed = [r for r in hyps if r["status"] == "confirmed"]
+    if confirmed:
+        lines += ["", "## Confirmed findings", "",
+                  "Hypotheses that a different task confirmed with evidence of its own.", "",
+                  "| id | finding | proposed by task | confirmed by task |", "|---|---|---|---|"]
+        lines += [f"| H{r['id']} | {_md(r['text'])} | {r['task_id']} | {r['resolved_by']} |" for r in confirmed]
+    open_ = [r for r in hyps if r["status"] == "open"]
+    if open_:
+        lines += ["", "## Open hypotheses", "",
+                  "Verified as consistent with their citations, but not confirmed by an independent task.", ""]
+        lines += [f"- H{r['id']} (task {r['task_id']}): {_md(r['text'])}" for r in open_[:200]]
+    gone = [r for r in hyps if r["status"] == "refuted"] + refuted
+    if gone:
+        lines += ["", "## Refuted claims", "",
+                  "Claims that review showed wrong. Later tasks were shown these and could not restate them.", "",
+                  "| claim | task | by | reason |", "|---|---|---|---|"]
+        lines += [f"| {_md(r['text'])} | {r['task_id']} | {r['by'] if r['kind'] == 'refuted' else 'task ' + str(r['resolved_by'])} "
+                  f"| {_md(r.get('reason') or 'refuted by a later task')} |" for r in gone[:200]]
+    return lines
+
+
+def _cpp_names(text: str) -> list[tuple[str, str]]:
+    out = {}
+    for m in re.findall(r"(?<![\w$?])(_{1,2}Z[\w.$]+(?:@[\w.]+)?|\?[\w?@$]+)", text):
+        m = m.rstrip(".")
+        if m not in out:
+            d = demangle(m)
+            if d is None and m.startswith("?") and m.rsplit("@", 1)[-1] in ("iat", "stub", "got", "plt", "reloc"):
+                base, suffix = m.rsplit("@", 1)
+                d = demangle(base) and f"{demangle(base)}@{suffix}"
+            if d and d != m:
+                out[m] = d.replace("|", "\\|")
+    return sorted(out.items())
+
+
+def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
+    os.makedirs(out_dir, exist_ok=True)
+    data = collect(con)
+    jp, mp = os.path.join(out_dir, "report.json"), os.path.join(out_dir, "report.md")
+    with open(jp, "w") as f:
+        json.dump({**data, "behaviour": behaviour(data)}, f, indent=2)
+    with open(mp, "w") as f:
+        f.write(markdown(data))
+    # One file per cited record, so every citation in the report opens the exact tool output.
+    sha = data["binary"]["sha256"]
+    store = EvidenceStore(con, sha or "")
+    os.makedirs(os.path.join(out_dir, "evidence"), exist_ok=True)
+    cited = {ci["ev"] for t in data["tasks"] for c in t["claims"] for ci in c["cites"]}
+    for ev in sorted(cited):
+        rec = store.get(ev)
+        if rec is None:
+            continue
+        with open(os.path.join(out_dir, _ev_file(ev)), "w") as f:
+            f.write(f"{ev}\ntool: {rec['tool']} {rec['version']}\nargs: {json.dumps(rec['args'])}\n")
+            if rec["lo"] is not None:
+                f.write(f"range: [{rec['lo']:#x}, {rec['hi']:#x})\n")
+            if rec["derived_from"]:
+                f.write(f"derived from: {', '.join(rec['derived_from'])}\n")
+            f.write("\n" + rec["text"] + "\n")
+    return mp, jp

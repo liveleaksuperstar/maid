@@ -165,7 +165,7 @@ validator.py checks each claim:
 | 4 | every address, `sub_XXXX`, quoted string, `name` and `name@plt` in the claim text appears in the cited records; so does a bare known symbol or capability API (`CreateRemoteThread`, `my_helper`), and any known name after "calls", "imports" or "via" |
 | 5 | an `identity` claim needs a signature hit or two code records, or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
 | 6 | bindings: "X at 0xADDR" needs X on the cited line for 0xADDR, and "calls X" needs a cited call or jump line naming X |
-| 7 | readings: a claim naming fs:[0x28] calls it the stack canary; "is not called" cites an `xrefs.to` with no references (pointers in data count); "makes no calls" cites code without calls |
+| 7 | readings: a claim naming fs:[0x28] calls it the stack canary; "is not called" cites an `xrefs.to` with no references (pointers in data count); "makes no calls" cites code without calls; "the first argument (rsi)" names an ordinal its register can have |
 
 ## Verification and the judge
 
@@ -186,6 +186,13 @@ a note.
 
 Approved claims become `note.write` evidence. Callers cite their callees' notes, and the
 rollup cites everything, so understanding builds from the leaves up.
+
+**Symbolic checks** (`symex.py`, `claimcheck.py`) run before the judge, on the model's claims.
+They read a claim for statements about values (a call's constant argument, what an opcode handler
+or a switch case computes, which outcome of a strcmp a call is on, whether a register is used as a
+pointer, which way a loop walks) and settle each by symbolic execution of the function in Python.
+A refuted claim is struck with the code's own values as the reason and a `symex.check` record as
+the citation; a claim whose every readable part held skips the judge. See [SYMBOLIC.md](SYMBOLIC.md).
 
 **The adversarial critic** (`critic.py`) runs after the judge, on at most two headline model
 claims per task (identities first; rule claims and low-confidence claims are skipped). The
@@ -505,7 +512,9 @@ tests/test_memory_safety.py enforces all of this.
 | cipherref.py | pure-Python reference ciphers for `crypto.try` (AES, ChaCha20, RC4, TEA, XTEA, XOR) |
 | anti.py | rules for environment checks and in-place XOR loops |
 | payload.py | static payload decoding (repeating XOR from the PE header, rolling XOR, base64, zlib) and RC4's shape |
-| emulate.py | the confined x86 interpreter behind `decode.emulate`: Python on a copy of the file, no system calls or imports, off unless the user allows it |
+| configx.py | config extractors for Lumma, AgentTesla and Emotet, by their published layouts |
+| emulate.py | the confined x86 interpreter behind `decode.emulate`: Python on a copy of the file, no system calls or imports, off unless the user allows it; a stand-in goroutine and Python versions of Go's allocator and memory primitives for Go code |
+| emufast.py | compiled steps for emulate.py: the common instructions of a decode loop turned once into Python closures, same effects as the plain interpreter |
 | agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
 | llm.py | model backends, retries, fallback |
 | validator.py | citation rules |
@@ -527,6 +536,8 @@ tests/test_memory_safety.py enforces all of this.
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |
+| symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
+| claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
 | selfplay.py, selfplay_gen.py | self-play: generated programs with answer keys, and the grader that marks claims against them ([SELFPLAY.md](SELFPLAY.md)) |
 | coordinator.py | the task graph and main loop |
@@ -536,7 +547,17 @@ tests/test_memory_safety.py enforces all of this.
 | diff.py | diff mode: functions of two runs matched, and only what changed, cited on each side |
 | evaluate.py, fieldcheck.py | scoring against answer keys and DWARF |
 | serve.py | memory-safe llama-server launcher |
+| gguf.py | reads a GGUF header: attention layout and tensor sizes, to size a model for `maid serve` |
 | mcp_server.py | MCP server |
 | cli.py | command line |
 
 Every design decision and the measurements behind it are in [DECISIONS.md](DECISIONS.md).
+
+## Sandbox (docs/SANDBOX.md)
+
+maid's side lives in `src/maid/sandbox/`: `gate.py` (who may send what, in which tier),
+`indicators.py` (static escape indicators), `jobspec.py` (capped jobs), `diode.py` (one-way
+transfer), `bundle.py` and `ingest.py` (hostile results bundle, parsed in a confined child started
+by `procs.start_ingester`, stored as dyn.* evidence), `cli.py` (`maid sandbox`). The detonation
+host's side is the separate package `src/maidhost/` (receiver, preflight, netrules, firecracker,
+launch, tripwire, heartbeat, guestout, packer, drills), which imports nothing from maid.

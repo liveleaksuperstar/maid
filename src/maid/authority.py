@@ -39,10 +39,13 @@ from urllib.parse import urlsplit, urlunsplit
 MODEL, CODE, USER = "model", "code", "user"
 
 USER_ONLY: dict[str, str] = {
-    "execute-sample": "run or load the sample, in any sandbox",
+    "execute-sample": "send this one sample to the sandbox to be run (the grant names its sha256)",
     "emulate-code": "interpret decode loops of the sample in maid's confined Python model of x86 (no system "
                     "calls, imports, files or network; nothing runs on the CPU)",
-    "sandbox-enable": "turn on the on-host sandbox",
+    "sandbox-enable": "turn on single-host sandbox mode (samples run on this PC's separate analysis OS)",
+    "live-detonation": "allow real samples, not only maid's own benign drill programs, to be sent to the "
+                       "sandbox at all (kept until you revoke it; each sample still needs execute-sample)",
+    "register-drill": "add a benign test program you built to the sandbox's drill allowlist",
     "memory-limits": "start a model server outside the default memory plan (second model, larger "
                      "cache, extra server arguments, another server binary)",
     "big-model-pass": "send the final summary's evidence to a larger model (the big-model pass)",
@@ -216,6 +219,26 @@ def _sign(action: str, expires: int, nonce: str, scope: str = "") -> str:
     return hmac.new(_key(), msg.encode(), hashlib.sha256).hexdigest()
 
 
+def sign_record(body: dict) -> dict:
+    """A state record (sandbox approval, drill allowlist) with an HMAC under this user's grant key,
+    so a file another program wrote into the state folder without the key does not count."""
+    raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    return {"body": body, "mac": hmac.new(_key(), b"record|" + raw, hashlib.sha256).hexdigest()}
+
+
+def check_record(rec: object) -> dict | None:
+    """The body of a record sign_record made, or None if it is missing, malformed or forged."""
+    if not isinstance(rec, dict) or not isinstance(rec.get("body"), dict) or not isinstance(rec.get("mac"), str):
+        return None
+    raw = json.dumps(rec["body"], sort_keys=True, separators=(",", ":")).encode()
+    good = hmac.new(_key(), b"record|" + raw, hashlib.sha256).hexdigest()
+    return rec["body"] if hmac.compare_digest(good, rec["mac"]) else None
+
+
+def state_path(name: str) -> str:
+    return os.path.join(_state_dir(), name)
+
+
 def scope_of(what: str | None) -> str:
     """What a grant is for (an endpoint URL, a script), as a hash; empty for an unscoped grant."""
     if not what:
@@ -259,7 +282,7 @@ def confirm_on_terminal(action: str, detail: str, terminal: Terminal | None = No
 
 
 # Actions whose grant must name what it is for: a grant for one endpoint is not a grant for any.
-SCOPED = {"remote-endpoint"}
+SCOPED = {"remote-endpoint", "execute-sample"}
 
 
 def grant(action: str, terminal: Terminal | None = None, ttl: int = GRANT_TTL, for_: str | None = None) -> dict:

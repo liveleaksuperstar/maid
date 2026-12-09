@@ -802,6 +802,11 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   248K vocabulary makes full logits the largest tensor). The adapter is merged and the result
   quantized, and compared with the base quantized the same way, not with the imatrix GGUF in use.
   See [FINETUNE.md](FINETUNE.md).
+- **Accuracy, iteration 3 (writer side).** The judge passed all eleven false claims the iteration
+  2 run kept, so the fix is in what the writer sees: an `{args: ...}` note on each call line
+  (which value goes in which argument, read back to the previous call or jump), a validator
+  check that an argument ordinal fits its register, and prompt rules on roles, stack buffers
+  and the canary. Not a data-flow checker: the symbolic-execution work verifies values.
 - **Analyst verdicts.** Claims have IDs; the analyst marks them right or wrong, or corrects
   them, from Ghidra (Tools > maid > Mark claim writes a verdict file), the command line, or MCP
   (queued only). Applying is the user-only action `analyst-verdict`, confirmed on the terminal,
@@ -861,13 +866,70 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   process, so it is a user-only action (`emulate-code`, per invocation), off by default, with
   instruction, write, call-depth and time caps. Runs start at a caller's argument set-up, so
   the decoder sees its real buffer, length and key; registers not set there are zero.
+- **Go code in the interpreter (Lumma loader 4e73).** A Go function checks its stack on entry
+  through the goroutine (g), found through thread-local storage (fs on 32-bit Windows, gs on
+  32-bit Linux, r14 on x86-64). For a Go binary every fs/gs read gives the address of a fake g
+  whose stack guard is the fake stack's floor, laid out so both TLS forms find it; nothing of the
+  real runtime state exists. Go's allocator, memmove, memclr and the 386 x87 float helpers are
+  computed in Python (GO_STUBS), into a capped bump heap; a call to a panic, the scheduler or a
+  system call stops the run with the name. Other library code (duffcopy, makeslice) is followed
+  as ordinary code. Added for it: rcr/rcl, SSE2 scalar doubles, a .bss tail for PE sections
+  whose memory is larger than their file bytes, and a set-up start that skips stores through
+  registers computed before it. On 4e73 the obfuscated, control-flow-flattened decoder
+  (main.wrlmdlzuarpore) then runs from all 18 call sites: 11 imported names and decoy
+  strings, and from main.main a 909,301-byte blob copied from .rdata that decodes to a PE
+  file (79 million instructions, 47 s). That size needs speed: emufast.py compiles the common
+  instructions once into Python closures (3.7 times as fast, checked against the plain
+  interpreter on random code), and decode.emulate gives one run per call the long caps
+  (300 million instructions, 300 s, 64 MiB written) when its set-up wrote 64 KiB or more and
+  it stopped on the ordinary caps. A decoded executable is reported by sha256 and its
+  headers; `maid payload --emulate` writes it, after asking for the user's code again.
+
+- **Config extractors.** `config.extract` decodes three families' published layouts in Python:
+  Lumma (base64 + 32-byte XOR key; from 2025 a ChaCha20 table of 0x80-byte slots, key then
+  8-byte nonce, counter carried across slots: eSentire, Jan 2025; Elastic nightMARE, Oct 2025),
+  AgentTesla v3 (`b ^ (i & 0xff) ^ 0xaa` over one string array, split by the accessor calls'
+  offset and length: G. Orlando, 2022; only for .NET files), and Emotet (an XOR block before
+  2022; per-C2 builder functions from 2022, which need emulation and so wait for `--emulate`:
+  VMware, VMRay 2022). A decoded value is a fact about the data, the family a hypothesis, and the
+  claims say so. Elastic calls Lumma's ChaCha20 "slightly customized"; maid uses the standard
+  cipher, so a build that changed the cipher is missed rather than misread. The fixture
+  (tests/fixtures/configs.c) holds made-up values in these layouts; no real sample of the three
+  families has been run through the extractors yet. On python3, perl, git and libcrypto they find
+  nothing.
+
+- **Symbolic checks before the judge.** An outside critique made the point our numbers showed:
+  the judge is the same small model, so it repeats the author's misreadings (a hex constant read
+  as the wrong decimal, `lea [rcx+rcx*2]` as doubling, a print on both sides of a strcmp read as
+  an else branch). `symex.py` executes one function symbolically in Python and `claimcheck.py`
+  checks ten fixed claim shapes against it; refuted claims are struck with counter-evidence, and
+  claims every part of which held skip the judge. Pure Python, no z3 or angr (C++); the PR 35
+  emulator was not reused because it computes concrete values from one starting state, and these
+  checks need every input left open. Equality is tested by sampling inputs, so a refutation has a
+  witness and agreement is reported as "held", not "proved equal". On the three hand-graded banks
+  it refuted 18 of 95 false claims and 0 of 198 true ones; on claims written from 40 generated
+  builds it refuted 0 of 338 true ones ([SYMBOLIC.md](SYMBOLIC.md)). On by default: it reads only
+  shapes it can decide, and a check that fails to run leaves the claim alone.
+
+## Sandbox build (2026-12-09)
+
+The sandbox design was critiqued before building (docs/SANDBOX.md, "Critique before building")
+and its software built in three stages: maid's gate, transfer and hostile-bundle ingest; the
+host's independent receiver, pre-flight, firewall, Firecracker jail, tripwires and packer; and
+benign drill programs. Main changes from the design: diode OUT is received on an IP-less NIC as
+raw Ethernet; live samples need a switch on both machines; drills and samples are separate kinds;
+D3 matches run wording only, so static "calls" claims are unaffected; a guest probing the host
+ends the run (K1) instead of burning the host. No VM has been booted and no sample run.
+
+- **P1, measured.** The VRAM plan sized the KV cache from the file size (64 KiB a token for a
+  9B), right for a model whose every layer is attention. Qwen3.5 is hybrid: the 9B needs
+  32 KiB a token, and llama.cpp keeps its 0.5 GiB input embedding table in RAM. The plan
+  estimated 6.7 GiB and refused the 9B beside a desktop using 1.3 GiB of the 8 GiB card; it
+  then ran in 5.4 GiB. `maid serve` now reads the GGUF header (metadata and tensor table only)
+  for the attention layout and the tensor sizes, and falls back to the file-size estimate when
+  the header cannot be read: 5.7 GiB for the 9B, 3.5 GiB for the 4B (3.2 measured).
 
 ## Open items
-
-- Go loaders that decode their payload in obfuscated code (the 4e73... Lumma loader: 32-bit Go,
-  control-flow flattening, opaque predicates, the goroutine pointer read through fs). The
-  interpreter stops at that fs read and at RCR; following Go code needs a modelled g block and
-  stubs for the runtime's allocation calls.
 
 - rizin as a second decompiler source (not installed on this machine).
 - Narrowing virtual-call candidates by the object's type; following shared structures past the first

@@ -7,14 +7,25 @@ match the spec, and every argument is checked here before anything runs.
 from __future__ import annotations
 
 import re
+import time
 
-from . import __version__, apihash, cfg, cipherref, emulate, flow, glosses, golib, payload, stackstr, vm
+from . import __version__, apihash, cfg, cipherref, configx, emulate, flow, glosses, golib, payload, stackstr, vm
 from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
 from .inventory import exec_bytes, function_at, function_starting, inventory
 
 VERSION = f"maid-{__version__}"
+EMULATE_BUDGET = 20.0  # seconds of decode.emulate runs per call: each run has its own caps besides
+
+
+def _utf8_text(b: bytes) -> bool:
+    """Text in a script beyond Latin-1 (a Go string in Cyrillic, say): valid UTF-8, mostly letters."""
+    try:
+        t = b.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return any(ord(c) > 0x7F for c in t) and sum(c.isprintable() or c in "\n\t" for c in t) >= 0.9 * len(t)
 PAGE_INSNS = 64
 PAGE_STRINGS = 200
 MAX_DATA = 256
@@ -81,6 +92,7 @@ TOOL_SPECS: dict[str, dict] = {
         "additionalProperties": False,
     },
     "payload.scan": {"type": "object", "properties": {}, "additionalProperties": False},
+    "config.extract": {"type": "object", "properties": {}, "additionalProperties": False},
     # offered only when the user turned emulation on for the run (maid run --emulate)
     "decode.emulate": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"],
                        "additionalProperties": False},
@@ -177,6 +189,8 @@ class Tools:
                                     _hex_arg(args, "data"), args["data_len"], iv, args.get("order", "le"))]
         if name == "payload.scan":
             return [self.payload_scan()]
+        if name == "config.extract":
+            return [self.config_extract()]
         if name == "decode.emulate":
             return [self.decode_emulate(_hex_arg(args, "addr"))]
         raise ToolError(name)  # unreachable
@@ -407,9 +421,12 @@ class Tools:
             notes = [self._virtual_note(insns, k)] + [f'{{stack string "{escape(t)}"}}'
                                                        for t in built.get(insns[k].addr, [])]
             return " ".join(n for n in notes if n) or None
+
+        def args(k: int) -> str | None:  # 32-bit code passes arguments on the stack
+            return glosses.call_args(insns, k, self.b.format == "PE32+") if self.b.bitness == 64 else None
         for n, page in enumerate(pages):
             lines = [f"; {label} [{start:#x}, {end:#x}) page {n + 1}/{len(pages)}"]
-            lines += [self.render(i, extra(n * PAGE_INSNS + j)) for j, i in enumerate(page)]
+            lines += [self.render(i, extra(n * PAGE_INSNS + j), args(n * PAGE_INSNS + j)) for j, i in enumerate(page)]
             ids.append(self.store.put(
                 "disasm.range", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}", "page": n},
                 "\n".join(lines),
@@ -748,6 +765,21 @@ class Tools:
         lines.append(f"decoded={len(rows)}")
         return self.store.put("payload.scan", VERSION, {}, "\n".join(lines), rows)
 
+    def config_extract(self) -> str:
+        """The config layouts of configx.py (Lumma, AgentTesla, Emotet), decoded in this process. Emotet's
+        C2 functions are emulated, so they are tried only when the user turned emulation on."""
+        found = configx.extract(self.b, emulate=self.emulate)
+        lines = ["; config extractors: Lumma (base64 + XOR strings, ChaCha20 slot table), AgentTesla (.NET "
+                 "string table), Emotet (XOR block" + ("; C2 functions, emulated)" if self.emulate else
+                                                       "; C2 functions only with emulation on)")
+                 + ", decoded in this process; the sample is never run"]
+        rows = []
+        for f in found:
+            lines.append(f'{f.family} {f.kind} "{escape(f.value)}" at {f.addr:#x}: {f.how}')
+            rows.append({"family": f.family, "kind": f.kind, "value": f.value, "addr": f.addr, "how": f.how})
+        lines.append(f"found={len(found)}")
+        return self.store.put("config.extract", VERSION, {"emulate": self.emulate}, "\n".join(lines), rows)
+
     def decode_emulate(self, addr: int) -> str:
         """Run the function holding addr in maid's confined interpreter (emulate.py): from each direct
         caller's argument set-up to the return, or from its entry to each loop's exit, and report the
@@ -761,22 +793,56 @@ class Tools:
                  "on a copy of the file's bytes; no system calls, imports or host memory; registers the run "
                  "did not set start at 0"]
         rows = []
+        if getattr(self.b, "go_functions", 0):
+            lines[0] += ("; Go: a stand-in goroutine (g) passes each stack check, and runtime.mallocgc, memmove "
+                         "and the float conversions are computed by maid, giving memory the run allocated")
+        budget = time.monotonic() + EMULATE_BUDGET
+        results: list[tuple[int, str, int, int, emulate.Result, bool]] = []
         for k, (why, start, stop) in enumerate(emulate.plan(self.b, f), 1):
-            r = emulate.run_from(self.b, start, stop)
-            lines.append(f"run {k}: {why}, from {start:#x} to {stop:#x}: {r.reason} after {r.executed} instructions")
-            out = []
-            for a, data in r.writes[:8] + [w for w in r.stack if len(w[1]) >= 4][:4]:
-                sec = self.b.section_for(a)
-                where = f"in {sec.name}" if sec else "on the emulated stack"
+            if time.monotonic() > budget:
+                lines.append(f"run {k} and later: not started, the runs took longer than {EMULATE_BUDGET:g} s in all")
+                break
+            results.append((k, why, start, stop, emulate.run_from(self.b, start, stop), False))
+        # one run whose set-up filled a large buffer and that stopped on the ordinary caps: a whole
+        # embedded file being decoded. It runs again, once, with the long caps
+        big = [x for x in results if not x[4].reached and x[4].written >= emulate.BIG_SETUP
+               and x[4].reason.startswith(("ran ", "took longer", "wrote more than"))]
+        if big:
+            k, why, start, stop, _, _ = max(big, key=lambda x: x[4].written)
+            again = (k, why, start, stop, emulate.run_from(self.b, start, stop, emulate.LONG), True)
+            results = [again if x[0] == k else x for x in results]
+        for k, why, start, stop, r, long in results:
+            caps = (f" (again, with the long caps: {emulate.LONG.insns} instructions, {emulate.LONG.seconds:g} s)"
+                    if long else "")
+            lines.append(f"run {k}: {why}, from {start:#x} to {stop:#x}{caps}: {r.reason} after {r.executed} "
+                         "instructions")
+            out, found = [], []
+            picked = ([(a, d, None) for a, d in r.writes[:8]]
+                      + [(a, d, "on the emulated stack") for a, d in r.stack if len(d) >= 4][:4]
+                      + [(a, d, "in memory the run allocated") for a, d in r.heap if len(d) >= 2][:4])
+            for a, data, where in picked:
+                if where is None:
+                    sec = self.b.section_for(a)
+                    where = f"in {sec.name}" if sec else "outside the file's sections"
+                kind = payload.magic(data) if len(data) >= 0x400 else None
                 text = data.rstrip(b"\0")
+                if kind:
+                    sha = payload.sha256(data)
+                    lines.append(f"run {k} wrote {a:#x}-{a + len(data):#x} ({len(data)} bytes) {where}: a {kind} file, "
+                                 f"sha256 {sha}")
+                    lines += [f"run {k} {x}" for x in payload.describe_pe(data, sha)] if kind == "PE" else []
+                    found.append({"addr": a, "size": len(data), "magic": kind, "sha256": sha, "long": long})
+                    continue
                 if text and cipherref.printable(text) >= 0.85:
                     shown = f'"{escape(text.decode("latin-1")[:200])}"'
+                elif text and _utf8_text(text):
+                    shown = f'UTF-8 "{escape(text.decode("utf-8")[:200])}"'
                 else:
                     shown = f"hex {data[:64].hex()}" + ("..." if len(data) > 64 else "")
                 lines.append(f"run {k} wrote {a:#x}-{a + len(data):#x} ({len(data)} bytes) {where}: {shown}")
                 out.append({"addr": a, "size": len(data), "where": where, "hex": data[:4096].hex()})
             rows.append({"start": start, "stop": stop, "why": why, "reached": r.reached, "reason": r.reason,
-                         "executed": r.executed, "writes": out})
+                         "executed": r.executed, "writes": out, "payloads": found, "long": long})
         if not rows:
             lines.append("no run: the function has no direct caller and no loop")
         return self.store.put("decode.emulate", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines), rows,
@@ -799,7 +865,9 @@ class Tools:
             return None
         return f"{{virtual slot {slot}: {', '.join(targets)}}}"
 
-    def render(self, ins, extra: str | None = None) -> str:
+    def render(self, ins, extra: str | None = None, tail: str | None = None) -> str:
+        """The disassembly line and its notes: extra first, then names, strings and notes on the
+        instruction, then tail (the {args: ...} of a call), so a callee's <name> still leads."""
         line = f"{ins.addr:#x}: {ins.text}"
         notes = [extra] if extra else []
         rel = self.b.reloc_in(ins)
@@ -844,6 +912,8 @@ class Tools:
             notes.append(idiom)
         if ins.pad and ins.mnemonic not in ("nop", "int3"):
             notes.append("(padding)")
+        if tail:
+            notes.append(tail)
         if notes:
             line += "  ; " + " ".join(dict.fromkeys(notes))
         return line
