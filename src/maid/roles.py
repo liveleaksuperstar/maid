@@ -2,7 +2,7 @@
 think"), then lets the model add tool calls and write claims ("the model routes and summarises").
 
     triage    : triage, rollup
-    disasm    : sweep, region
+    disasm    : sweep, region, junk, library
     strings   : strings, imports
     function  : func, flow, vm, module, special
     verify    : every task in Review (see verify.py)
@@ -17,7 +17,7 @@ from . import bottomup, specialists
 from .agent import TaskContext
 from .authority import fence
 from .demangle import demangle
-from .tools import ToolError, Tools
+from .tools import USER_GATED, ToolError, Tools
 
 
 @dataclass(frozen=True)
@@ -44,15 +44,48 @@ def _kb(tools: Tools, t: dict) -> list[str]:
 
 def _keys(tools: Tools, t: dict) -> list[str]:
     """Key and ciphertext candidates, for a function that uses a cipher's constants."""
+    from .payload import rc4_like
     rec = tools.store.get(tools.sig_match(t["lo"], t["hi"]))
-    if not rec or not any(h.get("category") == "crypto" for h in rec["result"] or []):
+    names = {h.get("rule", "") for h in (rec or {}).get("result") or [] if h.get("category") == "crypto"}
+    if rc4_like(tools.b.decode(t["lo"], t["hi"])):  # RC4 has no constants to match: its shape names it
+        names.add("RC4")
+    if not names:
         return []
-    ev = tools.crypto_keys(t["lo"], t["hi"])
+    rc4 = "RC4" in names
+    ev = tools.crypto_keys(t["lo"], t["hi"], rc4)
     cands = tools.store.get(ev)["result"]
+    evs = [ev]
+    if not cands:  # key and data passed in: what each direct caller loads while setting up the call
+        from .emulate import setup_start
+        for ins in [i for i in tools.b.xref_index().get(t["lo"], []) if i.flow == "call"][:3]:
+            e = tools.crypto_keys(setup_start(tools.b, ins), ins.end, rc4)
+            got = tools.store.get(e)["result"]
+            if got:
+                evs.append(e)
+                cands += got
     if not cands:
         return []
-    names = {h.get("rule", "") for h in rec["result"] or [] if h.get("category") == "crypto"}
-    return [ev] + tools.auto_decrypt(names, cands)  # the rules try the obvious decryptions (Q4)
+    return evs + tools.auto_decrypt(names, cands)  # the rules try the obvious decryptions (Q4)
+
+
+def _emulate(tools: Tools, t: dict, before: list[str]) -> list[str]:
+    """When the user turned emulation on: what the function's decode loop writes (decode.emulate)."""
+    if not tools.emulate:
+        return []
+    from .anti import decrypt_loops
+    recs = [r for r in (tools.store.get(e) for e in before) if r and r["tool"] == "disasm.range"]
+    if not decrypt_loops(recs):
+        return []
+    try:
+        return [tools.decode_emulate(t["lo"])]
+    except ToolError:
+        return []
+
+
+def _func_gather(tools: Tools, t: dict) -> list[str]:
+    ev = tools.disasm_range(t["lo"], t["hi"])
+    return (ev + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _keys(tools, t) + _cfg(tools, t)
+            + _decompiled(tools, t) + _emulate(tools, t, ev))
 
 
 def _flow(tools: Tools, t: dict) -> list[str]:
@@ -114,8 +147,8 @@ KINDS: dict[str, KindSpec] = {
         lambda t: ("State the file format, architecture and entry point (kind data), and any signature "
                    "matches. Judge packing from section entropy: ordinary code is about 5.0-6.8; above 7.2 "
                    "suggests packed or encrypted code. Say not packed when entropy is ordinary."),
-        lambda tools, t: [tools.bin_info(), tools.file_layout(), tools.sig_match()],
-        ("sig.match",),
+        lambda tools, t: [tools.bin_info(), tools.file_layout(), tools.sig_match(), tools.payload_scan()],
+        ("sig.match", "payload.scan"),
     ),
     "sweep": KindSpec(
         lambda t: "Report how the executable sections were partitioned into functions and regions.",
@@ -137,10 +170,9 @@ KINDS: dict[str, KindSpec] = {
                    "calls, which strings and data it uses, who calls it, and what it most likely does. If the "
                    "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
                    "line: it already states each condition."),
-        lambda tools, t: (tools.disasm_range(t["lo"], t["hi"]) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t)
-                          + _keys(tools, t) + _cfg(tools, t) + _decompiled(tools, t)),
+        _func_gather,
         ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match", "crypto.keys",
-         "crypto.try"),
+         "crypto.try", "decode.emulate"),
     ),
     "region": KindSpec(
         lambda t: (f"Classify the non-function region at [{_hx(t['lo'])}, "
@@ -168,6 +200,12 @@ KINDS: dict[str, KindSpec] = {
                    f"[{_hx(t['lo'])}, {_hx(t['hi'])})."),
         lambda tools, t: [tools.junk_view(t["lo"], t["hi"])],
         ("junk.view", "disasm.range", "xrefs.to"),
+    ),
+    "library": KindSpec(
+        lambda t: (f"Describe the {t['payload'].get('count')} Go runtime and standard-library functions at "
+                   f"[{_hx(t['lo'])}, {_hx(t['hi'])}), named by the binary's pclntab."),
+        lambda tools, t: [tools.lib_view(t["lo"], t["hi"])],
+        ("lib.view", "xrefs.to"),
     ),
     "data": KindSpec(
         lambda t: (f"Describe the data object data_{t['lo']:x} at [{_hx(t['lo'])}, {_hx(t['hi'])}): which functions "
@@ -250,7 +288,7 @@ def _rollup_gather(tools: Tools, t: dict) -> list[str]:
 
 ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
-    "disasm": ("sweep", "region", "junk"),
+    "disasm": ("sweep", "region", "junk", "library"),
     "strings": ("strings", "imports", "data"),
     "function": ("func", "flow", "vm", "module", "special"),
     "verify": (),
@@ -267,7 +305,8 @@ def make_context(tools: Tools, task: dict, feedback: str = "") -> TaskContext:
         store=tools.store,
         tools=tools,
         evidence=list(spec.gather(tools, task)),
-        allowed_tools=list(specialists.DOMAINS[task["payload"]["domain"]].tools if task["kind"] == "special"
-                           else spec.allowed_tools),
+        allowed_tools=[n for n in (specialists.DOMAINS[task["payload"]["domain"]].tools if task["kind"] == "special"
+                                   else spec.allowed_tools)
+                       if n not in USER_GATED or getattr(tools, USER_GATED[n], False)],  # the user's switch
         feedback=feedback,
     )

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,23 @@ version = "0.1.0"
 description = "Multi-agent, citation-enforced reverse engineering on a small local model"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "liveleaksuperstar" }]
+keywords = ["reverse-engineering", "binary-analysis", "disassembly", "malware-analysis", "llm", "mcp"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Information Technology",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Security",
+  "Topic :: Software Development :: Disassemblers",
+]
 # Memory safety: every dependency is pure Python or memory-safe Rust.
 #   pyelftools -> pure Python ELF parser
 #   pefile     -> pure Python PE parser
@@ -24,6 +40,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://github.com/liveleaksuperstar/maid"
+Documentation = "https://github.com/liveleaksuperstar/maid/tree/main/docs"
+Changelog = "https://github.com/liveleaksuperstar/maid/blob/main/CHANGELOG.md"
 
 [project.scripts]
 maid = "maid.entry:main"

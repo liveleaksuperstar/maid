@@ -3,6 +3,7 @@
 import hashlib
 import io
 import os
+import random
 
 import pytest
 
@@ -14,7 +15,9 @@ MiB = 1 << 20
 
 
 def test_scan_finds_runs_across_block_edges():
-    data = os.urandom(MiB + 123) + b"\0" * (9 * MiB + 7) + os.urandom(5000) + b"\xcc" * (8 * MiB) + b"x"
+    rnd = random.Random(0)  # never 0x00 or 0xcc next to a run: os.urandom made the run one byte longer 1 time in 256
+    data = (rnd.randbytes(MiB + 122) + b"\x01" + b"\0" * (9 * MiB + 7) + b"\x01" + rnd.randbytes(4998) + b"\x01"
+            + b"\xcc" * (8 * MiB) + b"x")
     runs, digest = scan(io.BytesIO(data), len(data))
     assert digest == hashlib.sha256(data).hexdigest()
     assert [(r.byte, r.size) for r in runs] == [(0, 9 * MiB + 7), (0xCC, 8 * MiB)]

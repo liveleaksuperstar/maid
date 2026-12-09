@@ -111,6 +111,17 @@ _SAR_SIGN = re.compile(r"^sar (\w+), (0x1f|0x3f|31|63)$")
 _REG32 = re.compile(r"^(?:e[a-z]{2}|r\d+d)$")  # eax, esi, r8d
 _REG64 = re.compile(r"^(?:r[a-z]{2}|r\d+)$")  # rax, rsi, r8
 _LEA_MUL = re.compile(r"^lea (\w+), \[(\w+)\+(\w+)\*([248])\]$")
+_LEA_SUM = re.compile(r"^lea (\w+), \[(\w+)\+(\w+)(?:\*([248]))?\]$")
+_SETCC = {"sete": "1 if equal (or zero), else 0", "setz": "1 if zero (or equal), else 0",
+          "setne": "1 if not equal (non-zero), else 0", "setnz": "1 if non-zero (not equal), else 0",
+          "setg": "1 if greater (signed), else 0", "setge": "1 if greater or equal (signed), else 0",
+          "setl": "1 if less (signed), else 0", "setle": "1 if less or equal (signed), else 0",
+          "seta": "1 if above (unsigned), else 0", "setae": "1 if above or equal (unsigned), else 0",
+          "setb": "1 if below (unsigned), else 0", "setbe": "1 if below or equal (unsigned), else 0"}
+_SETCC_RE = re.compile(r"^(set[a-z]+) (\w+)$")
+# an immediate written to an argument register or compared: its decimal value, so "0x258" is not read
+# as 400 (the graded 4B run kept "sleep(0x258) (400 seconds)")
+_IMM_RE = re.compile(r"^(?:mov (?:[re]?(?:di|si|dx|cx)|r[89]d?|e?ax|ax)|cmp \S+|push), (0x[0-9a-f]+)$|^push (0x[0-9a-f]+)$")
 
 
 def import_note(name: str) -> str | None:
@@ -137,6 +148,17 @@ def idiom_note(text: str, imms: tuple[int, ...] = ()) -> str | None:
     m = _LEA_MUL.match(text)
     if m and m[2] == m[3]:
         return f"{{{m[1]} = {m[2]} * {int(m[4]) + 1}}}"
+    m = _LEA_SUM.match(text)  # lea computes a sum; it reads no memory (the 4B judge said it loads an address)
+    if m and m[2] != m[3] and m[2] not in ("rip", "eip") and m[3][0].isalpha():
+        return f"{{{m[1]} = {m[2]} + {m[3]}{' * ' + m[4] if m[4] else ''}, no memory read}}"
+    m = _SETCC_RE.match(text)
+    if m and m[1] in _SETCC:
+        return f"{{{m[2]} = {_SETCC[m[1]]}}}"
+    m = _IMM_RE.match(text)
+    if m:
+        v = int(m[1] or m[2], 16)
+        if 10 <= v < 1_000_000_000:
+            return f"{{{v:#x} = {v}}}"
     if text.startswith(("imul", "mov")):
         for v in imms:  # the exact 32-bit constant, never the low half of a wider one
             hit = MAGIC_DIV.get(v) if 0 <= v <= 0xFFFFFFFF else None

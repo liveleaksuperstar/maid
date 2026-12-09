@@ -114,6 +114,7 @@ class HeuristicModel:
                 out.append(_claim(f"The binary contains the {m[3]} ({m[1]}) at {m[4]} in {m[5]}.", "identity",
                                   [_cite(r["ev_id"], line)], "medium"))
         out += _guard(self._layout, recs)
+        out += _guard(self._payloads, recs)
         for r in recs:
             if r["tool"] != "bin.info":
                 continue
@@ -208,6 +209,35 @@ class HeuristicModel:
                                   [_cite(r["ev_id"], lines[0])], "medium"))
         return out
 
+    @staticmethod
+    def _payloads(recs):
+        """Payloads payload.scan decoded: how, what file came out, and what the inner file shows."""
+        out = []
+        for r in recs:
+            if r["tool"] != "payload.scan":
+                continue
+            for line in r["text"].splitlines():
+                cite = [_cite(r["ev_id"], line)]
+                if m := re.match(r"source (\w+) (.+?) at (.+?) \((\d+) bytes\): ([\w-]+)(?: key ([0-9a-f]+) \((\d+) bytes\))? "
+                                 r"gives a (\S+) file of (\d+) bytes, sha256 ([0-9a-f]{64})$", line):
+                    key = f" with the {m[7]}-byte key {m[6]}" if m[6] else ""
+                    how = {"xor": "XOR", "xor-rolling": "rolling XOR", "base64": "base64", "zlib": "zlib"}.get(m[5], m[5])
+                    out.append(_claim(f"The {m[2]} at {m[3]} is an encoded {m[8]} file: undoing {how}{key} gives "
+                                      f"{m[9]} bytes with sha256 {m[10]}.", "data", cite, "high"))
+                elif m := re.match(r"payload ([0-9a-f]{12}): (\S+ \S+) \((\w+)\), entry (0x[0-9a-f]+)", line):
+                    out.append(_claim(f"The decoded payload {m[1]} is a {m[2]} {m[3]} with entry point {m[4]}.",
+                                      "data", cite, "high"))
+                elif m := re.match(r"payload ([0-9a-f]{12}) imports \((\d+)\): (.+)$", line):
+                    names = m[3].split(", ")
+                    out.append(_claim(f"The decoded payload {m[1]} imports {m[2]} functions, among them "
+                                      f"{', '.join(_fmt_name(n) for n in names[:6])}.", "data", cite, "high"))
+                elif m := re.match(r'payload ([0-9a-f]{12}) string at (\+0x[0-9a-f]+): "(.*)"$', line):
+                    if injection(m[3]):
+                        continue
+                    out.append(_claim(f'The decoded payload {m[1]} holds the string "{m[3][:120]}" at {m[2]}; '
+                                      "it may be a C2 or download address.", "hypothesis", cite, "medium"))
+        return out
+
     def _junk(self, task, recs):
         out = []
         for r in recs:
@@ -230,6 +260,29 @@ class HeuristicModel:
             if callers:
                 names = ", ".join(_fmt_name(ln.rsplit(" ", 1)[1]) for ln in callers[:6])
                 out.append(_claim(f"Code outside the cluster calls into it from {names}.", "relation",
+                                  [_cite(r["ev_id"], ln) for ln in callers[:6]]))
+        return out
+
+    def _library(self, task, recs):
+        out = []
+        for r in recs:
+            if r["tool"] != "lib.view":
+                continue
+            lines = r["text"].splitlines()
+            summary = next((ln for ln in lines if ln.startswith("library functions=")), None)
+            m = summary and re.match(r"library functions=(\d+) start=(0x[0-9a-f]+) end=(0x[0-9a-f]+) packages=(\d+)",
+                                     summary)
+            if not m:
+                continue
+            pk = [ln for ln in lines if ln.startswith("package ")][:5]
+            names = ", ".join(f"`{ln.split()[1]}`" for ln in pk)
+            out.append(_claim(f"The {m[1]} functions from {m[2]} to {m[3]} are Go runtime and standard-library "
+                              f"code, named by the binary's pclntab: {m[4]} package(s), most of them in {names}.",
+                              "data", [_cite(r["ev_id"], summary)] + [_cite(r["ev_id"], ln) for ln in pk]))
+            callers = [ln for ln in lines if ln.startswith("called from the program's own code by ")]
+            if callers:
+                who = ", ".join(_fmt_name(ln.rsplit(" ", 1)[1]) for ln in callers[:6])
+                out.append(_claim(f"The program's own code calls into them from {who}.", "relation",
                                   [_cite(r["ev_id"], ln) for ln in callers[:6]]))
         return out
 
@@ -460,6 +513,8 @@ class HeuristicModel:
                 m = re.match(r"match (.+?)(?: from (.+?))? code=([\d.]+) profile=([\d.]+) source=(\w+)$", line)
                 if m:
                     what = f"`{m[1]}`" + (f" from {m[2]}" if m[2] else "") if m[5] == "symbols" else m[1]
+                    if m[5] == "analyst":  # a name the analyst gave a matching function (feedback.py)
+                        what = f"`{m[1]}`, the name the analyst gave a matching function,"
                     out.insert(1, _claim(f"{disp} matches {what} in the knowledge base (code {m[3]}, profile "
                                          f"{m[4]}).", "identity", [_cite(r["ev_id"], line)], "medium"))
         out += _guard(self._branches, disp, recs)  # after calls and strings, so a cap never drops the call graph
@@ -528,6 +583,21 @@ class HeuristicModel:
                               [_cite(ev, q, a) for ev, q, a in cites], anti.CONFIDENCE.get(cat, "medium")))
         for text, cites, _after in anti.decrypt_loops(recs):
             out.append(_claim(f"{disp} {text}.", "hypothesis", [_cite(ev, q, a) for ev, q, a in cites], "low"))
+        head = next(([_cite(d["ev_id"], d["text"].splitlines()[0])] for d in recs
+                     if d["tool"] == "disasm.range" and HEADER_RE.match(d["text"])), [])  # names the function
+        for r in recs:  # what the decode loop wrote, when the user let maid emulate it
+            if r["tool"] != "decode.emulate":
+                continue
+            runs = {}
+            for line in r["text"].splitlines():
+                if m := re.match(r"run (\d+): (.+?), from (0x[0-9a-f]+) to (0x[0-9a-f]+): reached ", line):
+                    runs[m[1]] = (line, m[2])
+                elif (m := re.match(r'run (\d+) wrote (0x[0-9a-f]+)-0x[0-9a-f]+ \((\d+) bytes\) (.+?): "(.*)"$', line)) \
+                        and m[1] in runs and not injection(m[5]):
+                    run_line, why = runs[m[1]]
+                    out.append(_claim(f'Emulated from the {why}, {disp} writes the text "{m[5][:120]}" ({m[3]} bytes) '
+                                      f"to {m[2]} {m[4]}: this is what its decode loop produces.", "data",
+                                      [_cite(r["ev_id"], run_line), _cite(r["ev_id"], line)] + head, "medium"))
         return out
 
     @staticmethod

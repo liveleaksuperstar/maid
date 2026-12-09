@@ -23,7 +23,11 @@ def test_idiom_notes():
     assert "sign bit" in glosses.idiom_note("shr rax, 0x3f")
     assert "-1 if it was negative" in glosses.idiom_note("sar ecx, 0x1f")
     assert glosses.idiom_note("lea ecx, [rcx+rcx*2]") == "{ecx = rcx * 3}"
-    assert glosses.idiom_note("lea eax, [rdi+rsi]") is None  # a plain sum: nothing to explain
+    assert glosses.idiom_note("lea eax, [rdi+rsi]") == "{eax = rdi + rsi, no memory read}"
+    assert glosses.idiom_note("lea rax, [rip+0x10]") is None
+    assert glosses.idiom_note("setne al") == "{al = 1 if not equal (non-zero), else 0}"
+    assert glosses.idiom_note("mov edi, 0x258") == "{0x258 = 600}"
+    assert glosses.idiom_note("mov edi, 1") is None and glosses.idiom_note("sub rsp, 0x20") is None
     assert glosses.idiom_note("shr rax, 0x1f") is None  # 33 bits left, not the sign
     assert glosses.idiom_note("sar eax, 0x3f") is None
     assert "division by 3" in glosses.idiom_note("imul rax, rax, 0x55555556", (0x55555556,))
@@ -100,7 +104,7 @@ def _rec(store, tool, text, lo=0x1000, hi=0x1100):
 def test_rule_7_readings(tmp_path):
     store = EvidenceStore(connect(str(tmp_path / "r.db")), "sha")
     v = Validator(store)
-    page = _rec(store, "disasm.range", "; function sub_1000\n0x1004: mov rax, fs:[0x28]\n"
+    page = _rec(store, "disasm.range", "; function sub_1000\n0x1004: mov rax, fs:[0x28]\n0x1008: mov edi, 0x258\n"
                                        "0x1010: call 0x1080  ; <system@plt>\n0x1020: ret")
     xr = _rec(store, "xrefs.to", "; references to 0x1000 <sub_1000>\n"
                                  "[0x3da0] holds a pointer to 0x1000 (in .data.rel.ro): it can be called\n"
@@ -117,6 +121,14 @@ def test_rule_7_readings(tmp_path):
                      [{"ev": xr, "quote": "total references=1"}]).ok
     assert check("sub_1000 is not called by any other function.",
                  [{"ev": none, "quote": "total references=0"}]).ok
+    sleep = [{"ev": page, "addr": "0x1008", "quote": "0x1008: mov edi, 0x258"}]
+    assert not check("sub_1000 sleeps 0x258 (400 seconds).", sleep).ok
+    assert check("sub_1000 sleeps 0x258 (600 seconds).", sleep).ok
+    assert check("sub_1000 reads the table at 0x258 (10 cases).", sleep).ok  # another fact, not a conversion
+    assert check("sub_1000 reads the field at offset 0x258 (4 bytes).", sleep).ok  # a size, not a conversion
+    assert check("sub_1000 reads the field at offset 0x258 (600 bytes).", sleep).ok
+    assert not check("sub_1000 sleeps for 0x258 (400) seconds.", sleep).ok
+    assert not check("sub_1000 passes 400 (0x258) to sleep.", sleep).ok
     call = [{"ev": page, "addr": "0x1010", "quote": "0x1010: call 0x1080"}]
     assert not check("sub_1000 makes no calls and returns.", call).ok
     assert check("sub_1000 runs a shell command.", call).ok
@@ -150,3 +162,54 @@ def test_replay_and_sheet_on_the_committed_run():
     assert len(sheet) == 100 and sum(r["true"] is not None for r in sheet) == 100  # seed 1 draws the bank again
     fresh = accuracy.sheet(con, 5, 2)
     assert all(r["true"] is None for r in fresh)
+
+
+class _Votes:
+    """Disputes claim 0 always, claim 1 only when it is listed first."""
+    judge_votes = 2
+
+    def __init__(self):
+        self.seen = []
+
+    def judge_explained(self, claims, evidence):
+        self.seen.append(evidence)
+        return [(False if c["claim"] == "a" or (c["claim"] == "b" and k == 0) else True, "", "")
+                for k, c in enumerate(claims)]
+
+
+def test_votes_strike_only_what_every_answer_disputes(tmp_path):
+    from maid.verify import judge_claims
+    store = EvidenceStore(connect(str(tmp_path / "v.db")), "sha")
+    ev = _rec(store, "disasm.range", "0x1000: ret")
+    proven = _rec(store, "rules.proven", "; claims proven by the rules for this task\nsub_1000 returns.")
+    j = _Votes()
+    claims = [{"claim": x, "kind": "behavior", "cites": [{"ev": ev, "quote": "0x1000: ret"}]} for x in "bac"]
+    verdicts, _ = judge_claims(store, j, claims, [proven])
+    assert verdicts == [True, False, True]  # "b" was disputed only when listed first
+    assert len(j.seen) == 2 and "sub_1000 returns." in j.seen[0][-1]
+
+
+def test_each_extra_vote_is_a_different_request(tmp_path):
+    from maid.verify import judge_claims
+    store = EvidenceStore(connect(str(tmp_path / "w.db")), "sha")
+    ev = _rec(store, "disasm.range", "0x1000: ret")
+
+    class J:
+        judge_votes, seed = 4, 1
+
+        def __init__(self):
+            self.asked = []
+
+        def judge_explained(self, claims, evidence):
+            self.asked.append(([c["claim"] for c in claims], self.seed))
+            return [(c["claim"] != "b", "", "") for c in claims]
+
+    j = J()
+    claims = [{"claim": x, "kind": "behavior", "cites": [{"ev": ev, "quote": "0x1000: ret"}]} for x in "abc"]
+    verdicts, _ = judge_claims(store, j, claims)
+    assert verdicts == [True, False, True]  # mapped back to the claims' own order every time
+    assert len(set(map(tuple, (a for a, _ in j.asked)))) == 4 and [s for _, s in j.asked] == [1, 2, 3, 4]
+    assert j.seed == 1
+    one = J()
+    judge_claims(store, one, claims[:1])
+    assert len({s for _, s in one.asked}) == 4  # one claim has one order, so the seed tells the votes apart

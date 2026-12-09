@@ -35,6 +35,10 @@ report keeps, how many are true, judged by hand against the program's source.
        --log-model "qwen3.5-4b Q4_K_M" --log-binary "combo (42 functions)"
    ```
 
+Claims you marked with `maid feedback` (in Ghidra or on the command line) are grades too:
+`sheet` fills them in with `"graded_from": "analyst"`, and `maid feedback export --db run/maid.db
+--out graded.jsonl` writes every analyst-graded model claim of a run as a bank to score or replay.
+
 A change to the gate alone (validator, judge prompt, what the judge is shown) can be measured
 on the claims already graded, in minutes and without grading anything new:
 
@@ -102,6 +106,77 @@ Measured so far without a model: the validator replay (change 3) on the baseline
 more false kept claims and 1 true one (36/49 kept true, 73%). Changes 1, 2, 4 and 5 need the GPU:
 a judge replay for 4, a new run and graded sample for all of them.
 
+## Iteration 2 (after PR 27's measurements)
+
+The PR 27 run kept 44 of 50 claims true (88%), but the 4B judge now struck more true claims than
+false ones (28 of 72 true, 22 of 28 false). Reading the 28 true claims it struck:
+
+- **The judge misread code the notes did not cover**: `lea eax, [rdi+rsi]` "computes an address,
+  not a sum"; djb2's `shl 5` then add "is h * 32, not h * 33"; `setne` read backwards.
+- **It argued against facts the rules had proven** (a djb2 signature, a call) because the facts
+  were in the task's `rules.proven` record, which the claim did not cite and the judge did not see.
+- **It disputed claims for detail they leave out** ("does not explicitly state 'user input'").
+- Judgebench agrees: the 4B catches 93 of 100 planted false claims but disputes 29 of 100 true
+  ones; the 9B disputes 7 and catches 40.
+
+The six false claims kept: 0x258 read as 400 seconds; opcode 3 (x3) read as doubling (the VM
+handler record carried no notes); a strcmp branch, an exit status and argc read wrongly; a
+switch called a divide-by-3 dispatcher.
+
+Changes:
+
+1. More notes: `lea r, [a+b]` as a sum with no memory read; `setcc` as 1 or 0 on its condition;
+   the decimal value of an immediate moved into an argument register or compared
+   (`{0x258 = 600}`); and the same notes inside `vm.handlers` lines.
+2. Validator: a hex number with only a decimal, or a decimal and a time unit, in brackets must
+   agree ("0x258 (400 seconds)" fails); a size or count in brackets, such as "0x10 (4 bytes)" or
+   "0x2004 (10 cases)", is another fact and passes.
+3. The judge sees the task's proven facts after the cited lines, and is told that proven facts,
+   signatures and the notes are correct and that a claim is disputed for what it gets wrong, not
+   for what it leaves out.
+4. `--judge-votes N`: the judge answers N times, each with the claims in another order and another
+   seed, and a claim is
+   struck only when every answer disputes it. Default 1: the GPU replay (below) showed 2 cuts true claims
+   struck but lowers the kept truth rate.
+
+Measured without a model: the validator replay on the PR 27 bank strikes the "0x258 (400
+seconds)" claim and nothing true (44/49 kept true, 90%). Changes 1, 3 and 4 need the GPU.
+
+## Iteration 2 results (PR 30, main a543859)
+
+Measured on the 4B on 2026-12-08. Judge replays on both graded banks, with one judge answer and
+with two (a claim struck only when both dispute it):
+
+| bank | votes | kept true | false kept | false struck | true struck |
+|---|---|---|---|---|---|
+| baseline | 1 | 33/40 (82.5%) | 7 | 33/40 | 27/60 |
+| baseline | 2 | 40/53 (75.5%) | 13 | 27/40 | 20/60 |
+| PR 27 | 1 | 52/60 (86.7%) | 8 | 20/28 | 20/72 |
+| PR 27 | 2 | 65/76 (85.5%) | 11 | 17/28 | 7/72 |
+
+With one vote, the iteration 2 judge strikes fewer true claims than PR 27's (20 of 72 on the PR 27
+bank, down from 28) and keeps 52 true claims instead of 44, but lets 3 more false ones through.
+A second vote cuts true claims struck further (7 of 72) at a small cost in kept truth on the PR 27
+bank (85.5% against 86.7%) and a large one on the baseline bank (75.5% against 82.5%): the false
+claims a single 4B answer catches are often the ones a second answer lets go.
+
+Full run with `--judge-votes 2` (993.5 s, 43 of 43 functions, 93 model claims accepted, quote
+validity 0.912), all 93 accepted claims graded (`bench/accuracy/combo-4b-20261208-iter2.jsonl`):
+50 of 61 kept claims true (82%), 17 of 28 false struck, 15 of 65 true struck. Against the PR 27
+run (44 of 50, 88%; 28 of 72 true struck) it keeps more true claims and drops fewer, but its kept
+truth rate is lower.
+
+Decision: `--judge-votes` stays at 1 by default. Kept truth is the number this log tracks, and a
+second vote lowered it on both banks. Use 2 when coverage matters more than precision.
+
+The eleven false claims kept show where to go next, since the judge passed them all:
+
+- Roles invented from names or shape: walk read as a validator, main as a "challenge sequence",
+  the canary as defensive programming, ptrace(TRACEME) as debugging another process.
+- Data flow misread: strcpy into "the same buffer" (it is a different one), the rdtsc threshold
+  attributed to clock_gettime, decode's length read as the key length, "combined input" printed.
+- Argument roles: an int read as a pointer (main_switch), inner's second argument called its first.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
@@ -111,3 +186,13 @@ of the report would be misled by; "true struck" is what the gate threw away.
 |---|---|---|---|---|---|---|---|---|
 | 2026-12-08 | baseline (e0a101e + PR 25) | qwen3.5-4b Q4_K_M | combo (42 functions) | 37/52 (71%) | 15 | 60/100 (60%) | 25/40 | 23/60 |
 | 2026-12-08 | replay: validator rule 7, recorded judge | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/49 (73%) | 13 | 60/100 (60%) | 27/40 | 24/60 |
+| 2026-12-08 | replay: new judge | qwen3.5-4b Q4_K_M | combo (42 functions) | 32/40 (80%) | 8 | 60/100 (60%) | 32/40 | 28/60 |
+| 2026-12-08 | PR 27 full run | qwen3.5-4b Q4_K_M | combo (42 functions) | 43/50 (86%) ¹ | 7 | 71/100 (71%) | 22/29 | 28/71 |
+| 2026-12-08 | replay on the PR 27 bank: hex/decimal check, recorded judge | qwen3.5-4b Q4_K_M | combo (42 functions) | 44/49 (90%) | 5 | 72/100 (72%) | 23/28 | 28/72 |
+| 2026-12-08 | iter 2 replay, baseline bank, judge votes 1 | qwen3.5-4b Q4_K_M | combo (42 functions) | 33/40 (82%) | 7 | 60/100 (60%) | 33/40 | 27/60 |
+| 2026-12-08 | iter 2 replay, baseline bank, judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 40/53 (75%) | 13 | 60/100 (60%) | 27/40 | 20/60 |
+| 2026-12-08 | iter 2 replay, PR 27 bank, judge votes 1 | qwen3.5-4b Q4_K_M | combo (42 functions) | 52/60 (87%) | 8 | 72/100 (72%) | 20/28 | 20/72 |
+| 2026-12-08 | iter 2 replay, PR 27 bank, judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 65/76 (86%) | 11 | 72/100 (72%) | 17/28 | 7/72 |
+| 2026-12-08 | iter 2 full run (PR 30), judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 49/61 (80%) ¹ | 12 | 64/93 (69%) | 17/29 | 15/64 |
+
+¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.

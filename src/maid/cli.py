@@ -37,7 +37,18 @@ def _check_endpoints(args) -> None:
             _allow_remote(k.replace("_", "-"), getattr(args, k, None))
 
 
+def _votes(model, args):
+    """The judge's vote count travels with the model that judges (verify.judge_claims reads it)."""
+    if model is not None:
+        model.judge_votes = max(1, getattr(args, "judge_votes", 1) or 1)
+    return model
+
+
 def _model(args):
+    return _votes(_author_model(args), args)
+
+
+def _author_model(args):
     _check_endpoints(args)
     if args.model == "heuristic":
         return HeuristicModel()
@@ -56,8 +67,8 @@ def _judge_model(args):
     # the judge reads the claims and their evidence: its endpoint needs the same consent as any other,
     # including the primary endpoint when only --judge-model-name is given (judgebench, heuristic author)
     _allow_remote("judge-endpoint" if args.judge_endpoint else "endpoint", args.judge_endpoint or args.endpoint)
-    return OpenAICompatModel(args.judge_endpoint or args.endpoint, args.judge_model_name or args.model_name,
-                             os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
+    return _votes(OpenAICompatModel(args.judge_endpoint or args.endpoint, args.judge_model_name or args.model_name,
+                                    os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY")), args)
 
 
 def _synth_model(args):
@@ -92,7 +103,7 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "judge_endpoint", "judge_model_name",
+_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "judge_votes", "judge_endpoint", "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
 
 
@@ -159,10 +170,21 @@ def cmd_run(args) -> int:
     except ValueError as e:
         print(f"maid: {e}", file=sys.stderr)
         return 2
+    emulate = "off"
+    if getattr(args, "emulate", False):
+        from .authority import Refused, require_user
+        try:
+            require_user("emulate-code", f"emulate decode loops of {binary.path} (sha256 {binary.sha256[:12]})")
+        except Refused as e:
+            print(f"maid: {e}", file=sys.stderr)
+            return 2
+        emulate = "on"
     coord = Coordinator(db, binary, model, workers, lease=args.lease, procs=procs,
                         timeout=args.timeout, strict=_judge(args), log=log,
                         judge_model=_judge_model(args), model_wait=args.model_wait,
                         critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args))
+    from .db import set_meta
+    set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -176,10 +198,11 @@ def cmd_run(args) -> int:
             print(f"decompiled functions imported: {n}")
     res = coord.run()
     md, js = write(coord.con, args.out)
+    story = _story(coord.con, args.out)
     cov = res.coverage
     print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
           f"| bytes {cov.bytes_done}/{cov.exec_bytes} | blocked {len(cov.blocked)}")
-    print(f"report: {md}\njson:   {js}")
+    print(f"report: {md}\njson:   {js}" + (f"\nstory:  {story}" if story else ""))
     if res.status == "interrupted":
         print("interrupted: the report covers the work verified so far; --resume continues the run")
         return 130
@@ -279,6 +302,108 @@ def cmd_kb(args) -> int:
         return 2
     print(f"learned {n} verified identities")
     return 0
+
+
+def cmd_feedback(args) -> int:
+    """An analyst's verdicts on a run's claims (feedback.py). Applying them needs the user-only
+    action analyst-verdict: a code typed on this terminal, or a grant made with `maid grant`."""
+    from . import feedback
+    from .db import get_meta
+
+    con = connect(args.db)
+    feedback.ensure(con)
+    if args.action == "list":
+        done = feedback.applied(con)
+        for c in feedback.claims(con, args.task):
+            v = done.get(c["id"])
+            mark = f" [analyst: {v['verdict']}]" if v else ("" if c["kept"] else f" [struck by {c['struck_by']}]")
+            print(f"{c['id']}  task {c['task']} {c['task_kind']} {feedback.plain(c['func'] or c['key'], 60)}"
+                  f"{mark}: {feedback.plain(c['claim']['claim'])}")
+        return 0
+    if args.action == "pending":
+        todo = feedback.rows(con, "pending")
+        print(f"{len(todo)} pending verdict(s)" + (": apply with `maid feedback accept`" if todo else ""))
+        for r in todo:
+            print(feedback.describe(r))
+        return 0
+    if args.action == "export":
+        if not args.out:
+            print("maid: feedback export needs --out", file=sys.stderr)
+            return 2
+        from .accuracy import save
+        rows = feedback.export(con)
+        save(args.out, rows)
+        print(f"{len(rows)} analyst-graded claims to {args.out} (score with `maid accuracy score`)")
+        return 0
+    ids = [int(x) for x in (args.ids or "").split(",") if x.strip()] or None
+    if args.action == "drop":
+        n = feedback.drop(con, ids or [r["id"] for r in feedback.rows(con, "pending")])
+        print(f"dropped {n} pending verdict(s)")
+        return 0
+    try:
+        if args.action == "mark":
+            if not args.target or not args.verdict:
+                print("maid: feedback mark needs a claim ID and right or wrong", file=sys.stderr)
+                return 2
+            ids = feedback.propose(con, [{"claim": args.target, "verdict": args.verdict, "why": args.why,
+                                          "correction": args.correct, "name": args.name}], "cli")
+        elif args.action == "import":
+            if not args.target:
+                print("maid: feedback import needs the verdict file Ghidra wrote", file=sys.stderr)
+                return 2
+            items, bad = feedback.read_file(con, args.target, get_meta(con, "sha256") or "")
+            for msg in bad:
+                print(f"maid: skipped {feedback.plain(msg)}", file=sys.stderr)
+            if bad and not items:
+                return 2
+            ids = feedback.propose(con, items, "ghidra")
+        elif ids is None:  # accept: every pending verdict
+            ids = [r["id"] for r in feedback.rows(con, "pending")]
+    except (feedback.BadVerdict, OSError) as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+    todo = feedback.rows(con, "pending", ids or [])
+    if not todo:
+        print("nothing to apply (no new verdicts)")
+        return 0
+    print("Verdicts to apply:")
+    for r in todo:
+        print(feedback.describe(r))
+    b, kb_con = _feedback_kb(args, con)
+    try:
+        res = feedback.apply(con, [r["id"] for r in todo], b, kb_con)
+    except feedback.Refused:
+        if args.action != "accept":  # a refused mark or import leaves nothing queued behind it
+            feedback.drop(con, [r["id"] for r in todo])
+        raise
+    except feedback.BadVerdict as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+    print(f"applied {res['applied']} verdict(s); knowledge base: {res['kb']} learned"
+          + (f", {res['kb_skipped']} not learned (pass --binary with the analysed file)" if res["kb_skipped"] else ""))
+    print(f"regenerate the report with: maid report --db {args.db}")
+    return 0
+
+
+def _feedback_kb(args, con):
+    """(the analysed binary, the KB) when the binary is at hand: --binary, or the run's own path if
+    the file there still has the run's sha256."""
+    from . import kb
+    from .db import get_meta
+
+    path = args.binary or get_meta(con, "path")
+    if not path or not os.path.exists(path):
+        return None, None
+    try:
+        b = open_binary(path)
+    except (UnsupportedBinary, OSError):
+        return None, None
+    if b.sha256 != get_meta(con, "sha256"):
+        if args.binary:
+            print("maid: --binary is not the file this run analysed; the knowledge base is not updated",
+                  file=sys.stderr)
+        return None, None
+    return b, kb.connect(args.kb, create=True)
 
 
 def cmd_board(args) -> int:
@@ -414,6 +539,44 @@ def cmd_accuracy(args) -> int:
     return 0
 
 
+def cmd_payload(args) -> int:
+    """Write the payloads a run decoded (payload.scan records) to files, made again from the binary
+    and each record's method and key. The files are data for a separate `maid run`; nothing is run."""
+    from . import payload
+    from .db import get_meta
+    from .evidence import EvidenceStore
+
+    con = connect(args.db)
+    sha = get_meta(con, "sha256") or ""
+    path = args.binary or get_meta(con, "path")
+    try:
+        binary = open_binary(path)
+    except (OSError, UnsupportedBinary, TypeError) as e:
+        print(f"maid: cannot open the analysed file {path!r}: {e} (give it with --binary)", file=sys.stderr)
+        return 2
+    if binary.sha256 != sha:
+        print(f"maid: {path} is not the file this run analysed (sha256 {sha[:12]}...)", file=sys.stderr)
+        return 2
+    os.makedirs(args.out, exist_ok=True)
+    n = 0
+    for rec in EvidenceStore(con, sha).by_tool("payload.scan"):
+        for row in rec["result"] or []:
+            blob = binary.data[row["offset"]:row["offset"] + row["size"]]
+            plain = payload.redo(row["method"], bytes.fromhex(row["key"]), blob)
+            if payload.sha256(plain) != row["sha256"]:
+                print(f"maid: {row['label']}: decoding again gave other bytes, skipped", file=sys.stderr)
+                continue
+            dest = os.path.join(args.out, row["sha256"] + ".bin")
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # not executable
+            with os.fdopen(fd, "wb") as f:
+                f.write(plain)
+            print(f"{dest}  {row['magic']} {len(plain)} bytes from {row['label']} ({row['method']})")
+            n += 1
+    if not n:
+        print("no decoded payloads in this run")
+    return 0
+
+
 def cmd_evidence(args) -> int:
     con = connect(args.db)
     sha = con.execute("SELECT v FROM meta WHERE k='sha256'").fetchone()
@@ -428,9 +591,86 @@ def cmd_evidence(args) -> int:
     return 0
 
 
+def _story(con, out: str) -> str | None:
+    """story.md beside the report. The report is the record of the run, so a story that cannot be
+    told is a warning, never a failed run."""
+    from .story import write as write_story
+
+    try:
+        return write_story(con, out)[0]
+    except Exception as e:  # noqa: BLE001 - the report is already written; say what went wrong and go on
+        print(f"maid: story.md not written: {type(e).__name__}: {e}", file=sys.stderr)
+        return None
+
+
 def cmd_report(args) -> int:
-    md, js = write(connect(args.db), args.out)
+    con = connect(args.db)
+    md, js = write(con, args.out)
+    story = _story(con, args.out)
+    print(md, js, *([story] if story else []))
+    return 0
+
+
+def cmd_story(args) -> int:
+    from .story import write as write_story
+
+    md, js = write_story(connect(args.db), args.out)
     print(md, js)
+    return 0
+
+
+def _is_db(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            return f.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+def _run_for_diff(path: str, out: str, args) -> str | None:
+    """A diff side given as a binary is dissected first, into OUT/old or OUT/new. A complete run of
+    the same file there is reused; an unfinished one (timed out, stalled, interrupted) is resumed."""
+    db = os.path.join(out, "maid.db")
+    resume = False
+    if os.path.exists(db):
+        from .db import get_meta
+
+        con = connect(db)
+        try:
+            same = get_meta(con, "sha256") == open_binary(path).sha256
+        except UnsupportedBinary:
+            same = False
+        status = get_meta(con, "status")
+        con.close()
+        if same and status == "complete":
+            print(f"{path}: reusing the complete run in {db}")
+            return db
+        resume = same
+    print(f"{path}: {'resuming the unfinished run' if resume else 'dissecting'} in {out}")
+    ns = argparse.Namespace(**{**vars(args), "binary": path, "out": out, "db": db if resume else None,
+                               "resume": resume, "force": not resume, "quiet": True, "procs": 0,
+                               "decompiled": None})
+    rc = cmd_run(ns)
+    return db if rc in (0, 1) and os.path.exists(db) else None
+
+
+def cmd_diff(args) -> int:
+    from .diff import write as write_diff
+
+    dbs = []
+    for side, path in (("old", args.old), ("new", args.new)):
+        if not os.path.exists(path):
+            print(f"maid: {path}: no such file", file=sys.stderr)
+            return 2
+        db = path if _is_db(path) else _run_for_diff(path, os.path.join(args.out, side), args)
+        if db is None:
+            print(f"maid: {path}: could not be dissected", file=sys.stderr)
+            return 2
+        dbs.append(db)
+    md, js, d = write_diff(connect(dbs[0]), connect(dbs[1]), args.out)
+    s = d["summary"]
+    print(" | ".join(f"{k} {s.get(k, 0)}" for k in ("changed", "same code, new data", "added", "removed", "identical")))
+    print(f"diff: {md}\njson: {js}")
     return 0
 
 
@@ -455,6 +695,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--synth-endpoint", help="a larger model for the final summary only (the big-model pass); "
                                                  "needs your confirmation every run (maid grant big-model-pass)")
         sp.add_argument("--synth-model-name")
+        sp.add_argument("--judge-votes", type=int, default=int(os.environ.get("MAID_JUDGE_VOTES", "1")),
+                        help="ask the judge this many times (claims in another order) and strike a claim only "
+                             "when every answer disputes it (default 1, or $MAID_JUDGE_VOTES)")
         sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
                         help="OpenAI-compatible endpoint of a second model that judges claims")
         sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))
@@ -477,6 +720,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--quiet", action="store_true")
     r.add_argument("--resume", action="store_true", help="continue an existing board instead of starting fresh")
     r.add_argument("--force", action="store_true", help="replace an earlier run in the same database")
+    r.add_argument("--emulate", action="store_true",
+                   help="also interpret decode loops in maid's confined Python model of x86 to see what they "
+                        "write (asks for a code on this terminal, or a `maid grant emulate-code`)")
     r.add_argument("--procs", type=int, default=0,
                    help="extra function workers as separate processes, to use more than one CPU core")
     model_opts(r)
@@ -503,6 +749,24 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--run", help="learn: the maid.db of a finished run")
     k.add_argument("--kb", help="the knowledge base file (default ~/.local/share/maid/kb.sqlite or $MAID_KB)")
     k.set_defaults(fn=cmd_kb)
+
+    fb = sub.add_parser("feedback", help="your verdicts on claims: mark right or wrong, correct, import from Ghidra")
+    fb.add_argument("action", choices=["list", "mark", "import", "pending", "accept", "drop", "export"],
+                    help="list: claims with their IDs; mark: one verdict; import: a verdict file from Ghidra; "
+                         "pending: verdicts proposed over MCP; accept/drop: apply or discard them; "
+                         "export: the graded claims as an accuracy bank")
+    fb.add_argument("target", nargs="?", help="mark: the claim ID (c:...); import: the verdict file")
+    fb.add_argument("verdict", nargs="?", choices=["right", "wrong"], help="mark: right or wrong")
+    fb.add_argument("--db", required=True, help="the run's maid.db")
+    fb.add_argument("--why", help="mark: what is wrong (or why it is right)")
+    fb.add_argument("--correct", help="mark: with wrong, what is true instead (becomes a claim citing your verdict)")
+    fb.add_argument("--name", help="mark: the function's real name, kept in the knowledge base for later runs")
+    fb.add_argument("--task", type=int, help="list: only this task's claims")
+    fb.add_argument("--ids", help="accept, drop: only these pending verdicts (comma-separated numbers)")
+    fb.add_argument("--binary", help="the analysed file, so verdicts reach the knowledge base (default: the run's path)")
+    fb.add_argument("--kb", help="the knowledge base file (default ~/.local/share/maid/kb.sqlite or $MAID_KB)")
+    fb.add_argument("--out", help="export: where to write the bank")
+    fb.set_defaults(fn=cmd_feedback)
 
     b = sub.add_parser("board", help="show the kanban board and coverage")
     b.add_argument("--db", required=True)
@@ -565,6 +829,12 @@ def main(argv: list[str] | None = None) -> int:
     model_opts(ac)
     ac.set_defaults(fn=cmd_accuracy)
 
+    pl = sub.add_parser("payload", help="write the payloads a run decoded to files (for a separate maid run)")
+    pl.add_argument("--db", required=True)
+    pl.add_argument("--out", default="maid-payloads")
+    pl.add_argument("--binary", help="the analysed file, if it moved since the run")
+    pl.set_defaults(fn=cmd_payload)
+
     e = sub.add_parser("evidence", help="print one evidence record (reopen a citation)")
     e.add_argument("--db", required=True)
     e.add_argument("ev")
@@ -574,6 +844,20 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--db", required=True)
     rp.add_argument("--out", default="maid-out")
     rp.set_defaults(fn=cmd_report)
+
+    st = sub.add_parser("story", help="tell the run as a timeline from the entry point, each step cited")
+    st.add_argument("--db", required=True)
+    st.add_argument("--out", default="maid-out")
+    st.set_defaults(fn=cmd_story)
+
+    df = sub.add_parser("diff", help="match the functions of two builds or samples and report what changed")
+    df.add_argument("old", help="the older build: a maid.db, or a binary to dissect first")
+    df.add_argument("new", help="the newer build: a maid.db, or a binary to dissect first")
+    df.add_argument("--out", default="maid-diff")
+    df.add_argument("--workers")
+    df.add_argument("--timeout", type=float)
+    model_opts(df)
+    df.set_defaults(fn=cmd_diff)
 
     sv = sub.add_parser("serve", help="start a local llama-server if it fits in memory, under a memory cap")
     sv.add_argument("model", help="GGUF file")

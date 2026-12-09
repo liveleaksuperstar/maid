@@ -7,12 +7,9 @@ from maid.tools import _readable_prefix
 
 def test_a_decrypted_config_is_kept_when_other_bytes_follow_it():
     """Codex on PR 20: a 32-byte URL followed by 224 other bytes fell below the text threshold."""
-    # fixed bytes: about one os.urandom draw in eight starts with a printable run or a NUL and made
-    # this test fail at random; the tail starts with a byte that is neither
-    noise = random.Random(7).randbytes(256)
-    tail = b"\xfe" + noise[:223]
-    assert _readable_prefix(b"http://example.com/gate.php\0\0\0\0\0" + tail) == 32
-    assert _readable_prefix(b"\xfe" + noise[:255]) == 0
+    noise = bytes(random.Random(0).randrange(0x80, 0x100) for _ in range(256))  # never text, so never flaky
+    assert _readable_prefix(b"http://example.com/gate.php\0\0\0\0\0" + noise[:224]) == 32
+    assert _readable_prefix(noise) == 0
     assert _readable_prefix(b"\0" * 64) == 0
 
 

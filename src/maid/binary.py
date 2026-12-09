@@ -24,7 +24,7 @@ import iced_x86 as ix
 import pefile
 from pefile import ordlookup
 
-from . import coff, gopclntab, inflate, jumptables, macho, sigs
+from . import coff, golib, gopclntab, inflate, jumptables, macho, sigs
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
@@ -165,6 +165,8 @@ class Binary:
         self.reloc_targets: set[int] = set()  # addends of relative relocations (pointers into the image)
         self.relative_slots: dict[int, int] = {}  # slot -> value a relative relocation stores there
         self.data_symbols: dict[int, tuple[str, int]] = {}  # global variables: addr -> (name, size)
+        self.go_library: set[int] = set()  # Go runtime / standard-library functions (golib.py)
+        self.go_modules: tuple[str, ...] = ()  # a Go program's own package and module paths
         self.notes: list[str] = []  # how the file was read, when it is unusual (shown in bin.info)
         self.sweep_cut: dict[str, tuple[int, int]] = {}  # section -> [from, to) the sweep did not reach
         self.from_segments = False  # an ELF whose code came from PT_LOAD, not section headers
@@ -268,9 +270,21 @@ class Binary:
             names = gopclntab.parse(buf[k:], text)
             hits = {a: n for a, n in names.items() if self.in_code(a)}
             if len(hits) >= max(2, len(names) // 2):  # most entries land in code: it is a real table
+                # Go functions are laid out back to back: each runs to the next entry, so a weaker
+                # heuristic (a pointer into a function's tail) cannot split one in two
+                starts = sorted(hits)
+                ends = dict(zip(starts, starts[1:]))
                 for a, n in hits.items():
-                    self.symbols.setdefault(a, (n, 0))
+                    sec = self.section_for(a)
+                    end = ends.get(a)
+                    size = end - a if end and (sec is None or end <= sec.end) and end - a <= 1 << 20 else 0
+                    self.symbols.setdefault(a, (n, size))
                 self.go_functions = len(hits)
+                # runtime and standard-library functions, by the name the pclntab gives them: triage
+                # covers them as a group, so model time goes to the program's own code (golib.py)
+                self.go_modules = golib.module_paths(self.data)
+                self.go_library = {a for a, n in hits.items()
+                                   if self.symbols[a][0] == n and golib.is_library(n, self.go_modules, bare=True)}
                 return
 
     # ------------------------------------------------------------------ parsing
@@ -381,6 +395,7 @@ class Binary:
         from PT_GNU_EH_FRAME, for an ELF whose section headers are missing or name no code
         (docs/REVIEW.md C1). Section headers are optional at run time; the loader reads segments."""
         from elftools.elf.dynamic import DynamicSegment
+        from elftools.elf.relocation import RelrRelocationTable
 
         kept = [x for x in self.sections if not x.exec]
         self.sections = []
@@ -406,7 +421,15 @@ class Binary:
         for seg in elf.iter_segments():
             if isinstance(seg, DynamicSegment):
                 try:
-                    syms = list(seg.iter_symbols())
+                    # RELR (packed relative relocations) entries carry only an offset, no symbol
+                    tables = [list(t.iter_relocations()) for t in seg.get_relocation_tables().values()
+                              if not isinstance(t, RelrRelocationTable)]
+                    # pyelftools counts dynamic symbols from DT_GNU_HASH, which leaves out every symbol
+                    # below symoffset when nothing is hashed (a PIE that exports nothing: count 1). The
+                    # relocations name the indexes they need, so read at least that many.
+                    need = max((r["r_info_sym"] + 1 for t in tables for r in t), default=0)
+                    count = min(max(seg.num_symbols(), need), MAX_SYMBOLS, len(self.data) // 16)  # Elf32_Sym is 16 bytes
+                    syms = [seg.get_symbol(i) for i in range(count)]
                     for sym in syms:
                         if not sym.name:
                             continue
@@ -415,8 +438,8 @@ class Binary:
                         elif sym["st_info"]["type"] == "STT_FUNC" and sym["st_value"]:
                             self.symbols.setdefault(sym["st_value"], (sym.name, sym["st_size"]))
                             self.exports.add(sym.name)
-                    for table in seg.get_relocation_tables().values():
-                        for r in table.iter_relocations():
+                    for table in tables:
+                        for r in table:
                             i = r["r_info_sym"]
                             if i and i < len(syms) and syms[i].name:
                                 self.got_names[r["r_offset"]] = syms[i].name
@@ -800,12 +823,29 @@ class Binary:
         """Linear sweep of every executable section, computed once and shared."""
         with self._lock:
             if self._sweep is None:
-                self._sweep = {s.name: self.decode(s.addr, s.end) for s in self.exec_sections}
+                self._sweep = {s.name: self._sweep_section(s) for s in self.exec_sections}
                 for sec in self.exec_sections:  # the cap is a memory bound; where it cut, say so (C2)
                     insns = self._sweep[sec.name]
                     if len(insns) >= MAX_SWEEP_INSNS and insns[-1].end < sec.end:
                         self.sweep_cut[sec.name] = (insns[-1].end, sec.end)
             return self._sweep
+
+    def _sweep_section(self, sec: Section) -> list[Insn]:
+        """Linear sweep that restarts at every known function start (symbols, unwind ranges, entry).
+        Data placed in code just before a function (a string, a jump table) would otherwise shift the
+        decoding into the function and hide its first instructions (gcc 16 no longer pads `main`)."""
+        starts = sorted({a for a in (*self.func_ranges, *self.symbols, self.entry)
+                         if a is not None and sec.addr < a < sec.end})
+        out: list[Insn] = []
+        lo = sec.addr
+        for hi in (*starts, sec.end):
+            if hi <= lo:
+                continue
+            out += self.decode(lo, hi, limit=MAX_SWEEP_INSNS - len(out))
+            if len(out) >= MAX_SWEEP_INSNS:
+                break
+            lo = hi
+        return out
 
     def jump_tables(self) -> dict[int, tuple[int, list[int]]]:
         """Indirect jump address -> (table address, case targets), for recognised switch tables."""

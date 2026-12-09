@@ -18,6 +18,8 @@ import os
 import re
 import sqlite3
 
+from . import golib
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 FAMILIES = os.path.join(HERE, "data", "families.json")  # package data, so `maid bench` works after pip install
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -39,12 +41,54 @@ def family_of(name: str, families: dict) -> str | None:
     return None
 
 
+# Task kinds whose claims are about code the sample runs (not a string table or a data dump)
+CODE_KINDS = frozenset({"func", "flow", "vm", "special", "module"})
+# a disassembly line ("0x401000: xor eax, eax"), not a data.read dump ("0x4c0000: de ad be ef  |....|")
+INSN_RE = re.compile(r"^(?:0x)?[0-9a-f]+: (?![0-9a-f]{2}(?: |$))[a-z]{2,}\b")
+# where a cited line says it is: "0x40af99: call 0x476630 (in internal/chacha8rand.(*State).Init)",
+# or a disassembly header "; function runtime.mallocgc [0x40b000, ..."
+LOCATED_IN = re.compile(r"\(in ((?:[^()\s]|\([^()]*\))+)\)|^; (?:function|region) (\S+)")
+
+
+def _library_claim(task: dict, claim: dict) -> bool:
+    """True when a claim is about Go runtime or standard-library code (golib.py): its task is a
+    library task or a function of one, or every line it cites is inside one. Every Go program
+    carries that code: its runtime random generator is ChaCha8, and encoding/base64 holds the
+    Base64 alphabet (the first Lumma run scored both as traits). A claim about the sample's own
+    code that only names a library call (main.run calling time.Sleep) still counts."""
+    if task.get("kind") == "library" or golib.is_library(task.get("name") or ""):
+        return True
+    quotes = [c.get("quote", "") for c in claim.get("cites", [])]
+    return bool(quotes) and all(any(golib.is_library(a or b) for a, b in LOCATED_IN.findall(q)) for q in quotes)
+
+
+def _qualifies(tr: dict, task: dict, claim: dict, others: list[str]) -> bool:
+    """Whether a claim that matches a trait's pattern may score it. A trait with evidence "code"
+    (crypto, encoding) needs more than a constant in a string or data dump: the claim comes from
+    a task about the sample's code, cites at least one disassembly line, and when the trait has a
+    `with` pattern, some claim of the same task shows the data being worked on (a loop, an XOR, a
+    decode), so a stray constant table does not count."""
+    if tr.get("evidence") != "code":
+        return True
+    if task.get("kind") not in CODE_KINDS:
+        return False
+    if not any(INSN_RE.match(c.get("quote", "")) for c in claim.get("cites", [])):
+        return False
+    w = tr.get("with")
+    return not w or any(re.search(w, t) for t in others)
+
+
 def score(report: dict, spec: dict) -> dict:
-    texts = [c["claim"] for t in report["tasks"] for c in t["claims"]]
+    found = [(t, c) for t in report["tasks"] for c in t["claims"] if not _library_claim(t, c)]
+    texts = [c["claim"] for _, c in found]
+    by_task: dict[int, list[str]] = {}
+    for t, c in found:
+        by_task.setdefault(id(t), []).append(c["claim"])
     traits = []
     for tr in spec["traits"]:
         rx = re.compile(tr["pattern"])
-        hit = next((t for t in texts if rx.search(t)), None)
+        hit = next((c["claim"] for t, c in found if rx.search(c["claim"]) and _qualifies(tr, t, c, by_task[id(t)])),
+                   None)
         traits.append({"id": tr["id"], "what": tr["what"], "source": tr["source"], "found": hit is not None,
                        "claim": hit[:200] if hit else None})
     packed = any(PACKED.search(t) for t in texts)

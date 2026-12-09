@@ -68,7 +68,9 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
                 kept.append(c)
             else:
                 ask.append(c)
-        verdicts, reasons_by = judge_claims(store, judge, ask)
+        proven = [e for b in latest(thread, "evidence", attempt) for e in b["ev"]
+                  if (rec := store.get(e)) and rec["tool"] == "rules.proven"]
+        verdicts, reasons_by = judge_claims(store, judge, ask, proven)
         disputed = [dict(c, judge_reason=r, judge_line=ln) if (r or ln) else c
                     for c, v, (r, ln) in zip(ask, verdicts, reasons_by) if v is False]
         gone = {id(c) for c, v in zip(ask, verdicts) if v is False}
@@ -99,21 +101,63 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
     return (not reasons, reasons, checked, disputed)
 
 
-def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict]) -> tuple[list, list[tuple[str, str]]]:
+def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
+                 context: list[str] | None = None) -> tuple[list, list[tuple[str, str]]]:
     """The judge's verdict on each claim (True, False, or None for no answer) and its (reason, line).
-    Review and `maid accuracy replay` both judge through here, so a replay measures what a run does."""
+    Review and `maid accuracy replay` both judge through here, so a replay measures what a run does.
+
+    context: evidence IDs shown after the cited lines though no claim cites them, such as the task's
+    rules.proven record: the code-derived facts (a djb2 signature, a call) a 4B judge otherwise
+    argued against ("shl 5 is * 32, not * 33").
+    judge.judge_votes > 1: the judge is asked again, each time with the claims in another order and
+    another sampling seed (see _vote), and a claim is struck only when every answer disputes it; a
+    single 4B verdict disputed 28 of 72 true claims."""
     if not ask:
         return [], []
     texts = cited_lines(store, ask)  # the cited lines in context, never a prefix that cuts them off (M2.5)
+    cited = {ci.get("ev") for c in ask for ci in c.get("cites", [])}
+    extra = [ev for ev in dict.fromkeys(context or []) if ev not in cited and store.get(ev)]
+    if extra:
+        texts = texts + ["; facts proven by code for this task (not claims under review):\n"
+                         + "\n".join(store.preview(ev, 2500) for ev in extra)]
     if hasattr(judge, "judge_explained"):  # one call, with a reason per verdict (M2.6)
         out = judge.judge_explained(ask, texts)
-        return [v for v, _, _ in out], [(r, ln) for _, r, ln in out]
+        verdicts, reasons = [v for v, _, _ in out], [(r, ln) for _, r, ln in out]
+        for k in range(1, max(1, int(getattr(judge, "judge_votes", 1) or 1))):
+            again = _vote(judge, ask, texts, k)
+            # a claim stays disputed only if this answer disputes it too; no answer is not a dispute
+            verdicts = [False if (v is False and w is False) else (True if v is not None or w is not None else None)
+                        for v, (w, _, _) in zip(verdicts, again)]
+        return verdicts, reasons
     if hasattr(judge, "judge_all"):
         verdicts = judge.judge_all(ask, texts)
     else:
         verdicts = [judge.judge(c, cited_lines(store, [c])) for c in ask]
     return verdicts, [("", "")] * len(ask)
 
+
+def _vote(judge: Any, ask: list[dict], texts: list[str], k: int) -> list:
+    """Vote k (from 1) of judge_claims, in the order of `ask`: the claims reversed on odd votes and
+    rotated by k // 2, and the judge's seed moved by k, so no extra vote repeats an earlier request
+    (a seeded endpoint answers an identical request identically, which would add latency, not a check)."""
+    n = len(ask)
+    order = list(range(n))
+    r = (k // 2) % n
+    order = order[r:] + order[:r]
+    if k % 2:
+        order.reverse()
+    seed = getattr(judge, "seed", None)
+    if isinstance(seed, int):
+        judge.seed = seed + k
+    try:
+        out = judge.judge_explained([ask[i] for i in order], texts)
+    finally:
+        if isinstance(seed, int):
+            judge.seed = seed
+    back = [None] * n
+    for pos, i in enumerate(order):
+        back[i] = out[pos] if pos < len(out) else (None, "", "")
+    return back
 
 def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit: int = 3000,
                 whole: int = WHOLE_LINES) -> list[str]:
