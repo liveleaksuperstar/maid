@@ -40,6 +40,8 @@ MODEL, CODE, USER = "model", "code", "user"
 
 USER_ONLY: dict[str, str] = {
     "execute-sample": "send this one sample to the sandbox to be run (the grant names its sha256)",
+    "emulate-code": "interpret decode loops of the sample in maid's confined Python model of x86 (no system "
+                    "calls, imports, files or network; nothing runs on the CPU)",
     "sandbox-enable": "turn on single-host sandbox mode (samples run on this PC's separate analysis OS)",
     "live-detonation": "allow real samples, not only maid's own benign drill programs, to be sent to the "
                        "sandbox at all (kept until you revoke it; each sample still needs execute-sample)",

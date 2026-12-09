@@ -815,6 +815,32 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   cites an instruction, plus a claim in the same task showing data being worked on (a loop, an
   XOR, a decode): a constant in a string table or data dump alone no longer scores.
   Not done yet: knowledge-base and signature matches as library labels for C and C++ binaries.
+- **Rule fixes from self-play.** Grading the rules' own claims on generated programs found two
+  bugs. The interpreter rule numbered handlers by table index, but a switch whose lowest opcode is
+  K is compiled with `sub eax, K` (or `dec`, `add -K`, `lea r, [rax-K]`) ahead of the bounds check,
+  so every opcode was off by K; `vm.py` now reads that bias and `vm.handlers` labels the real
+  opcodes. The XOR-loop rule took `xor r10, -2` (index arithmetic in clang's unrolled string
+  reverse) for decoding; the XOR must now change the byte that is loaded and stored back. Rule
+  claims on 180 generated builds: 0 graded false, from 10.
+
+- **Payload decryption without running the sample.** Loaders keep their second stage encrypted
+  in a resource, the overlay or a data blob, and their C2 addresses behind a decode loop.
+  `payload.scan` (on by default) undoes the common encodings in Python: a repeating XOR key is
+  read off the DOS header and stub every linker writes, so a key of up to 64 bytes costs one
+  pass; a result counts only when the output is a file whose header checks out. RC4 has no
+  constants, so its shape (a 256-entry table swapped in a loop) triggers RC4 tries with the key
+  and data the function, or its callers' set-up, loads; passphrase keys are strings, so strings
+  count there. For decoders no rule recognises, `decode.emulate` interprets the loop.
+- **An interpreter, not Unicorn.** Unicorn is QEMU's C code fed the sample's bytes, which the
+  memory-safety rule forbids, and it can call host hooks. emulate.py is Python over iced-x86's
+  decoder: about forty integer instructions, flags, rep string moves and a few SSE moves and
+  XORs; everything else, every system-reaching instruction (syscall, int, in/out, cpuid,
+  rdtsc), any call into an import or through a pointer, and any address outside the file's
+  sections and a fake stack stops the run with the reason. Reads through fs/gs give zero (the
+  stack canary), writes through them stop. It is still the sample's logic driving maid's
+  process, so it is a user-only action (`emulate-code`, per invocation), off by default, with
+  instruction, write, call-depth and time caps. Runs start at a caller's argument set-up, so
+  the decoder sees its real buffer, length and key; registers not set there are zero.
 
 ## Sandbox build (2026-12-09)
 
@@ -827,6 +853,11 @@ D3 matches run wording only, so static "calls" claims are unaffected; a guest pr
 ends the run (K1) instead of burning the host. No VM has been booted and no sample run.
 
 ## Open items
+
+- Go loaders that decode their payload in obfuscated code (the 4e73... Lumma loader: 32-bit Go,
+  control-flow flattening, opaque predicates, the goroutine pointer read through fs). The
+  interpreter stops at that fs read and at RCR; following Go code needs a modelled g block and
+  stubs for the runtime's allocation calls.
 
 - rizin as a second decompiler source (not installed on this machine).
 - Narrowing virtual-call candidates by the object's type; following shared structures past the first

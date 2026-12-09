@@ -8,7 +8,8 @@ pick the tasks up without ever clashing, an independent verifier checks each res
 run stops only when a coverage rule written in code says every function, every executable byte
 and every referenced global has been explained. Every claim in the report cites concrete tool
 output (an address, a disassembly line, a string, a table) that code has checked. The model
-interprets; it never gets to invent a fact.
+only interprets: it cannot cite evidence that does not exist, but its reading of real evidence
+can still be wrong, and [how often](#accuracy-how-many-claims-are-true) is measured.
 
 - **Formats:** PE, ELF, Mach-O (thin and fat) and COFF objects, including stripped Go
   binaries. Files pumped with padding past the size limit are cut at the padding, not refused.
@@ -34,20 +35,30 @@ interprets; it never gets to invent a fact.
 
 ## Install
 
-Python 3.11 or newer.
+Python 3.11 or newer, on Linux or macOS (CI runs on Linux; Windows hosts are untested). maid is
+not on PyPI, and `pip install maid` installs an unrelated package of the same name; install
+it from a checkout:
 
 ```bash
 git clone https://github.com/liveleaksuperstar/maid && cd maid
 python -m venv .venv && . .venv/bin/activate
 pip install --require-hashes -r requirements.lock   # the exact, hash-checked dependencies
-pip install --no-deps -e . && pip install pytest
-maid doctor && pytest
+pip install --no-deps .                              # or -e . to work on maid itself
+maid --version && maid doctor
 ```
 
 `requirements.lock` pins every dependency, including the parsers that read untrusted files,
 to versions whose hashes were checked when it was made (`uv pip compile pyproject.toml
 --generate-hashes --universal --python-version 3.11 -o requirements.lock`), so a new upload to
-PyPI cannot reach the analysis process without a change to this file.
+PyPI cannot reach the analysis process without a change to this file. A plain `pip install .`
+also works and takes the newest compatible versions. For the tests: `pip install pytest && pytest`.
+
+There are no optional extras. The Ghidra scripts run inside Ghidra and need nothing from pip,
+and the Claude Code plugin is the repository itself. A local model needs llama.cpp's
+`llama-server` (see [docs/MODELS.md](docs/MODELS.md)); without one, maid runs on its rules alone.
+
+**New here? Start with [docs/TUTORIAL.md](docs/TUTORIAL.md)**: one small program through a run,
+the report, the story, a diff, your own verdicts, the MCP server and a local model.
 
 ## Quick start
 
@@ -89,6 +100,8 @@ claude mcp add maid -- maid mcp
 
 ## Results
 
+What the rules and the parsers get right, scored against builds with symbols:
+
 | Binary | Result |
 |---|---|
 | stb_image, gcc -O2, stripped (137 functions), Qwen3.5-9B | every function found, call graph 215 of 215 edges, 98.6% of citations valid, 42 min |
@@ -99,10 +112,54 @@ claude mcp add maid -- maid mcp
 
 Score maid yourself against a build with symbols: `maid eval prog.stripped prog`.
 
+## Accuracy: how many claims are true
+
+A valid citation is not a true claim. The validator checks that every quote is in the evidence
+it cites and that the addresses and names match; it does not check that the sentence follows.
+That is the judge's job, and on a small model the judge makes mistakes both ways. So maid tracks
+a second number: of the model claims the report keeps, how many are actually true, graded by
+hand against the program's source ([docs/ACCURACY.md](docs/ACCURACY.md)).
+
+On the 42-function test program in `bench/accuracy/` with Qwen3.5-4B as author and judge:
+
+| measurement | kept claims true | false claims kept | true claims struck |
+|---|---|---|---|
+| baseline, before the accuracy work | 37 of 52 (71%) | 15 | 23 of 60 |
+| full run after PR 27 | 44 of 50 (88%) | 6 | 28 of 72 |
+| full run after PR 30, two judge votes | 50 of 61 (82%) | 11 | 15 of 65 |
+
+Read these with care. They come from one small test program, graded by Claude (Opus) against
+its C source, and a sample of about 100 claims, so a few claims move the rate by several points.
+The rules' own claims (calls, strings, branches, signatures) are not in the sample; they are
+mechanical and were near 100% valid in every run, but are not hand-graded either. The 9B has not
+been graded this way yet.
+
+## Limits
+
+- **Static only.** maid never runs the sample. Code that is decrypted or unpacked at run time
+  stays opaque, apart from what the rules can decode statically (in-place XOR loops, stack
+  strings, API hashes).
+- **x86 and x86-64 only.** ARM, MIPS, .NET, Java and APK/DEX are refused.
+- **Purpose is the weak spot.** The most common false claims left are wrong guesses about what a
+  function is for, misread data flow and swapped argument roles. The judge passed all eleven
+  false claims kept in the last graded run.
+- **The judge strikes true claims too**: 15 to 28 in every 65 to 72 in the runs above. Struck
+  claims are listed in the report, not deleted.
+- **"Complete" is a coverage rule**: every function, byte and referenced global has been
+  accounted for. It does not mean every function is understood.
+- **Indirect calls** through tables and virtual calls are hypotheses, not edges; some clang
+  jump tables are not recovered, which hides the calls behind them. See
+  [docs/FORMATS.md](docs/FORMATS.md#limits).
+- **Speed.** A local 9B takes about 20 seconds per function; a few hundred functions is an
+  overnight run. The rules alone take seconds.
+- **Alpha.** Before 1.0 the command line, the report format and the database schema may change.
+
 ## Documentation
 
 | Document | Contents |
 |---|---|
+| [docs/TUTORIAL.md](docs/TUTORIAL.md) | a hands-on walk through every part of maid on a small program |
+| [docs/ACCURACY.md](docs/ACCURACY.md) | how many kept claims are true, how it is measured, and the log of every measurement |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how maid works: binary, evidence, board, workers, rules, validator, verifier and judge, coverage, error recovery, report, source layout |
 | [docs/USAGE.md](docs/USAGE.md) | every command and option |
 | [docs/TOOLS.md](docs/TOOLS.md) | the evidence tools that claims cite |
@@ -111,8 +168,9 @@ Score maid yourself against a build with symbols: `maid eval prog.stripped prog`
 | [docs/MCP.md](docs/MCP.md) | the MCP server and Claude Code plugin |
 | [docs/SANDBOX.md](docs/SANDBOX.md) | design only: a future layered sandbox for running samples, and how traces become evidence |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | every design decision, its reason and the measurements behind it |
-| [integrations/ghidra](integrations/ghidra) | import a report into Ghidra; export Ghidra's C as evidence |
+| [integrations/ghidra](integrations/ghidra) | import a report into Ghidra, mark claims right or wrong, export Ghidra's C as evidence |
+| [CHANGELOG.md](CHANGELOG.md) | what each release added |
 
 ## License
 
-Apache-2.0.
+Apache-2.0; see [LICENSE](LICENSE).
