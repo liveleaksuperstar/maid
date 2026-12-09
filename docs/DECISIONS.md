@@ -956,6 +956,18 @@ ends the run (K1) instead of burning the host. No VM has been booted and no samp
   The status is kept apart from unresolved edges on purpose: folding them in would grade most C++
   and malware functions unresolved and hide how much was read.
 
+## Jump tables by evaluation (December 2026)
+
+Switch tables are found by evaluating the path to each indirect jump symbolically, not by
+matching instruction text, so clang, -O0, i386 PIC and computed goto are covered (528 of 528
+jumps in the 40-build fixture, against 208). A table is `resolved` only when its size is proven
+by a bounds check, a mask or the index's width. Otherwise it is a `candidate`: the CFG follows it,
+and the call graph says it is not proven. Constants taken from before the path must be
+addresses, and loads from writable data stay unknown, because a small number set earlier in
+linear order, or a global's initial value, is often not the value on the real path. Tables whose
+entries are other functions are tail calls (`kind = calls`), not switches, so their targets stay
+functions. See docs/JUMPTABLES.md.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

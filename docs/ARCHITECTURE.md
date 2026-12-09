@@ -281,9 +281,10 @@ arguments go on the stack, which this tracker does not follow.
 
 ## Interpreters
 
-vm.py finds functions that fetch a byte through a pointer they advance, dispatch on it through a
-switch table, and loop back: bytecode interpreters of virtualising obfuscators, and byte-driven
-parsers. Each gets one `vm` task whose `vm.handlers` record lists every opcode's handler up to
+vm.py finds functions that dispatch through a jump table on a byte they load from memory, in a
+loop (a jump back above the dispatch, or one dispatch per handler in threaded code): bytecode
+interpreters of virtualising obfuscators, and byte-driven parsers. The fetch comes from the
+table's own evaluation (docs/JUMPTABLES.md), so `code[i++]`, -O0 spills and computed goto count. Each gets one `vm` task whose `vm.handlers` record lists every opcode's handler up to
 its first jump or return; the rules state the shape and which opcodes each handler serves and
 how far it moves the bytecode pointer, and the model labels the opcodes. Decompiled C is
 withheld for these functions, because a giant switch hides the machine's state.
@@ -516,7 +517,7 @@ tests/test_memory_safety.py enforces all of this.
 | golib.py, gopclntab.py | Go function names from the pclntab; which are runtime and standard library |
 | macho.py, coff.py | Mach-O and COFF object loaders |
 | gopclntab.py | Go function names from pclntab |
-| cfg.py, jumptables.py | basic blocks, branch conditions, switch tables |
+| cfg.py, jumptables.py | basic blocks, branch conditions, switch and computed-goto tables (docs/JUMPTABLES.md) |
 | demangle.py, msvc_demangle.py | Itanium and MSVC demanglers |
 | sigs.py, capabilities.py, runtime.py | constant signatures, import capabilities, C runtime stubs |
 | names.py | one spelling table for imports: `__X_chk`, `_s`, `64`, `_unlocked`, A/W, `@N`, `__imp_` |

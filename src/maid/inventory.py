@@ -54,7 +54,8 @@ def discover(b: Binary) -> list[Item]:
         i = bisect.bisect_right(known_lo, a) - 1
         return i >= 0 and known[i][0] < a < known[i][1]
 
-    cases = {t for _, ts in b.jump_tables().values() for t in ts}  # switch cases are not functions
+    # switch cases are not functions (candidate tables too: their entries are checked to stay in the function)
+    cases = {x for t in b.jump_table_details().values() if t.kind == "switch" for x in t.targets}
 
     def weak(a: int, source: str) -> None:
         if a not in starts and a not in cases and not inside_known(a):
@@ -171,7 +172,7 @@ def data_objects(b: Binary) -> list[Item]:
     Strings are catalogued by the strings task, import slots by the imports task and switch
     tables belong to their function, so none of those become objects here.
     """
-    tables = {t for t, _ in b.jump_tables().values()}
+    tables = {t.table for t in b.jump_table_details().values() if t.kind == "switch"}
     addrs: set[int] = set()
     for s in b.code_sections:
         for ins in b.sweep().get(s.name, []):
