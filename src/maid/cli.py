@@ -618,6 +618,8 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--fallback-endpoint", default=os.environ.get("MAID_FALLBACK_ENDPOINT"),
                         help="a second server used while the first is unavailable (e.g. a 4B on the CPU)")
         sp.add_argument("--fallback-model-name", default=os.environ.get("MAID_FALLBACK_MODEL"))
+        sp.add_argument("--record-dir", help="append every model request and reply to DIR/<pid>.jsonl, for "
+                                             "fine-tuning data (docs/FINETUNE.md); the files hold the sample's text")
         sp.add_argument("--model-wait", type=float, default=600.0,
                         help="seconds tasks wait for an unavailable model before the run goes on with the rules alone")
         sp.add_argument("--retry-blocked", action="store_true", help="with --resume: give blocked tasks another try")
@@ -795,6 +797,9 @@ def main(argv: list[str] | None = None) -> int:
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 
     args = p.parse_args(argv)
+    if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
+        from .llm import RECORD_ENV
+        os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)
     from .authority import Refused
     if args.cmd != "serve":  # llama-server, started by serve, would inherit the limit
         limit_memory(args.max_memory)

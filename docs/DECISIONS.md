@@ -791,6 +791,17 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   On the two hand-graded banks every false verdict (27) matched and 50 of 54 true ones did, with
   about 40% decided. Grading the rules' own claims on 60 builds found two rule bugs (the
   interpreter's jump-table bias, an XOR-loop false positive). See [SELFPLAY.md](SELFPLAY.md).
+- **Fine-tuning on maid's own mistakes.** The self-play bank trains a QLoRA adapter for the 4B
+  (bench/finetune). The judge learns from the exact request review sends it, rebuilt from the run
+  database, with the grader's verdicts as targets and reasons that name only the kind of check
+  that failed (the answer key's names are invisible to the judge, so a target using them would
+  teach invention). The author learns from its own recorded replies with false and unchecked
+  claims removed (rejection sampling), since no better author exists to imitate. The split is by
+  program; the hand-graded combo binary is refused by SHA-256, so its banks measure transfer.
+  On 8 GB: NF4 weights, checkpointing, and the output layer only on the reply's positions (a
+  248K vocabulary makes full logits the largest tensor). The adapter is merged and the result
+  quantized, and compared with the base quantized the same way, not with the imatrix GGUF in use.
+  See [FINETUNE.md](FINETUNE.md).
 - **Story report and diff mode.** Both restate verified claims and add none, so neither needs the
   validator again or a model: the story orders claims along the verified call graph and the
   claims' addresses, and the diff pairs functions by rules and compares claims with addresses

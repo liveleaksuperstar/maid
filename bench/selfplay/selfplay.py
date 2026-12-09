@@ -2,7 +2,7 @@
 """Self-play claim bank: generate programs, build them, run maid on them, grade the claims.
 
     python bench/selfplay/selfplay.py gen   --out corpus --n 50 [--start 1] [--builds 2] [--cc gcc,clang]
-    python bench/selfplay/selfplay.py run   corpus [--limit N] -- --model openai --endpoint http://127.0.0.1:8081/v1
+    python bench/selfplay/selfplay.py run   corpus [--limit N] [--record] -- --model openai --endpoint http://127.0.0.1:8081/v1
     python bench/selfplay/selfplay.py grade corpus [--max-unchecked 4]
     python bench/selfplay/selfplay.py status corpus
 
@@ -95,8 +95,11 @@ def cmd_run(a) -> int:
                "--out", out, *(["--resume"] if os.path.exists(os.path.join(out, "maid.db")) else []), *a.maid]
         t0 = time.time()
         print(f"[{k}/{len(todo)}] {p} {b['id']}", file=sys.stderr, flush=True)
+        env = dict(os.environ)
+        if a.record:  # every model request and reply, for bench/finetune/data.py (docs/FINETUNE.md)
+            env["MAID_RECORD_DIR"] = os.path.abspath(os.path.join(out, "record"))
         with open(os.path.join(out, "eval.json"), "w") as f:
-            r = subprocess.run(cmd, stdout=f)
+            r = subprocess.run(cmd, stdout=f, env=env)
         if r.returncode == 0:
             with open(os.path.join(out, "done.json"), "w") as f:
                 json.dump({"seconds": round(time.time() - t0, 1), "args": a.maid}, f)
@@ -184,6 +187,8 @@ def main(argv=None) -> int:
     r = sub.add_parser("run")
     r.add_argument("corpus")
     r.add_argument("--limit", type=int)
+    r.add_argument("--record", action="store_true",
+                   help="keep every model request and reply in runs/<build>/record/ (fine-tuning data)")
     r.set_defaults(fn=cmd_run)
     gr = sub.add_parser("grade")
     gr.add_argument("corpus")
