@@ -213,3 +213,32 @@ def test_each_extra_vote_is_a_different_request(tmp_path):
     one = J()
     judge_claims(store, one, claims[:1])
     assert len({s for _, s in one.asked}) == 4  # one claim has one order, so the seed tells the votes apart
+
+
+def test_call_lines_say_which_value_goes_in_which_argument():
+    from types import SimpleNamespace as I
+    from maid.glosses import call_args
+
+    def ins(text, flow="other", refs=()):
+        return I(text=text, flow=flow, refs=list(refs), addr=0x1000)
+    outer = [ins("mov rsi, rdi"), ins("mov edi, 0x3"), ins("call 0x18ea", "call")]
+    assert call_args(outer, 2) == "{args: 1st edi = 0x3, 2nd rsi = rdi}"
+    switch = [ins("lea esi, [rdi+0x1]"), ins("call 0x1974", "call")]
+    assert call_args(switch, 1) == "{args: 2nd esi = rdi+0x1}"  # arithmetic, not an address
+    flow = [ins("lea rsi, [rsp+0x40]"), ins("mov edx, 0xff"), ins("xor edi, edi"), ins("call 0x10a0", "call")]
+    assert call_args(flow, 3) == "{args: 1st edi = 0, 2nd rsi = address of stack rsp+0x40, 3rd edx = 0xff}"
+    # only what is set since the last call or jump, and Windows x64 puts the 1st argument in rcx
+    win = [ins("mov ecx, 0x5"), ins("call 0x2000", "call"), ins("mov ecx, 0x7"), ins("call 0x3000", "call")]
+    assert call_args(win, 3, win64=True) == "{args: 1st ecx = 0x7}"
+    assert call_args(win, 2) is None
+
+
+def test_argument_ordinals_must_fit_the_register(tmp_path):
+    store = EvidenceStore(connect(str(tmp_path / "o.db")), "sha")
+    ev = _rec(store, "disasm.range", "; function sub_18f7\n0x1005: mov edi, 0x3\n0x100a: call 0x18ea")
+    check = lambda t: Validator(store).check({"claim": t, "kind": "behavior", "cites": [
+        {"ev": ev, "addr": "0x100a", "quote": "0x100a: call 0x18ea"}]})
+    assert not check("sub_18f7 calls sub_18ea at 0x100a, passing the pointer as the first argument (rsi).").ok
+    assert check("sub_18f7 calls sub_18ea at 0x100a with 3 as the first argument (edi).").ok
+    assert check("sub_18f7 calls sub_18ea at 0x100a with the pointer as the second argument (rsi).").ok
+    assert check("On Windows the first argument (rcx) is the handle; sub_18f7 calls sub_18ea at 0x100a.").ok

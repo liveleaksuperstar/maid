@@ -782,6 +782,11 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   misreading `lea`, shifts and `setcc` or by arguing with facts the rules had proven. More notes
   (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
   facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
+- **Accuracy, iteration 3 (writer side).** The judge passed all eleven false claims the iteration
+  2 run kept, so the fix is in what the writer sees: an `{args: ...}` note on each call line
+  (which value goes in which argument, read back to the previous call or jump), a validator
+  check that an argument ordinal fits its register, and prompt rules on roles, stack buffers
+  and the canary. Not a data-flow checker: the symbolic-execution work verifies values.
 - **Story report and diff mode.** Both restate verified claims and add none, so neither needs the
   validator again or a model: the story orders claims along the verified call graph and the
   claims' addresses, and the diff pairs functions by rules and compares claims with addresses

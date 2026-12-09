@@ -393,9 +393,12 @@ class Tools:
             notes = [self._virtual_note(insns, k)] + [f'{{stack string "{escape(t)}"}}'
                                                        for t in built.get(insns[k].addr, [])]
             return " ".join(n for n in notes if n) or None
+
+        def args(k: int) -> str | None:  # 32-bit code passes arguments on the stack
+            return glosses.call_args(insns, k, self.b.format == "PE32+") if self.b.bitness == 64 else None
         for n, page in enumerate(pages):
             lines = [f"; {label} [{start:#x}, {end:#x}) page {n + 1}/{len(pages)}"]
-            lines += [self.render(i, extra(n * PAGE_INSNS + j)) for j, i in enumerate(page)]
+            lines += [self.render(i, extra(n * PAGE_INSNS + j), args(n * PAGE_INSNS + j)) for j, i in enumerate(page)]
             ids.append(self.store.put(
                 "disasm.range", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}", "page": n},
                 "\n".join(lines),
@@ -673,7 +676,9 @@ class Tools:
             return None
         return f"{{virtual slot {slot}: {', '.join(targets)}}}"
 
-    def render(self, ins, extra: str | None = None) -> str:
+    def render(self, ins, extra: str | None = None, tail: str | None = None) -> str:
+        """The disassembly line and its notes: extra first, then names, strings and notes on the
+        instruction, then tail (the {args: ...} of a call), so a callee's <name> still leads."""
         line = f"{ins.addr:#x}: {ins.text}"
         notes = [extra] if extra else []
         rel = self.b.reloc_in(ins)
@@ -718,6 +723,8 @@ class Tools:
             notes.append(idiom)
         if ins.pad and ins.mnemonic not in ("nop", "int3"):
             notes.append("(padding)")
+        if tail:
+            notes.append(tail)
         if notes:
             line += "  ; " + " ".join(dict.fromkeys(notes))
         return line

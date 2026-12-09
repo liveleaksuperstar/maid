@@ -595,7 +595,8 @@ class HeuristicModel:
                             rw[0].add("reads")  # add [m], 1 reads the field first
                 after_call, prev = prev == "call", op
                 if op == "call":
-                    callee = (m[3] or "").strip("<>")
+                    cm = re.match(r"<([^<>]+)>", m[3] or "")  # the callee's name leads the notes
+                    callee = cm[1] if cm else ""
                     if wide and callee and "@" not in callee and " " not in callee and "+" not in callee:
                         for reg in arg_regs:  # an argument handed on unchanged: caller and callee share its type
                             a = alias.get(reg)  # skip a register merely left alone and never used
