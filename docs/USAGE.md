@@ -75,6 +75,10 @@ These apply to `run`, `eval` and `worker`.
 | `--synth-endpoint URL`, `--synth-model-name NAME` | the big-model pass: a larger model writes the final summary (the rollup) only, still bound by the validator. Off unless given; every run needs your confirmation (`maid grant big-model-pass`) |
 | `--critic off\|headline\|all` | the adversarial critic (default `headline`: identity claims, and behaviours in specialist, module and rollup tasks; `all`: every model behaviour and identity claim). Runs only when the judge does |
 | `--symbolic on\|off` | check the model's claims about constants, arithmetic, branches, pointers and loop direction by symbolic execution of the code, before the judge; refuted claims are struck with the counter-evidence, fully checked ones skip the judge (default `on`). See [SYMBOLIC.md](SYMBOLIC.md) |
+| `--blind on\|off` | ask each role claim's blind questions (does this code, or what it calls, print, use the network, encrypt, check for a debugger, compare strings, run a command?) and answer them from the binary alone, without the claim; a claim the answer contradicts is struck (default `on`). See [CALIBRATION.md](CALIBRATION.md) |
+| `--calibration FILE` | a calibration file from `maid accuracy calibrate`: keep only the model claims whose combined score passes the calibrated threshold, and say in the report what that promises. See [CALIBRATION.md](CALIBRATION.md) |
+| `--keep-mode claims\|functions`, `--keep-target T`, `--keep-confidence C` | what the threshold certifies (defaults: the file's). `claims`: kept claims are at least T true with probability C. `functions`: at least a share T of functions has no false claim kept (split conformal) |
+| `--reason-first` | the author writes its reasoning in plain text, then a second call turns it into the JSON step (one more call per step; see [CALIBRATION.md](CALIBRATION.md)) |
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--record-dir DIR` | append every model request and reply to `DIR/<pid>.jsonl`; fine-tuning data ([FINETUNE.md](FINETUNE.md)). The files hold the sample's text |
 | `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
@@ -229,6 +233,8 @@ remote, which needs a grant as usual.
 maid accuracy sheet --db run/maid.db --out claims.jsonl [--size 100] [--seed 1] [--known BANK.jsonl ...]
 maid accuracy score claims.jsonl [--label TEXT] [--json] [--log docs/ACCURACY.md --log-model M --log-binary B]
 maid accuracy replay BANK.jsonl --db RUN.db [--binary FILE] [--out FILE] [model options]
+maid accuracy calibrate REPLAYED.jsonl ... --out calibration.json [--keep-mode claims|functions]
+                        [--keep-target 0.9] [--keep-confidence 0.9] [--split 40,30,30]
 ```
 
 The number that says whether the report can be believed: of the claims it keeps, how many are
@@ -238,7 +244,15 @@ claims, of the kept ones, and how many false and true claims the judge and criti
 `--log` appends a row to the results log. `replay` runs today's validator, and with a model
 today's judge, on a graded bank against its run's evidence, so a change to the gate is measured
 without a new run; it takes the model options, `--judge-votes` included. With `--binary`, the symbolic
-checks run too (`--symbolic off` to leave them out), so their effect is measured the same way. See [ACCURACY.md](ACCURACY.md).
+checks and the blind role questions run too (`--symbolic off`, `--blind off` to leave them out), so
+their effect is measured the same way; every row the gate scores gets `signals`, and with
+`--calibration` a `score` and the calibrated decision. See [ACCURACY.md](ACCURACY.md).
+
+`calibrate` fits the combined claim score on replayed banks and computes its keep threshold:
+functions are split into fit, calibration and test shares (`--split`, default 40,30,30), repeated
+claim texts are dropped first, and the test share's numbers are printed next to what review alone
+keeps. `--split 40,60,0` writes a file to ship once the test numbers are known. See
+[CALIBRATION.md](CALIBRATION.md).
 
 `--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
 each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.
