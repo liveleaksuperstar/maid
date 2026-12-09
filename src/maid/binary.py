@@ -144,6 +144,9 @@ class Binary:
         self.sha256 = self.layout.sha256  # of the whole file, padding included: the sample's identity
         self.sections: list[Section] = []
         self.clipped: dict[str, int] = {}  # section -> bytes past the cut of an inflated file
+        # a PE section's memory past its file bytes (VirtualSize > SizeOfRawData): zeros when loaded,
+        # where a Go or MSVC program keeps its .bss. (start, end); not a Section, so file scans skip it
+        self.zero_fill: list[tuple[int, int]] = []
         self.symbols: dict[int, tuple[str, int]] = {}  # addr -> (name, size)
         self.got_names: dict[int, str] = {}  # import slot (ELF GOT / PE IAT) -> imported symbol
         self.slot_suffix = "@got"
@@ -525,6 +528,8 @@ class Binary:
             name = sec.Name.rstrip(b"\0").decode("ascii", "replace") or f"sect_{sec.VirtualAddress:x}"
             raw, vsize = sec.SizeOfRawData, sec.Misc_VirtualSize
             size = min(raw, vsize) if vsize else raw
+            if vsize > raw and vsize - raw <= 1 << 30:
+                self.zero_fill.append((base + sec.VirtualAddress + size, base + sec.VirtualAddress + vsize))
             if size == 0:
                 continue
             if sec.PointerToRawData + size > len(self.data):

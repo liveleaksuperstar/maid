@@ -7,6 +7,7 @@ match the spec, and every argument is checked here before anything runs.
 from __future__ import annotations
 
 import re
+import time
 
 from . import __version__, apihash, cfg, cipherref, configx, emulate, flow, glosses, golib, payload, stackstr, vm
 from . import binary as _binary
@@ -15,6 +16,16 @@ from .evidence import EvidenceStore
 from .inventory import exec_bytes, function_at, function_starting, inventory
 
 VERSION = f"maid-{__version__}"
+EMULATE_BUDGET = 20.0  # seconds of decode.emulate runs per call: each run has its own caps besides
+
+
+def _utf8_text(b: bytes) -> bool:
+    """Text in a script beyond Latin-1 (a Go string in Cyrillic, say): valid UTF-8, mostly letters."""
+    try:
+        t = b.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return any(ord(c) > 0x7F for c in t) and sum(c.isprintable() or c in "\n\t" for c in t) >= 0.9 * len(t)
 PAGE_INSNS = 64
 PAGE_STRINGS = 200
 MAX_DATA = 256
@@ -777,16 +788,29 @@ class Tools:
                  "on a copy of the file's bytes; no system calls, imports or host memory; registers the run "
                  "did not set start at 0"]
         rows = []
+        if getattr(self.b, "go_functions", 0):
+            lines[0] += ("; Go: a stand-in goroutine (g) passes each stack check, and runtime.mallocgc, memmove "
+                         "and the float conversions are computed by maid, giving memory the run allocated")
+        budget = time.monotonic() + EMULATE_BUDGET
         for k, (why, start, stop) in enumerate(emulate.plan(self.b, f), 1):
+            if time.monotonic() > budget:
+                lines.append(f"run {k} and later: not started, the runs took longer than {EMULATE_BUDGET:g} s in all")
+                break
             r = emulate.run_from(self.b, start, stop)
             lines.append(f"run {k}: {why}, from {start:#x} to {stop:#x}: {r.reason} after {r.executed} instructions")
             out = []
-            for a, data in r.writes[:8] + [w for w in r.stack if len(w[1]) >= 4][:4]:
-                sec = self.b.section_for(a)
-                where = f"in {sec.name}" if sec else "on the emulated stack"
+            picked = ([(a, d, None) for a, d in r.writes[:8]]
+                      + [(a, d, "on the emulated stack") for a, d in r.stack if len(d) >= 4][:4]
+                      + [(a, d, "in memory the run allocated") for a, d in r.heap if len(d) >= 2][:4])
+            for a, data, where in picked:
+                if where is None:
+                    sec = self.b.section_for(a)
+                    where = f"in {sec.name}" if sec else "outside the file's sections"
                 text = data.rstrip(b"\0")
                 if text and cipherref.printable(text) >= 0.85:
                     shown = f'"{escape(text.decode("latin-1")[:200])}"'
+                elif text and _utf8_text(text):
+                    shown = f'UTF-8 "{escape(text.decode("utf-8")[:200])}"'
                 else:
                     shown = f"hex {data[:64].hex()}" + ("..." if len(data) > 64 else "")
                 lines.append(f"run {k} wrote {a:#x}-{a + len(data):#x} ({len(data)} bytes) {where}: {shown}")

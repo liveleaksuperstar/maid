@@ -9,7 +9,7 @@ copy-on-write view of the file's bytes. What it cannot do, by construction:
   instruction stop the run; there is no host API to reach, because none is implemented;
 - no imports: a call into an import, a PLT stub or anything outside the file's code stops the
   run; indirect calls and jumps through memory stop it too;
-- no host memory: reads and writes go to the file's sections and a 1 MiB fake stack, all of
+- no host memory: reads and writes go to the file's sections and a 16 MiB fake stack, all of
   them Python bytearrays; any other address stops it. A read through fs or gs (the stack canary,
   the TEB) gives 0 and a write through them stops it;
 - bounded: an instruction cap, a cap on bytes written, a call-depth cap and a wall-clock cap.
@@ -25,6 +25,9 @@ starts at a call site with its argument set-up (decode_call) or at a function's 
 
 from __future__ import annotations
 
+import math
+import re
+import struct
 import time
 from dataclasses import dataclass, field
 
@@ -63,6 +66,45 @@ class Result:
     executed: int
     writes: list[tuple[int, bytes]] = field(default_factory=list)  # changed bytes in the file's sections
     stack: list[tuple[int, bytes]] = field(default_factory=list)  # changed bytes on the fake stack
+    heap: list[tuple[int, bytes]] = field(default_factory=list)  # bytes in memory the run allocated (Go)
+
+
+# Go runtime functions the run computes in Python instead of following: the allocator and the
+# memory primitives (the real ones reach the scheduler, the GC and CPU-feature flags set at start-up),
+# and the x87 float conversions the 386 port calls. Each takes Go's arguments and gives Go's results:
+# on the stack after the arguments on 386 (ABI0), in registers on x86-64 (ABIInternal).
+GO_STUBS = {"runtime.mallocgc", "runtime.memmove", "runtime.memclrNoHeapPointers", "runtime.float64touint32",
+            "runtime.uint32tofloat64", "runtime.float64toint64", "runtime.int64tofloat64",
+            "runtime.float64touint64", "runtime.uint64tofloat64"}
+# calls that mean the Go code failed or wants the scheduler: the run stops there, with the name
+GO_STOPS = ("runtime.panic", "runtime.goPanic", "runtime.gopanic", "runtime.throw", "runtime.fatal",
+            "runtime.morestack", "runtime.newstack", "runtime.gopark", "runtime.Gosched", "runtime.newproc",
+            "runtime.chansend", "runtime.chanrecv", "runtime.selectgo", "runtime.lock", "runtime.cgocall",
+            "runtime.asmcgocall", "runtime.stdcall", "runtime.entersyscall", "syscall.", "internal/syscall")
+_GO_REGS = ("RAX", "RBX", "RCX", "RDI", "RSI", "R8", "R9", "R10", "R11")
+
+
+_ONES = bytes([0] + [0xFF] * 255)  # a 0/1 mask byte to 0x00/0xFF
+_RINFO: dict[int, tuple[int, int]] = {}
+
+
+def _rinfo(r: int) -> tuple[int, int]:
+    """(full register, size in bytes), cached: iced's RegisterInfo is built once per register."""
+    v = _RINFO.get(r)
+    if v is None:
+        info = ix.RegisterInfo(r)
+        v = _RINFO[r] = (info.full_register, info.size)
+    return v
+
+
+_MSIZE: dict[int, int] = {}
+
+
+def _msize(m: int) -> int:
+    v = _MSIZE.get(m)
+    if v is None:
+        v = _MSIZE[m] = ix.MemorySizeInfo(m).size
+    return v
 
 
 def _mask(bits: int) -> int:
@@ -74,7 +116,7 @@ def _signed(v: int, bits: int) -> int:
 
 
 class Machine:
-    def __init__(self, binary, limits: Limits | None = None):
+    def __init__(self, binary, limits: Limits | None = None, fast: bool = True):
         self.b = binary
         self.bits = binary.bitness
         self.word = self.bits // 8
@@ -85,19 +127,57 @@ class Machine:
         self.dirty: dict[int, bytearray] = {}  # per page, 1 where this run wrote a byte
         self.written = 0
         self.stack_top = 0x7FFF_0000_0000 if self.bits == 64 else 0x7FF0_0000
-        self.stack_lo = self.stack_top - (1 << 20)
+        self.stack_lo = self.stack_top - (16 << 20)  # pages are made when touched: the size costs nothing
         self.ret_sentinel = self.stack_top + 0x1000  # popped by the outermost ret: stop there
         self.sp_reg = ix.Register.RSP
-        self.set_reg(ix.Register.RSP if self.bits == 64 else ix.Register.ESP, self.stack_top - 0x2000)
+        # the run starts 4 MiB below the top, so a caller's frame above it is fake stack too (a Go
+        # function may keep a whole embedded payload in its frame, at [esp+0xde000])
+        self.sp0 = self.stack_top - (4 << 20)
+        self.set_reg(ix.Register.RSP if self.bits == 64 else ix.Register.ESP, self.sp0)
         self._decoded: dict[int, ix.Instruction] = {}
+        self._fast: dict[int, object] = {}  # pc -> compiled step (emufast.py)
+        self.use_fast = fast
+        self._full: dict[int, bool] = {}  # page -> every byte of it is mapped
+        self._merged: list[tuple[int, int]] | None = None
+        self._execp: dict[int, bool] = {}  # page -> it holds (or ends just before) code
         self._code = [s for s in binary.sections if s.exec and not s.nobits]
         self._extern = set(getattr(binary, "plt_names", lambda: {})() or {})
+        self._zero = list(getattr(binary, "zero_fill", []) or [])  # PE .bss past a section's file bytes
+        # A Go program checks its stack on entry to every function, reading the goroutine (g) from
+        # thread-local storage. For a Go binary the run gets a fake g: a zeroed block whose stack guard
+        # is the fake stack's floor, so each check passes. Every read through fs or gs gives the
+        # block's address T, and the TLS slot forms all find g there: 32-bit Windows reads the cell
+        # at T and then g from it ([T] = g), 32-bit Linux reads g one word below ([T - 4] = g). So
+        # g sits at T, its first word (stack.lo, read only by the runtime, which never runs here)
+        # holds T, and so does the word before it. On x86-64 g lives in r14.
+        self.go = bool(getattr(binary, "go_functions", 0))
+        self.g_page = self.stack_top + 0x10000
+        self.g_addr = self.g_page + 0x100 if self.go else 0
+        if self.go:
+            w = self.word
+            page = bytearray(PAGE)
+            at = self.g_addr - self.g_page
+            for off, v in ((-w, self.g_addr), (0, self.g_addr), (w, self.stack_top),  # stack.lo, stack.hi
+                           (2 * w, self.stack_lo + 0x1000), (3 * w, self.stack_lo + 0x1000)):  # stackguard0, 1
+                page[at + off:at + off + w] = v.to_bytes(w, "little")
+            self.pages[self.g_page // PAGE] = page
+            if self.bits == 64:
+                self.set_reg(ix.Register.R14, self.g_addr)
+        # memory the run's Go code allocates (runtime.mallocgc): a bump allocator above g, at most
+        # write_bytes in all, zeroed as Go's allocator gives it
+        self.heap_lo = self.heap_hi = self.stack_top + 0x20000
+        self.allocs: list[tuple[int, int]] = []  # (address, size) of each allocation
+        self._go_call: dict[int, str] = {}
+        if self.go:
+            for a, (n, _) in binary.symbols.items():
+                if n in GO_STUBS or n.startswith(GO_STOPS):
+                    self._go_call[a] = n
 
     # ------------------------------------------------------------------ memory
     def _backing(self, addr: int) -> bytes | None:
         """The original 4 KiB page at addr: file bytes, zeros for .bss and the stack, None elsewhere."""
         base = addr - addr % PAGE
-        if self.stack_lo <= base < self.stack_top:
+        if self.stack_lo <= base < self.stack_top or self._in_zero(addr) or self.heap_lo <= base < self.heap_hi:
             return bytes(PAGE)
         out = bytearray(PAGE)
         hit = False
@@ -111,69 +191,133 @@ class Machine:
                 out[lo - base:lo - base + len(chunk)] = chunk
         return bytes(out) if hit else None
 
+    def _in_zero(self, addr: int) -> bool:
+        return any(lo <= addr < hi for lo, hi in self._zero) and self.b.section_for(addr) is None
+
     def _mapped(self, addr: int) -> bool:
-        return self.stack_lo <= addr < self.stack_top or self.b.section_for(addr) is not None
+        return (self.stack_lo <= addr < self.stack_top or self.b.section_for(addr) is not None
+                or (self.go and self.g_page <= addr < self.g_page + PAGE) or self.heap_lo <= addr < self.heap_hi
+                or self._in_zero(addr))
+
+    def _whole(self, a: int, k: int) -> bool:
+        """True when [a, a+k), inside one page, is all mapped: checked once per page, not per byte."""
+        if self.heap_lo <= a and a + k <= self.heap_hi:
+            return True
+        pn = a // PAGE
+        full = self._full.get(pn)
+        if full is None:
+            base = pn * PAGE
+            if self.heap_lo - PAGE <= base < self.heap_lo + self.lim.write_bytes + PAGE:
+                return all(self._mapped(x) for x in range(a, a + k))  # the heap grows: not cached
+            full = self._full[pn] = any(lo <= base and base + PAGE <= hi for lo, hi in self._spans())
+        return full or all(self._mapped(x) for x in range(a, a + k))
+
+    def _spans(self) -> list[tuple[int, int]]:
+        """The fixed mapped ranges (sections, .bss tails, stack, g), adjacent ones merged."""
+        if self._merged is None:
+            iv = sorted([(x.addr, x.addr + x.size) for x in self.b.sections] + self._zero
+                        + [(self.stack_lo, self.stack_top)] + ([(self.g_page, self.g_page + PAGE)] if self.go else []))
+            merged: list[tuple[int, int]] = []
+            for lo, hi in iv:
+                if merged and lo <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(hi, merged[-1][1]))
+                else:
+                    merged.append((lo, hi))
+            self._merged = merged
+        return self._merged
+
+    def _page(self, pn: int, verb: str, a: int) -> bytearray:
+        p = self.pages.get(pn)
+        if p is None:
+            back = self._backing(a)
+            if back is None:
+                raise Stop(f"{verb} outside the file's sections at {a:#x}")
+            p = self.pages[pn] = bytearray(back)
+        return p
+
+    def _check(self, a: int, k: int, verb: str) -> None:
+        if not self._whole(a, k):
+            bad = next(x for x in range(a, a + k) if not self._mapped(x))
+            raise Stop(f"{verb} outside the file's sections at {bad:#x}")
 
     def read(self, addr: int, n: int) -> bytes:
-        out = bytearray()
-        for a in range(addr, addr + n):
-            if not self._mapped(a):
-                raise Stop(f"read outside the file's sections at {a:#x}")
-            p = self.pages.get(a // PAGE)
-            if p is None:
-                back = self._backing(a)
-                if back is None:
-                    raise Stop(f"read outside the file's sections at {a:#x}")
-                p = self.pages[a // PAGE] = bytearray(back)
-            out.append(p[a % PAGE])
-        return bytes(out)
+        out, a, end = [], addr, addr + n
+        while a < end:
+            pn, off = divmod(a, PAGE)
+            k = min(end - a, PAGE - off)
+            self._check(a, k, "read")
+            out.append(bytes(self._page(pn, "read", a)[off:off + k]))
+            a += k
+        return b"".join(out)
 
     def write(self, addr: int, data: bytes) -> None:
-        for k, v in enumerate(data):
-            a = addr + k
-            if not self._mapped(a):
-                raise Stop(f"write outside the file's sections at {a:#x}")
-            p = self.pages.get(a // PAGE)
-            if p is None:
-                p = self.pages[a // PAGE] = bytearray(self._backing(a) or bytes(PAGE))
-            d = self.dirty.setdefault(a // PAGE, bytearray(PAGE))
-            if not d[a % PAGE]:
-                d[a % PAGE] = 1
-                self.written += 1
-                if self.written > self.lim.write_bytes:
-                    raise Stop(f"wrote more than {self.lim.write_bytes} bytes")
-            p[a % PAGE] = v
-            if self._decoded and self.b.section_for(a) is not None and self.b.section_for(a).exec:
-                for pc in range(a - 14, a + 1):  # self-modifying code: decode the new bytes next time
+        a, end, i = addr, addr + len(data), 0
+        while a < end:
+            pn, off = divmod(a, PAGE)
+            k = min(end - a, PAGE - off)
+            self._check(a, k, "write")
+            p = self._page(pn, "write", a)
+            d = self.dirty.get(pn)
+            if d is None:
+                d = self.dirty[pn] = bytearray(PAGE)
+            fresh = d[off:off + k].count(0)
+            if self.written + fresh > self.lim.write_bytes:
+                raise Stop(f"wrote more than {self.lim.write_bytes} bytes")
+            self.written += fresh
+            d[off:off + k] = b"\x01" * k
+            p[off:off + k] = data[i:i + k]
+            if self._decoded and self._exec_page(pn):
+                for pc in range(a - 14, a + k):  # self-modifying code: decode the new bytes next time
                     self._decoded.pop(pc, None)
+                    self._fast.pop(pc, None)
+            a, i = a + k, i + k
 
-    def changed(self) -> tuple[list[tuple[int, bytes]], list[tuple[int, bytes]]]:
-        """Runs of bytes this run wrote whose value differs from the file's: (sections, stack)."""
-        secs, stack = [], []
+    def _exec_page(self, pn: int) -> bool:
+        e = self._execp.get(pn)
+        if e is None:
+            lo, hi = pn * PAGE - 16, (pn + 1) * PAGE
+            e = self._execp[pn] = any(s.addr < hi and lo < s.addr + s.size for s in self._code)
+        return e
+
+    def changed(self) -> tuple[list[tuple[int, bytes]], list[tuple[int, bytes]], list[tuple[int, bytes]]]:
+        """Runs of bytes this run wrote whose value differs from the file's: (sections, stack, heap)."""
+        out: dict[str, list[tuple[int, list[bytes]]]] = {"secs": [], "stack": [], "heap": []}
         for pn in sorted(self.dirty):
+            if self.go and pn == self.g_page // PAGE:
+                continue  # the fake g
             d, p = self.dirty[pn], self.pages[pn]
             back = self._backing(pn * PAGE) or bytes(PAGE)
-            for i in range(PAGE):
-                if d[i] and p[i] != back[i]:
-                    a = pn * PAGE + i
-                    dst = stack if self.stack_lo <= a < self.stack_top else secs
-                    if dst and dst[-1][0] + len(dst[-1][1]) == a:
-                        dst[-1] = (dst[-1][0], dst[-1][1] + bytes([p[i]]))
-                    else:
-                        dst.append((a, bytes([p[i]])))
-        return secs, stack
+            diff = int.from_bytes(p, "little") ^ int.from_bytes(back, "little")
+            sel = (diff & int.from_bytes(d.translate(_ONES), "little")).to_bytes(PAGE, "little")
+            for m in re.finditer(rb"[^\x00]+", sel):  # written and different
+                a = pn * PAGE + m.start()
+                if self.heap_lo <= a < self.heap_hi:
+                    continue  # reported by allocation below
+                kind = "stack" if self.stack_lo <= a < self.stack_top else "secs"
+                dst, chunk = out[kind], bytes(p[m.start():m.end()])
+                if dst and dst[-1][0] + sum(map(len, dst[-1][1])) == a:
+                    dst[-1][1].append(chunk)
+                else:
+                    dst.append((a, [chunk]))
+        secs, stack = ([(a, b"".join(c)) for a, c in out[k]] for k in ("secs", "stack"))
+        heap = []  # each allocation the run wrote into, whole: a decoded buffer keeps its zero bytes
+        for a, n in self.allocs:
+            if n and any(self.dirty.get(pn, b"").find(1, max(a, pn * PAGE) - pn * PAGE,
+                                                      min(a + n, (pn + 1) * PAGE) - pn * PAGE) >= 0
+                         for pn in range(a // PAGE, (a + n - 1) // PAGE + 1)):
+                heap.append((a, self.read(a, n)))
+        return secs, stack, heap
 
     # ------------------------------------------------------------------ registers
     def get_reg(self, r: int) -> int:
-        info = ix.RegisterInfo(r)
-        v = self.regs.get(info.full_register, 0)
+        full, size = _rinfo(r)
+        v = self.regs.get(full, 0)
         if r in _HIGH8:
             return (v >> 8) & 0xFF
-        return v & _mask(info.size * 8)
+        return v & ((1 << (size * 8)) - 1)
 
     def set_reg(self, r: int, v: int) -> None:
-        info = ix.RegisterInfo(r)
-        full, size = info.full_register, info.size
+        full, size = _rinfo(r)
         old = self.regs.get(full, 0)
         if r in _HIGH8:
             self.regs[full] = (old & ~0xFF00) | ((v & 0xFF) << 8)
@@ -220,9 +364,9 @@ class Machine:
     def width(self, ins, i: int) -> int:
         k = ins.op_kind(i)
         if k == ix.OpKind.REGISTER:
-            return ix.RegisterInfo(ins.op_register(i)).size * 8
+            return _rinfo(ins.op_register(i))[1] * 8
         if k == ix.OpKind.MEMORY:
-            return ix.MemorySizeInfo(ins.memory_size).size * 8
+            return _msize(ins.memory_size) * 8
         return 0
 
     def get(self, ins, i: int, bits: int) -> int:
@@ -230,8 +374,8 @@ class Machine:
         if k == ix.OpKind.REGISTER:
             return self.get_reg(ins.op_register(i))
         if k == ix.OpKind.MEMORY:
-            if self._segment(ins):  # thread block (stack canary, TEB, PEB): a zeroed stand-in, never the host's
-                return 0
+            if self._segment(ins):  # thread block (stack canary, TEB, PEB): a stand-in, never the host's
+                return self.g_addr & _mask(bits) if self.go else 0
             return int.from_bytes(self.read(self.addr_of(ins), bits // 8), "little")
         if k in _IMM:
             return ins.immediate(i) & _mask(bits)
@@ -313,8 +457,10 @@ class Machine:
     def run(self, start: int, stop_at: int) -> Result:
         pc, n, depth, reason, reached = start, 0, 0, "", False
         deadline = time.monotonic() + self.lim.seconds
+        from .emufast import compile_insn
+        fast, limit = self._fast, self.lim.insns
         try:
-            if self.sp == self.stack_top - 0x2000:  # the outermost return lands here and ends the run
+            if self.sp == self.sp0:  # the outermost return lands here and ends the run
                 self.push(self.ret_sentinel)
             while True:
                 if pc == stop_at:
@@ -322,17 +468,22 @@ class Machine:
                     break
                 if pc == self.ret_sentinel:
                     raise Stop("returned from the function it started in")
-                if n >= self.lim.insns:
+                if n >= limit:
                     raise Stop(f"ran {n} instructions without reaching {stop_at:#x}")
-                if n % 4096 == 0 and time.monotonic() > deadline:
+                if n & 4095 == 0 and time.monotonic() > deadline:
                     raise Stop(f"took longer than {self.lim.seconds:g} s")
-                ins = self.fetch(pc)
+                fn = fast.get(pc)
+                if fn is None:
+                    ins = self.fetch(pc)
+                    fn = (compile_insn(self, ins) if self.use_fast else None) or \
+                        (lambda d, ins=ins: self.step(ins, d))
+                    fast[pc] = fn
                 n += 1
-                pc, depth = self.step(ins, depth)
+                pc, depth = fn(depth)
         except Stop as e:
             reason = str(e)
-        secs, stack = self.changed()
-        return Result(start, stop_at, reason, reached, n, secs, stack)
+        secs, stack, heap = self.changed()
+        return Result(start, stop_at, reason, reached, n, secs, stack, heap)
 
     def step(self, ins, depth: int) -> tuple[int, int]:
         mn = ins.mnemonic
@@ -389,7 +540,7 @@ class Machine:
             r = self._sub(0, a, bits)
             self.flags["cf"] = int(a != 0)
             self.put(ins, 0, r, bits)
-        elif mn in (M.SHL, M.SAL, M.SHR, M.SAR, M.ROL, M.ROR):
+        elif mn in (M.SHL, M.SAL, M.SHR, M.SAR, M.ROL, M.ROR, M.RCL, M.RCR):
             self.shift(ins, mn, bits)
         elif mn == M.BSWAP:
             v = self.get(ins, 0, bits)
@@ -444,6 +595,9 @@ class Machine:
             return (ins.near_branch_target if self.get_reg(reg) == 0 else nxt), depth
         elif ins.is_call_near:
             t = ins.near_branch_target
+            if t in self._go_call:
+                self.go_runtime(ins, self._go_call[t])
+                return nxt, depth
             if self._external(t):
                 raise Stop(f"call at {ins.ip:#x} leaves the file's own code ({t:#x}): imports are not modelled")
             if depth >= self.lim.depth:
@@ -455,6 +609,9 @@ class Machine:
             if ins.op_count:
                 self.sp = self.sp + ins.immediate(0)
             return ret, max(0, depth - 1)
+        elif mn in (M.MOVSD, M.ADDSD, M.SUBSD, M.MULSD, M.DIVSD, M.CVTSI2SD, M.CVTTSD2SI, M.CVTSD2SI,
+                    M.UCOMISD, M.COMISD, M.SQRTSD):
+            self.scalar_double(ins, mn)
         elif mn in (M.MOVD, M.MOVQ, M.MOVDQA, M.MOVDQU, M.MOVAPS, M.MOVUPS, M.PXOR, M.XORPS, M.PAND, M.POR,
                     M.ANDPS, M.ORPS):
             self.vector(ins, mn)
@@ -468,9 +625,32 @@ class Machine:
     def shift(self, ins, mn, bits: int) -> None:
         a = self.get(ins, 0, bits)
         c = (self.get(ins, 1, 8) if ins.op_count > 1 else 1) & (0x3F if bits == 64 else 0x1F)
+        r = self.shift_value(mn, a, c, bits)
+        if r is not None:
+            self.put(ins, 0, r, bits)
+
+    def shift_value(self, mn, a: int, c: int, bits: int) -> int | None:
+        """The shift or rotate of a by c (already masked), setting the flags; None when c leaves
+        the operand and the flags as they were."""
         if c == 0:
-            return
+            return None
         top = bits - 1
+        if mn in (M.RCL, M.RCR):  # rotate through the carry: a (bits + 1)-bit rotation
+            c %= bits + 1
+            if c == 0:
+                return None
+            cf = self.flags["cf"]
+            r = a
+            if mn == M.RCL:
+                for _ in range(c):
+                    r, cf = ((r << 1) | cf) & _mask(bits), r >> top & 1
+                self.flags["of"] = (r >> top & 1) ^ cf
+            else:
+                self.flags["of"] = (a >> top & 1) ^ cf
+                for _ in range(c):
+                    r, cf = (r >> 1) | (cf << top), r & 1
+            self.flags["cf"] = cf
+            return r
         if mn in (M.SHL, M.SAL):
             r = (a << c) & _mask(bits)
             self.flags["cf"] = (a >> (bits - c)) & 1 if c <= bits else 0
@@ -493,16 +673,19 @@ class Machine:
             self.flags["cf"] = (r & 1) if mn == M.ROL else (r >> top) & 1
             self.flags["of"] = ((r >> top & 1) ^ self.flags["cf"]) if mn == M.ROL else \
                 ((r >> top) ^ (r >> (top - 1))) & 1
-        self.put(ins, 0, r, bits)
+        return r
+
+    def imul_value(self, a: int, b: int, bits: int) -> int:
+        full = _signed(a, bits) * _signed(b, bits)
+        r = full & _mask(bits)
+        self.flags["cf"] = self.flags["of"] = int(_signed(r, bits) != full)
+        return r
 
     def muldiv(self, ins, mn, bits: int) -> None:
         if mn == M.IMUL and ins.op_count >= 2:
             a = self.get(ins, 1 if ins.op_count == 3 else 0, bits)
             b = self.get(ins, 2, bits) if ins.op_count == 3 else self.get(ins, 1, bits)
-            full = _signed(a, bits) * _signed(b, bits)
-            r = full & _mask(bits)
-            self.flags["cf"] = self.flags["of"] = int(_signed(r, bits) != full)
-            self.put(ins, 0, r, bits)
+            self.put(ins, 0, self.imul_value(a, b, bits), bits)
             return
         regs = {8: (ix.Register.AL, ix.Register.AH), 16: (ix.Register.AX, ix.Register.DX),
                 32: (ix.Register.EAX, ix.Register.EDX), 64: (ix.Register.RAX, ix.Register.RDX)}[bits]
@@ -559,6 +742,124 @@ class Machine:
         r = a ^ b if mn in (M.PXOR, M.XORPS) else a & b if mn in (M.PAND, M.ANDPS) else a | b
         self.put(ins, 0, r, 128)
 
+    # ------------------------------------------------------------------ SSE2 doubles
+    def _xmm_lo(self, ins, i: int) -> int:
+        if ins.op_kind(i) == ix.OpKind.REGISTER:
+            return self.get_reg(ins.op_register(i)) & _mask(64)
+        return self.get(ins, i, 64)
+
+    def _set_xmm_lo(self, r: int, v: int, clear_high: bool = False) -> None:
+        full = ix.RegisterInfo(r).full_register
+        old = 0 if clear_high else self.regs.get(full, 0) & (_mask(128) ^ _mask(64))
+        self.regs[full] = old | (v & _mask(64))
+
+    @staticmethod
+    def _d(v: int) -> float:
+        return struct.unpack("<d", v.to_bytes(8, "little"))[0]
+
+    @staticmethod
+    def _q(x: float) -> int:
+        return int.from_bytes(struct.pack("<d", x), "little")
+
+    @staticmethod
+    def _trunc(x: float, bits: int) -> int:
+        """cvttsd2si: toward zero; NaN or out of range gives the 'integer indefinite' value."""
+        if math.isnan(x) or math.isinf(x) or not -(1 << (bits - 1)) <= math.trunc(x) < (1 << (bits - 1)):
+            return 1 << (bits - 1)
+        return math.trunc(x) & _mask(bits)
+
+    def scalar_double(self, ins, mn) -> None:
+        if mn == M.MOVSD:
+            if ins.op_kind(0) == ix.OpKind.MEMORY:
+                self.put(ins, 0, self._xmm_lo(ins, 1), 64)
+            else:  # from memory the upper half is cleared; from a register it is kept
+                self._set_xmm_lo(ins.op_register(0), self._xmm_lo(ins, 1), ins.op_kind(1) == ix.OpKind.MEMORY)
+            return
+        if mn == M.CVTSI2SD:
+            sb = self.width(ins, 1)
+            self._set_xmm_lo(ins.op_register(0), self._q(float(_signed(self.get(ins, 1, sb), sb))))
+            return
+        if mn in (M.CVTTSD2SI, M.CVTSD2SI):
+            x = self._d(self._xmm_lo(ins, 1))
+            if mn == M.CVTSD2SI and not (math.isnan(x) or math.isinf(x)):
+                x = float(round(x))  # round half to even, the default MXCSR mode
+            self.put(ins, 0, self._trunc(x, self.width(ins, 0)), self.width(ins, 0))
+            return
+        a, b = self._d(self._xmm_lo(ins, 0)), self._d(self._xmm_lo(ins, 1))
+        if mn in (M.UCOMISD, M.COMISD):
+            un = math.isnan(a) or math.isnan(b)
+            self.flags.update(zf=int(un or a == b), pf=int(un), cf=int(un or a < b), of=0, sf=0)
+            return
+        try:
+            r = {M.ADDSD: lambda: a + b, M.SUBSD: lambda: a - b, M.MULSD: lambda: a * b,
+                 M.DIVSD: lambda: a / b, M.SQRTSD: lambda: math.sqrt(b)}[mn]()
+        except ZeroDivisionError:
+            r = math.nan if a == 0 or math.isnan(a) else math.copysign(math.inf, a) * math.copysign(1.0, b)
+        except (ValueError, OverflowError):
+            r = math.nan if mn == M.SQRTSD else math.copysign(math.inf, a)
+        self._set_xmm_lo(ins.op_register(0), self._q(r))
+
+    # ------------------------------------------------------------------ Go runtime
+    def _alloc(self, n: int) -> int:
+        if n < 0 or self.heap_hi - self.heap_lo + n > self.lim.write_bytes:
+            raise Stop(f"Go allocation of {n} bytes is over the cap of {self.lim.write_bytes}")
+        a = self.heap_hi
+        self.heap_hi += max(8, (n + 7) & ~7)
+        self.allocs.append((a, n))
+        return a
+
+    def go_runtime(self, ins, name: str) -> None:
+        """A call into one of the Go runtime functions in GO_STUBS or GO_STOPS."""
+        if name not in GO_STUBS:
+            raise Stop(f"call at {ins.ip:#x} to {name}: the Go runtime's "
+                       f"{'panic' if 'anic' in name or name.endswith(('throw', 'fatal')) else 'scheduler or system'} "
+                       "path is not followed")
+        w, regs = self.word, [getattr(ix.Register, r) for r in _GO_REGS]
+        base = self.sp  # 386: the arguments start at the caller's stack pointer
+
+        def arg(i: int) -> int:
+            if self.bits == 64:
+                return self.get_reg(regs[i])
+            return int.from_bytes(self.read(base + i * w, w), "little")
+
+        def results(off: int, *vals: int) -> None:  # off: words of arguments on 386
+            for k, v in enumerate(vals):
+                if self.bits == 64:
+                    self.set_reg(regs[k], v)
+                else:
+                    self.write(base + (off + k) * w, (v & _mask(32)).to_bytes(4, "little"))
+
+        if name == "runtime.mallocgc":  # (size, typ, needzero) -> pointer
+            results(3, self._alloc(arg(0)))
+        elif name == "runtime.memmove":  # (to, from, n): overlapping copies as memmove does
+            to, frm, n = arg(0), arg(1), arg(2)
+            if n > self.lim.write_bytes:
+                raise Stop(f"memmove of {n} bytes at {ins.ip:#x} is over the write cap")
+            self.write(to, self.read(frm, n))
+        elif name == "runtime.memclrNoHeapPointers":  # (ptr, n)
+            if arg(1) > self.lim.write_bytes:
+                raise Stop(f"memclr of {arg(1)} bytes at {ins.ip:#x} is over the write cap")
+            self.write(arg(0), bytes(arg(1)))
+        else:  # the float conversions: 386 only (x86-64 converts inline)
+            if self.bits == 64:
+                raise Stop(f"call at {ins.ip:#x} to {name}: not modelled on x86-64")
+            if name.startswith("runtime.float64"):
+                x = self._d(int.from_bytes(self.read(base, 8), "little"))
+                if name.endswith("touint32"):  # x87 fistp to 64 bits, low half kept
+                    v = self._trunc(x, 64) & _mask(32)
+                    self.write(base + 8, v.to_bytes(4, "little"))
+                else:
+                    v = self._trunc(x, 64) if name.endswith("toint64") else (
+                        math.trunc(x) & _mask(64) if not (math.isnan(x) or math.isinf(x)) and 0 <= x < 2.0 ** 64
+                        else 1 << 63)
+                    self.write(base + 8, v.to_bytes(8, "little"))
+            else:
+                size = 4 if name == "runtime.uint32tofloat64" else 8
+                v = int.from_bytes(self.read(base, size), "little")
+                if name == "runtime.int64tofloat64":
+                    v = _signed(v, 64)
+                self.write(base + size, self._q(float(v)).to_bytes(8, "little"))
+
     def string_op(self, ins, rep: bool) -> int:
         mn = ix_mnemonic(ins)
         size = {"b": 1, "w": 2, "d": 4, "q": 8}.get(mn[-1])
@@ -572,6 +873,22 @@ class Machine:
         count = self.get_reg(creg) if rep else 1
         if count * size > self.lim.write_bytes:
             raise Stop(f"rep {mn} of {count} items at {ins.ip:#x} is over the write cap")
+        if rep and count and not self.flags["df"] and not mn.startswith("lods"):
+            # forward rep movs / stos in one copy: the same bytes as item by item, unless the
+            # destination starts inside the source (a pattern fill), which goes item by item
+            di_v, n = self.get_reg(di), count * size
+            if mn.startswith("stos"):
+                self.write(di_v, self.get_reg(acc).to_bytes(size, "little") * count)
+                self.set_reg(di, di_v + n)
+                self.set_reg(creg, 0)
+                return ins.next_ip
+            si_v = self.get_reg(si)
+            if not si_v < di_v < si_v + n:
+                self.write(di_v, self.read(si_v, n))
+                self.set_reg(si, si_v + n)
+                self.set_reg(di, di_v + n)
+                self.set_reg(creg, 0)
+                return ins.next_ip
         for _ in range(count):
             if mn.startswith("movs"):
                 self.write(self.get_reg(di), self.read(self.get_reg(si), size))
@@ -600,14 +917,50 @@ def run_from(binary, start: int, stop_at: int, limits: Limits | None = None) -> 
     return Machine(binary, limits).run(start, stop_at)
 
 
-SETUP_INSNS = 24  # instructions before a call that may set up its arguments
-MAX_CALLERS = 3
+SETUP_INSNS = 48  # instructions before a call that may set up its arguments
+MAX_CALLERS = 12  # a string decoder has a caller per string: each run is short
 MAX_LOOPS = 2
+_INFO = ix.InstructionInfoFactory()
+_READS = {ix.OpAccess.READ, ix.OpAccess.COND_READ, ix.OpAccess.READ_WRITE, ix.OpAccess.READ_COND_WRITE}
+_WRITES = {ix.OpAccess.WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.READ_COND_WRITE}
+_FRAME = {ix.Register.RSP, ix.Register.RBP}
+_SEGMENTS = {ix.Register.ES, ix.Register.CS, ix.Register.SS, ix.Register.DS, ix.Register.FS, ix.Register.GS}
+
+
+def _known_from(binary, insns: list, s: int, k: int) -> int:
+    """Move a set-up's start s past every instruction that addresses memory through a register
+    whose value was computed before the start (it would be 0 in the run): a store through it is
+    earlier work, not the call's set-up. Registers count as known from the stack and frame
+    pointers, constants and known memory onward."""
+    while True:
+        known = set(_FRAME)
+        moved = False
+        for j in range(s, k):
+            ins = next(iter(ix.Decoder(binary.bitness, binary.read(insns[j].addr, 15), ip=insns[j].addr)))
+            used = [u for u in _INFO.info(ins).used_registers() if u.register not in _SEGMENTS]
+            mem = [u.register for u in used if u.access in _READS and ins.op_count and any(
+                ins.op_kind(i) == ix.OpKind.MEMORY for i in range(ins.op_count))
+                and u.register in (ins.memory_base, ins.memory_index)]
+            if ins.is_string_instruction:  # rep movs / stos address through rsi, rdi and count with rcx
+                mem = [u.register for u in used if u.access in _READS]
+            if any(_rinfo(r)[0] not in known for r in mem if r != ix.Register.NONE):
+                s, moved = j + 1, True
+                break
+            srcs = {_rinfo(u.register)[0] for u in used if u.access in _READS}
+            ok = srcs <= known or ins.mnemonic == M.XOR and ins.op_count == 2 and \
+                ins.op_kind(1) == ix.OpKind.REGISTER and ins.op_register(0) == ins.op_register(1)
+            for u in used:
+                if u.access in _WRITES:
+                    full = _rinfo(u.register)[0]
+                    (known.add if ok else known.discard)(full)
+        if not moved:
+            return s
 
 
 def setup_start(binary, call) -> int:
     """Where a call's argument set-up begins: after the last branch, call or branch target before
-    it in its function, at most SETUP_INSNS instructions back."""
+    it in its function, at most SETUP_INSNS instructions back, and past any access to memory
+    through a register the set-up did not compute (that belongs to earlier work)."""
     from .inventory import function_at
 
     f = function_at(binary, call.addr)
@@ -618,12 +971,15 @@ def setup_start(binary, call) -> int:
     targets = {i.target for i in insns if i.target is not None and i.flow in ("jump", "cjump")}
     k = len(insns) - 1
     first = max(0, k - SETUP_INSNS)
+    s = first
     for j in range(k - 1, first - 1, -1):
         if insns[j].flow in ("call", "jump", "cjump", "ret", "ijump", "icall"):
-            return insns[j + 1].addr
+            s = j + 1
+            break
         if insns[j].addr in targets:
-            return insns[j].addr
-    return insns[first].addr
+            s = j
+            break
+    return insns[_known_from(binary, insns, s, k)].addr
 
 
 def plan(binary, f) -> list[tuple[str, int, int]]:

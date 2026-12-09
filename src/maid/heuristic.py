@@ -620,7 +620,8 @@ class HeuristicModel:
             for line in r["text"].splitlines():
                 if m := re.match(r"run (\d+): (.+?), from (0x[0-9a-f]+) to (0x[0-9a-f]+): reached ", line):
                     runs[m[1]] = (line, m[2])
-                elif (m := re.match(r'run (\d+) wrote (0x[0-9a-f]+)-0x[0-9a-f]+ \((\d+) bytes\) (.+?): "(.*)"$', line)) \
+                elif (m := re.match(r'run (\d+) wrote (0x[0-9a-f]+)-0x[0-9a-f]+ \((\d+) bytes\) (.+?): (?:UTF-8 )?"(.*)"$',
+                                    line)) \
                         and m[1] in runs and not injection(m[5]):
                     run_line, why = runs[m[1]]
                     out.append(_claim(f'Emulated from the {why}, {disp} writes the text "{m[5][:120]}" ({m[3]} bytes) '
