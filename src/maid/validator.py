@@ -369,8 +369,9 @@ class Validator:
         records shows it: the call, instruction, string or signature behind it. A role said only to be
         absent ("without length validation", "prints nothing") needs nothing."""
         cited = "\n".join(ln for r in recs for ln in r["text"].splitlines() if not CANARY_RE.search(ln))
-        # a verified note or proven fact that already gives the role grounds it (it passed this rule)
-        verified = "\n".join(r["text"] for r in recs if r["tool"] in ("note.write", "rules.proven"))
+        # a verified note or proven fact that already gives the role grounds it (it passed this rule), and a
+        # config layout decoded by code (config.extract names the field: c2, url, smtp) grounds that role
+        verified = "\n".join(r["text"] for r in recs if r["tool"] in ("note.write", "rules.proven", "config.extract"))
         errors = []
         text = re.sub(r'"[^"]*"|\'[^\']*\'', '""', text)  # a role word inside a quoted string is data
         for role_re, ground_re, what in ROLE_GROUNDS:
