@@ -16,14 +16,22 @@ The prompt cache is set small (--cache-ram) by default; that cache is what grew.
 
 Apple Silicon has unified memory: Metal's "GPU" weights and KV cache are system RAM, so on
 Darwin they are counted in both modes, available memory comes from vm_stat, other servers are
-found with ps, and the cap is enforced by polling the server's resident size (no systemd). On
+found with ps, and the cap is enforced by polling the server's memory (no systemd): the larger
+of its resident size and top's MEM column, since Metal buffers need not count as resident. On
 Linux with an amdgpu card, free VRAM is read from sysfs and a GPU plan that does not fit in it
 is refused (docs/REVIEW.md P1).
+
+`--engine mlx` (Apple Silicon only) starts maid's own MLX server (python -m maidmlx) instead,
+with the same budget: the safetensors weights, the KV cache from config.json, a 512 MiB prompt
+cache and the overhead, all in unified memory. It is capped by polling, as llama-server is on
+macOS, and the cap is passed to MLX as its own memory limit too. mlx_lm's own server is not used
+because it ignores the JSON schema (maidmlx/__init__.py).
 """
 
 from __future__ import annotations
 
 import glob
+import json
 import os
 import re
 import shutil
@@ -131,17 +139,28 @@ def model_bytes(model: str, ctx: int) -> tuple[int, int, int]:
     return size, gguf.gpu_weights(sizes) or size, kv_bytes(ctx, size, gguf.kv_per_token(meta))
 
 
+MLX_SERVERS = ("maidmlx", "mlx_lm.server", "mlx_lm server", "mlx-openai-server")
+
+
+def is_model_server(cmdline: str) -> bool:
+    """A llama-server, or an MLX server (maid's own or mlx_lm's), from its command line."""
+    parts = cmdline.split()
+    if not parts:
+        return False
+    return os.path.basename(parts[0]) == "llama-server" or any(m in cmdline for m in MLX_SERVERS)
+
+
 def _ps_llama() -> list[str]:
     try:
         out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
-    return [ln.strip() for ln in out.splitlines() if ln.strip() and os.path.basename(ln.split()[0]) == "llama-server"]
+    return [ln.strip() for ln in out.splitlines() if is_model_server(ln.strip())]
 
 
 def ram_models(proc: str = "/proc", platform: str | None = None) -> list[str]:
-    """Command lines of running llama-servers that keep their weights in system RAM. On Apple
-    Silicon every llama-server does (unified memory)."""
+    """Command lines of running model servers that keep their weights in system RAM. On Apple
+    Silicon every llama-server and every MLX server does (unified memory)."""
     if (platform or sys.platform) == "darwin":
         return _ps_llama()
     found = []
@@ -222,6 +241,82 @@ def plan(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int 
     return Plan(need, avail, headroom, cap, True, "fits", argv)
 
 
+def mlx_kv_per_token(config: dict) -> int | None:
+    """Bytes of K and V cache per token (16-bit) from an MLX/Hugging Face config.json, over the
+    layers that keep one: Qwen3.5 marks them in layer_types (one in four is full attention).
+    None when the config does not say."""
+    c = config.get("text_config") if isinstance(config.get("text_config"), dict) else config
+    layers, hkv, heads = c.get("num_hidden_layers"), c.get("num_key_value_heads"), c.get("num_attention_heads")
+    if not isinstance(layers, int) or not 0 < layers <= 4096:
+        return None
+    hd = c.get("head_dim")
+    if not isinstance(hd, int):
+        hidden = c.get("hidden_size")
+        if not isinstance(hidden, int) or not isinstance(heads, int) or heads <= 0:
+            return None
+        hd = hidden // heads
+    if not isinstance(hkv, int):
+        hkv = heads if isinstance(heads, int) else None
+    if not hkv or hkv <= 0:
+        return None
+    types = c.get("layer_types")
+    interval = c.get("full_attention_interval")
+    if isinstance(types, list) and types:
+        attn = sum(1 for t in types[:layers] if t in ("full_attention", "attention", "sliding_attention"))
+    elif isinstance(interval, int) and interval > 1:
+        attn = sum(1 for i in range(layers) if (i + 1) % interval == 0)
+    else:
+        attn = layers
+    return attn * hkv * hd * 2 * 2
+
+
+def mlx_model_bytes(path: str, ctx: int) -> tuple[int, int]:
+    """(weights, KV cache) of an MLX model folder: the safetensors files' sizes, and the KV cache
+    from config.json (or the GGUF-style guess from the weights when it does not say)."""
+    if not os.path.isdir(path):
+        raise FileNotFoundError(f"{path} is not an MLX model folder")
+    weights = sum(os.path.getsize(f) for f in glob.glob(os.path.join(path, "*.safetensors")))
+    if weights == 0:
+        raise FileNotFoundError(f"{path} holds no .safetensors weights")
+    try:
+        with open(os.path.join(path, "config.json")) as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        config = {}
+    per = mlx_kv_per_token(config) if isinstance(config, dict) else None
+    return weights, kv_bytes(ctx, weights, per)
+
+
+def plan_mlx(model: str, port: int, ctx: int = 16384, cache_ram_mib: int = CACHE_RAM_MIB,
+             allow_second: bool = False, mem: dict[str, int] | None = None, others: list[str] | None = None,
+             platform: str | None = None, machine: str | None = None, python: str | None = None) -> Plan:
+    """The same budget as plan(), for maid's MLX server: Apple Silicon only, everything in
+    unified memory. The server gets the cap as MLX's own memory limit too."""
+    platform = platform or sys.platform
+    machine = machine or os.uname().machine
+    weights, kv = mlx_model_bytes(model, ctx)
+    mem = mem if mem is not None else meminfo()
+    others = others if others is not None else ram_models(platform=platform)
+    total, avail = mem.get("MemTotal", 0), mem.get("MemAvailable", 0)
+    need = OVERHEAD + cache_ram_mib * MiB + weights + kv
+    headroom = max(2 * GiB, total * 15 // 100)
+    cap = need + need // 4
+    argv = [python or sys.executable, "-m", "maidmlx", "--model", os.path.abspath(model), "--host", "127.0.0.1",
+            "--port", str(port), "--ctx", str(ctx), "--memory-limit", str(cap)]
+    if platform != "darwin" or machine != "arm64":
+        return Plan(need, avail, headroom, cap, False,
+                    f"MLX runs on Apple Silicon (macOS, arm64), not {platform}/{machine}; use llama-server", argv)
+    if others and not allow_second:
+        return Plan(need, avail, headroom, cap, False,
+                    "another model server already holds its model in memory; run the two one after the "
+                    "other, or pass --allow-second", argv)
+    if need + headroom > avail:
+        return Plan(need, avail, headroom, cap, False,
+                    f"needs {need / GiB:.1f} GiB plus {headroom / GiB:.1f} GiB headroom, only "
+                    f"{avail / GiB:.1f} GiB available; use a smaller context or model", argv)
+    return Plan(need, avail, headroom, cap, True, "fits", argv)
+
+
 def rss(pid: int) -> int | None:
     """Resident size of a process in bytes (ps works on macOS and Linux)."""
     try:
@@ -231,8 +326,38 @@ def rss(pid: int) -> int | None:
         return None
 
 
-def supervise(proc: subprocess.Popen, cap: int, poll: float = 1.0, measure=rss) -> threading.Thread:
-    """Where no scope can cap the server (macOS), poll its resident size and stop it at the cap,
+TOP_MEM = re.compile(r"^\s*(\d+)\s+([\d.]+)([BKMGT])\+?-?\s*$")
+UNITS = {"B": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+
+
+def top_mem(text: str, pid: int) -> int | None:
+    """Bytes in the MEM column of `top -l 1 -pid PID -stats pid,mem` (macOS): the physical
+    footprint, which counts Metal buffers in unified memory that the resident size can leave out."""
+    for line in text.splitlines():
+        m = TOP_MEM.match(line)
+        if m and int(m[1]) == pid:
+            return int(float(m[2]) * UNITS[m[3]])
+    return None
+
+
+def footprint(pid: int) -> int | None:
+    """What the server really holds: on macOS the larger of its resident size and top's MEM
+    (GPU memory on Apple Silicon is system memory, and Metal buffers may not be resident pages
+    of the process); elsewhere the resident size."""
+    n = rss(pid)
+    if sys.platform != "darwin":
+        return n
+    try:
+        out = subprocess.run(["top", "-l", "1", "-pid", str(pid), "-stats", "pid,mem"], capture_output=True,
+                             text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return n
+    t = top_mem(out, pid)
+    return max(x for x in (n, t) if x is not None) if (n is not None or t is not None) else None
+
+
+def supervise(proc: subprocess.Popen, cap: int, poll: float = 1.0, measure=footprint) -> threading.Thread:
+    """Where no scope can cap the server (macOS), poll its memory (footprint) and stop it at the cap,
     so the server, not the desktop, is what goes."""
     def watch():
         while proc.poll() is None:
@@ -262,22 +387,34 @@ def capped(argv: list[str], cap: int, name: str) -> list[str]:
 
 def serve(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int = CACHE_RAM_MIB,
           server: str | None = None, allow_second: bool = False, dry_run: bool = False,
-          extra: list[str] | None = None) -> int:
-    server = server or os.environ.get("MAID_LLAMA_SERVER") or shutil.which("llama-server") or "llama-server"
-    p = plan(model, port, gpu, ctx, cache_ram_mib, server, allow_second, extra)
+          extra: list[str] | None = None, engine: str = "llama") -> int:
+    if engine == "mlx":
+        if server or extra or not gpu:
+            print("refused: --engine mlx takes no --server, --cpu or extra arguments", flush=True)
+            return 2
+        try:
+            p = plan_mlx(model, port, ctx, cache_ram_mib, allow_second)
+        except FileNotFoundError as e:
+            print(f"refused: {e}", flush=True)
+            return 2
+        server = default = p.argv[0]
+    else:
+        default = shutil.which("llama-server") or "llama-server"
+        server = server or os.environ.get("MAID_LLAMA_SERVER") or default
+        p = plan(model, port, gpu, ctx, cache_ram_mib, server, allow_second, extra)
     print(f"memory: need {p.need / GiB:.1f} GiB, available {p.available / GiB:.1f} GiB, "
           f"headroom {p.headroom / GiB:.1f} GiB, cap {p.cap / GiB:.1f} GiB", flush=True)
     if not p.ok:
         print(f"refused: {p.reason}", flush=True)
         return 2
-    cmd = capped(p.argv, p.cap, f"maid-llama-{port}")
+    cmd = capped(p.argv, p.cap, f"maid-{engine}-{port}")
     print(" ".join(cmd), flush=True)
     if dry_run:
         return 0
     beyond = [why for cond, why in (
         (allow_second, "a second model in RAM"), (cache_ram_mib > CACHE_RAM_MIB, f"cache {cache_ram_mib} MiB"),
         (not plain_extra(extra), f"extra arguments {' '.join(extra or [])}"),
-        (server != (shutil.which("llama-server") or "llama-server"), f"server binary {server}")) if cond]
+        (server != default, f"server binary {server}")) if cond]
     if beyond:  # outside the default plan: the user decides, not a model or a script
         try:
             require_user("memory-limits", f"maid serve {model} on port {port}: {'; '.join(beyond)}")

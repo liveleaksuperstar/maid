@@ -6,9 +6,10 @@ reproduced. Each run records, for every model it used (author, judge, synthesis)
   the server's own account  /props: the model file, llama.cpp build, context size, and the
                             server's default sampling settings;
   maid's request settings   temperature, max_tokens, thinking off, JSON-schema output;
-  the weights               sha256 of the GGUF file, when the endpoint is on this machine and
-                            the file is readable (hashed once, then cached by path, size and
-                            modification time), and the quantisation from its name;
+  the weights               sha256 of the GGUF file (or of an MLX model folder's files), when
+                            the endpoint is on this machine and the files are readable (hashed
+                            once, then cached by path, size and modification time), and the
+                            quantisation from its name (MLX: from its config.json);
   maid itself               maid's version and its tools' version.
 
 Anything the server does not say is left out rather than guessed.
@@ -58,6 +59,24 @@ def file_sha256(path: str) -> str | None:
     return cache[key]
 
 
+def folder_sha256(path: str) -> str | None:
+    """One hash over an MLX model folder: each weights and config file's name and sha256, in name
+    order. A file that cannot be read makes it None, never a partial hash."""
+    try:
+        names = sorted(n for n in os.listdir(path) if n.endswith((".safetensors", ".json")))
+    except OSError:
+        return None
+    if not any(n.endswith(".safetensors") for n in names):
+        return None
+    h = hashlib.sha256()
+    for n in names:
+        one = file_sha256(os.path.join(path, n))
+        if one is None:
+            return None
+        h.update(f"{n}\0{one}\n".encode())
+    return h.hexdigest()
+
+
 def describe(model) -> dict:
     """The pin of one model object (OpenAICompatModel, FallbackModel, HeuristicModel, or a test double)."""
     from .tools import VERSION
@@ -82,13 +101,22 @@ def describe(model) -> dict:
             "sampling": {k: round(params[k], 4) if isinstance(params.get(k), float) else params.get(k)
                          for k in ("temperature", "top_k", "top_p", "min_p", "seed")
                          if params.get(k) is not None} or None}.items() if v is not None}
+        if props.get("backend"):  # maidmlx says so; llama-server does not
+            out["server"]["backend"] = props["backend"]
         path = props.get("model_path")
         if path:
             m = QUANT.search(os.path.basename(path))
-            if m:
+            if isinstance(props.get("quant"), str):  # an MLX folder's config.json, read by the server
+                out["quant"] = props["quant"]
+            elif m:
                 out["quant"] = m[1].upper()
             if is_local(model.base_url):
-                sha = file_sha256(path)
-                if sha:
-                    out["gguf_sha256"] = sha
+                if os.path.isdir(path):  # an MLX model folder: its weights and config, together
+                    sha = folder_sha256(path)
+                    if sha:
+                        out["weights_sha256"] = sha
+                else:
+                    sha = file_sha256(path)
+                    if sha:
+                        out["gguf_sha256"] = sha
     return out

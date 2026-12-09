@@ -7,7 +7,11 @@ what a branch means, what a group of functions does together.
 ## What maid expects from a server
 
 Any OpenAI-compatible chat endpoint with JSON-schema constrained output: llama.cpp's
-`llama-server`, vLLM or SGLang. maid turns thinking off for its short structured steps, keeps
+`llama-server`, maid's own MLX server on Apple Silicon (below), vLLM or SGLang. maid checks
+every reply against the schema itself too (schemacheck.py) and treats one that breaks it as a
+bad reply, because some servers accept `response_format` and ignore it: `mlx_lm.server`
+(ml-explore/mlx-lm issue 1007) and Ollama's MLX engine (ollama issue 17933). With those, many
+replies would fail and none would be trusted, so use `maid serve --engine mlx` instead. maid turns thinking off for its short structured steps, keeps
 each prompt near 4K tokens of evidence, and asks for at most 2,048 tokens per reply (twice that
 once if a reply is cut off).
 
@@ -53,11 +57,46 @@ systemctl --user stop maid-llama-8081.scope                         # stop one
 Measured on an RX 7600 XT: the 9B on the GPU settles at about 0.25 GB of RAM under its
 1.9 GiB cap (the rest is reclaimable page cache), and the CPU 4B fits its 5.4 GiB cap.
 
+## MLX on Apple Silicon: maid serve --engine mlx
+
+On a Mac with Apple Silicon, MLX is usually faster than llama.cpp's Metal backend for the same
+model. maid runs it through its own small server, `maidmlx` (src/maidmlx/), because mlx_lm's
+server does not enforce JSON schemas. maidmlx loads the model with mlx_lm and masks, at every
+token, whatever the schema does not allow, using llguidance (written in Rust). It speaks the
+same protocol as llama-server, so `maid run --model openai --endpoint ...` is unchanged.
+
+```bash
+pip install 'maid[mlx]'                                      # mlx, mlx-lm, llguidance (Apple Silicon only)
+maid serve ~/models/Qwen3.5-9B-MLX-4bit --engine mlx --dry-run     # show the plan
+maid serve ~/models/Qwen3.5-9B-MLX-4bit --engine mlx --port 8080
+maid run ./sample --model openai --endpoint http://127.0.0.1:8080/v1 --model-name qwen3.5-9b
+```
+
+The model is a folder in MLX format (config.json, *.safetensors, tokenizer files), such as
+the mlx-community conversions on Hugging Face. The memory plan is the same as for llama-server
+on a Mac: weights (the safetensors files), the KV cache from config.json (Qwen3.5 keeps one in
+one layer in four), a 512 MiB prompt cache and 1 GiB overhead must fit in available memory with
+max(2 GiB, 15% of RAM) to spare. The server's resident size is polled against the cap, and the
+cap is passed to MLX as its own memory limit too. maidmlx listens on 127.0.0.1 only, serves one
+request at a time, and is counted as a model in memory by the next `maid serve`.
+
+Limits:
+
+- One slot. Parallel requests (several 4B workers sharing one server) are not implemented yet;
+  run them one after the other, or start a second server with `--allow-second` if memory allows.
+- Qwen3.5's linear-attention layers keep a state that cannot be rolled back, so the prompt
+  cache reuses a cached prompt only when the new prompt extends it; llama-server has the same
+  limit with these models.
+- Tested without a Mac: the HTTP side, the memory plan and the token mask (with llguidance and
+  a small tokenizer, on random logits) run in CI everywhere. `MAID_MLX_MODEL=<folder> pytest
+  tests/test_mlx.py` runs the one test that loads a real model; run it once on the Mac.
+
 ## Reference hardware
 
 | Machine | Suggested setup |
 |---|---|
 | M2 MacBook | llama-server with Metal; Qwen3.5-4B Q8_0, or 9B Q4_K_M if memory allows |
+| Apple Silicon, 32 GB | `maid serve --engine mlx`; Qwen3.5-9B 4-bit at 16K with room to spare, or a 4B judge beside a 9B author (`--allow-second`); a 35B-A3B at 4-bit fits but is untested with maid |
 | RX 7600 XT, 8 GB VRAM | llama-server with ROCm/HIP or Vulkan; 9B Q4_K_M (about 5.5 GB) on the GPU, `-c 16384` |
 
 A context of 16K tokens is enough for maid and leaves VRAM for the weights.

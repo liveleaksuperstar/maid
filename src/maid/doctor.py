@@ -17,6 +17,26 @@ TOOLS = (("llama-server", "local model server (maid serve)"), ("gcc", "compiler 
          ("clang", "second compiler for tests"), ("upx", "packed-sample tests"))
 
 
+MLX_DEPS = ("mlx", "mlx-lm", "llguidance")
+
+
+def mlx_rows(platform: str | None = None, machine: str | None = None) -> list[tuple[str, str, str]]:
+    """On Apple Silicon: whether maid serve --engine mlx can start (its packages are installed).
+    Elsewhere nothing: MLX does not run there."""
+    platform = platform or sys.platform
+    machine = machine or os.uname().machine
+    if platform != "darwin" or machine != "arm64":
+        return []
+    rows = []
+    for d in MLX_DEPS:
+        try:
+            rows.append(("ok", d, metadata.version(d)))
+        except metadata.PackageNotFoundError:
+            rows.append(("warn", d, "not installed; needed only for maid serve --engine mlx "
+                                    "(pip install 'maid[mlx]')"))
+    return rows
+
+
 def checks() -> list[tuple[str, str, str]]:
     """(status, what, detail) rows; status is ok, warn or fail."""
     from . import authority
@@ -32,6 +52,7 @@ def checks() -> list[tuple[str, str, str]]:
     for exe, why in TOOLS:
         path = shutil.which(exe)
         out.append(("ok" if path else "warn", exe, path or f"not found; needed only for {why}"))
+    out.extend(mlx_rows())
 
     state = authority._state_dir()
     st = os.stat(state)
