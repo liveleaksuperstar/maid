@@ -23,7 +23,7 @@ measure of whether training on generated programs helps on a real one.
 
 ## Hardware: why it fits 8 GB
 
-The RX 7600 XT (gfx1102, 8 GB) trains it; the M2 MacBook is not needed (maid stays single-machine).
+The RX 7600 (gfx1102, 8 GB) trains it; the M2 MacBook is not needed (maid stays single-machine).
 
 | Part | Memory |
 |---|---|
@@ -38,7 +38,7 @@ llama-server must not hold the card while training. If it does not fit: `--max-l
 third faster).
 
 Time, roughly: a 4B forward and backward with recomputation is about 3e10 FLOPs per token; at the
-5 to 10 TFLOPs a 7600 XT sustains through bitsandbytes, an epoch of 3M tokens (about 1,200 judge
+5 to 10 TFLOPs an RX 7600 sustains through bitsandbytes, an epoch of 3M tokens (about 1,200 judge
 examples) takes 3 to 5 hours. `--dry-run` prints an estimate for the real data; `--hours` stops and
 saves at a time limit.
 

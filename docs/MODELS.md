@@ -54,7 +54,7 @@ maid serve Qwen3.5-4B-Q4_K_M.gguf --cpu --dry-run                   # show the p
 systemctl --user stop maid-llama-8081.scope                         # stop one
 ```
 
-Measured on an RX 7600 XT: the 9B on the GPU settles at about 0.25 GB of RAM under its
+Measured on an RX 7600: the 9B on the GPU settles at about 0.25 GB of RAM under its
 1.9 GiB cap (the rest is reclaimable page cache), and the CPU 4B fits its 5.4 GiB cap.
 
 ## MLX on Apple Silicon: maid serve --engine mlx
@@ -97,7 +97,7 @@ Limits:
 |---|---|
 | M2 MacBook | llama-server with Metal; Qwen3.5-4B Q8_0, or 9B Q4_K_M if memory allows |
 | Apple Silicon, 32 GB | `maid serve --engine mlx`; Qwen3.5-9B 4-bit at 16K with room to spare, or a 4B judge beside a 9B author (`--allow-second`); a 35B-A3B at 4-bit fits but is untested with maid |
-| RX 7600 XT, 8 GB VRAM | llama-server with ROCm/HIP or Vulkan; 9B Q4_K_M (about 5.5 GB) on the GPU, `-c 16384` |
+| RX 7600, 8 GB VRAM | llama-server with ROCm/HIP or Vulkan; 9B Q4_K_M (about 5.5 GB) on the GPU, `-c 16384` |
 
 A context of 16K tokens is enough for maid and leaves VRAM for the weights.
 
