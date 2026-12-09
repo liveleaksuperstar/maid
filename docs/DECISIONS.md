@@ -1096,6 +1096,43 @@ tests/test_fable_review.py.
   that was rejected (26 times on the static C++ program, 8 on /bin/ls). It now cites the signature
   line, and when the candidates were gathered for an RC4-like loop shape, which no record states,
   it says "key material candidate" without the cipher word.
+## Blind role questions, a calibrated keep threshold, reasoning before JSON (December 2026)
+
+Ideas 1, 3 and 5 of the second accuracy research pass, approved by Heather. Details and numbers in
+docs/CALIBRATION.md.
+
+- **Blind questions are answered by tools, not the model.** Every role in rule 8's list can be
+  settled from imports, a few instructions and signature matches over the call reach, so no extra
+  model call was needed and the answers are deterministic. Only "no" strikes a claim, and only
+  over a closed reach (no indirect call, raw syscall, run-time import lookup or unfollowed depth).
+  On the banks: 8 contradicted, all false. On by default. A model-answered fallback for roles the
+  tools cannot settle is left for the fixed role list work, which may add such roles.
+- **The blind module keeps its own role vocabulary** instead of importing rule 8's patterns, so the
+  validator's list can change (the purpose-claims thread is fixing the role list) without silently
+  changing what the questions ask.
+- **Two keep modes.** The goal was "kept claims at least 90% true at stated confidence" (claims
+  mode: a binomial bound with Bonferroni over a fixed 10-point grid, chosen over fixed-sequence
+  testing because the top of a fixed grid is often empty and stops the sequence). The banks cannot
+  certify it yet. Functions mode is Mohri and Hashimoto's own procedure with a function as the
+  output, valid with 15 to 31 calibration functions, and treats functions as the exchangeable unit,
+  which the clustering of mistakes by function calls for. Both are in; the shipped file uses
+  functions mode at 80%.
+- **The score decides, including over a judge dispute.** The calibration measured the score with
+  the judge's verdict as one input, so review keeps any claim whose score passes, even one the judge
+  disputed; with today's weights a disputed claim never does. Claims under the threshold are held
+  back, not refuted, and do not enter the refuted ledger.
+- **Calibration is off by default** and reports "could not be certified" rather than a number when
+  the data does not support the target. The guarantee is stated with its population (claims like
+  the calibration ones) in the report.
+- **Splits are by function after deduplicating claim texts**, as the accuracy-measurement thread
+  asked, so a function's claims never sit in both the calibration and the test share.
+- **Reason first is two calls, not thinking mode.** Turning on Qwen's thinking under a grammar
+  makes the server constrain or strip the thinking depending on build; a plain-text first call
+  and a schema-bound conversion work the same on llama-server and maidmlx. Off by default until a
+  GPU run and graded sample measure it.
+- **Fixed on the way:** review overwrote symbolic-check refutations with the judge's disputes when
+  both ran (`disputed = [...]` after `disputed += refuted`), so a refuted claim could drop out of the
+  thread's disputed list. Review now appends.
 
 ## Open items
 

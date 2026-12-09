@@ -81,6 +81,21 @@ def record(kind: str, messages: list[dict], schema: dict, reply: Any, meta: dict
         pass
 
 
+# Reason first, then JSON (docs/CALIBRATION.md): JSON-constrained decoding from the first token costs a
+# small model accuracy on reasoning (Tam et al., arXiv 2408.02442: 75.1 in text, 48.9 under a schema,
+# "nearly identical" to text when it answers freely and converts afterwards). The first call answers in
+# words with no schema; the second turns those words into the step's JSON, under the schema as before,
+# so every evidence ID and quote is still checked. Closed choices (kind, the tool) stay in the schema.
+REASON_ASK = ("Before the JSON, think in plain text (no JSON, at most 200 words): what the code does as a "
+              "whole; for each conclusion, the evidence ID and the exact line that shows it; what the "
+              "evidence does not show; and whether a tool call (which one, with which arguments) would "
+              "answer an open question better than a claim.")
+REASON_CONVERT = ("Now write your step as JSON matching the schema: the one tool call your notes asked for, "
+                  "or the claims your notes support. Copy every quote exactly from EVIDENCE, not from your "
+                  "notes. Leave out anything your notes marked as not shown.")
+REASON_TOKENS = 450
+REASON_CHARS = 2400
+
 JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; the 4B's context is 16K tokens
 CHARS_PER_TOKEN = 2.0  # disassembly and hex tokenize poorly (a guess on the safe side; prose is nearer 4)
 MIN_JUDGE_CHARS = 2000
@@ -141,6 +156,7 @@ class OpenAICompatModel:
         temperature: float = 0.2,
         max_tokens: int = 2048,  # four claims with quoted cites can pass 1024 (three cut-off replies on stb_image)
         seed: int = 1,  # sent with every request and recorded in the pin, so a run can be repeated (M2.4)
+        reason_first: bool = False,  # think in plain text, then convert to the JSON step (REASON_FIRST)
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -149,6 +165,7 @@ class OpenAICompatModel:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.seed = seed
+        self.reason_first = reason_first
         self.retry_delays = RETRY_DELAYS
         self.usage = Usage()
         self.session = requests.Session()
@@ -254,9 +271,37 @@ class OpenAICompatModel:
         task = getattr(ctx, "task", None)
         kind = task.get("kind") if isinstance(task, dict) else None
         # summaries over other tasks' notes are the decomposition's own cost: counted apart
-        return self._chat(messages, schema, purpose="summary" if kind in SUMMARY_KINDS else "author",
-                          meta={"task": task.get("id"), "attempt": task.get("attempts")}
-                          if isinstance(task, dict) else None)
+        purpose = "summary" if kind in SUMMARY_KINDS else "author"
+        meta = {"task": task.get("id"), "attempt": task.get("attempts")} if isinstance(task, dict) else None
+        if self.reason_first and len(messages) == 2:  # a step, not a repair round (that carries its claim)
+            notes = self._reason(messages, purpose, meta)
+            if notes:
+                return self._chat(messages + [{"role": "assistant", "content": notes},
+                                              {"role": "user", "content": REASON_CONVERT}],
+                                  schema, kind="act-convert", purpose=purpose, meta=meta)
+        return self._chat(messages, schema, purpose=purpose, meta=meta)
+
+    def _reason(self, messages: list[dict], purpose: str, meta: dict | None) -> str:
+        """The free-text half of reason-first: the same prompt, no schema, a bounded answer. Empty when the
+        reply is unusable, and the step falls back to JSON from the first token."""
+        msgs = messages + [{"role": "user", "content": REASON_ASK}]
+        body = {"model": self.model, "messages": msgs, "temperature": self.temperature,
+                "max_tokens": REASON_TOKENS, "chat_template_kwargs": {"enable_thinking": False},
+                "seed": self.seed, "cache_prompt": True}
+        try:
+            t0 = time.monotonic()
+            reply = self._post(body).json()
+            self._count(purpose + "-reason", reply, time.monotonic() - t0)
+            text = reply["choices"][0]["message"]["content"]
+        except ModelUnavailable:
+            raise
+        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError, ModelError):
+            return ""
+        if not isinstance(text, str) or not text.strip():
+            return ""
+        text = text.strip()[:REASON_CHARS]
+        record("act-reason", msgs, {}, text, {"model": self.model, "seed": self.seed, **(meta or {})})
+        return text
 
     def critique(self, messages: list[dict], schema: dict) -> dict:
         """One critic step (critic.py): a challenge or a verdict, as JSON."""

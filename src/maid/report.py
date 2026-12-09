@@ -73,7 +73,23 @@ def collect(con: sqlite3.Connection) -> dict:
             "coverage": compute(con).as_dict(), "tasks": out, "status": get_meta(con, "status"),
             "stall_reason": get_meta(con, "stall_reason"),
             "ledger": ledger.rows(con), "knowledge": grades.summarize(con, out), "callgraph": summary,
-            "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out)}
+            "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out),
+            "keep_gate": _keep_gate(con)}
+
+
+def _keep_gate(con) -> dict | None:
+    """The calibrated keep gate's promise for this run (calibrate.KeepGate.describe), when it had one."""
+    try:
+        conf = json.loads(get_meta(con, "keep_gate") or "{}")
+    except ValueError:
+        return None
+    if not conf.get("calibration"):
+        return None
+    from .calibrate import KeepGate
+    try:
+        return KeepGate(conf["calibration"], conf.get("target"), conf.get("confidence"), conf.get("mode")).describe()
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _status(data: dict, cov: dict) -> str:
@@ -358,6 +374,8 @@ def markdown(data: dict) -> str:
         "disassembly coverage" + (", and a model judged whether the cited lines support the claims it was asked about"
                                   if data.get("judged") else "; no model judged the claims in this run") + ".",
         "Each citation names the evidence record, the address, and the exact text quoted from the tool output.",
+        *([f"Keep threshold: {(data['keep_gate'] or {}).get('statement')} Claims under it are listed as held back."]
+          if data.get("keep_gate") else []),
     ]
     current = None
     for t in data["tasks"]:
@@ -378,6 +396,7 @@ def markdown(data: dict) -> str:
             lines.append(f"_Last review: {_md('; '.join(t['last_review'].get('reasons', [])))}_")
         for c in t["claims"]:
             proved = ", verified by symbolic execution" if (c.get("check") or {}).get("result") == "proved" else ""
+            proved += f", keep score {c['keep_score']:.2f}" if isinstance(c.get("keep_score"), (int, float)) else ""
             ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
             nj = (f", **unjudged**: the entailment check gave no verdict ({_md(c.get('judge_reason') or '')})"
                   if c.get("judge") == "unjudged" else "")
@@ -398,6 +417,13 @@ def markdown(data: dict) -> str:
             if (c.get("check") or {}).get("result") == "refuted":  # the code contradicts it: say how, cite the check
                 lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'refuted by a symbolic check')}"
                              f"; see {_code(c['check'].get('ev') or '')})_")
+                continue
+            if (c.get("blind") or {}).get("result") == "contradicted":  # the code has no such call at all
+                lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'contradicted by a blind question')}"
+                             f"; see {_code(c['blind'].get('ev') or '')})_")
+                continue
+            if "keep_score" in c and str(c.get("judge_reason", "")).startswith("score "):
+                lines.append(f"- _held back: {_md(c['claim'])} ({_md(c['judge_reason'])}; not verified, not refuted)_")
                 continue
             why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
             on = f" (relied on {_code(c['judge_line'])})" if c.get("judge_line") else ""
