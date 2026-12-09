@@ -242,6 +242,28 @@ class AgentResult:
     tool_errors: list[str] = field(default_factory=list)
     steps: int = 0
     repeats: int = 0  # tool calls that brought no new evidence
+    shown: set = field(default_factory=set)  # instruction addresses of the task's range the model was shown (C1)
+
+
+ADDR_RE = re.compile(r"^(0x[0-9a-fA-F]+):")
+
+
+def shown_addrs(ctx: TaskContext, shown: list[tuple[str, str]]) -> set[int]:
+    """Addresses in the task's range whose disassembly line was in the prompt. A function longer than
+    the prompt is shown in part, and "interpreted" must say how much (review C1)."""
+    lo, hi = ctx.task.get("lo"), ctx.task.get("hi")
+    if lo is None or hi is None:
+        return set()
+    out = set()
+    for ev, text in shown:
+        rec = ctx.store.get(ev)
+        if not rec or rec["tool"] != "disasm.range":
+            continue
+        for ln in text.splitlines():
+            m = ADDR_RE.match(ln)
+            if m and lo <= int(m[1], 16) < hi:
+                out.add(int(m[1], 16))
+    return out
 
 
 def run_agent(ctx: TaskContext, model: Any, validator: Validator,
@@ -252,7 +274,9 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         res.steps += 1
         heartbeat()
         tools = [] if ctx.tools_closed else ctx.allowed_tools
-        schema = action_schema(tools, [ev for ev, _ in shown_evidence(ctx)[0]], ctx.kinds, ctx.max_claims, [h for h, _ in ctx.hypotheses])
+        shown = shown_evidence(ctx)[0]
+        res.shown |= shown_addrs(ctx, shown)
+        schema = action_schema(tools, [ev for ev, _ in shown], ctx.kinds, ctx.max_claims, [h for h, _ in ctx.hypotheses])
         try:
             out = model.act(build_messages(ctx), schema, ctx)
         except ModelUnavailable:

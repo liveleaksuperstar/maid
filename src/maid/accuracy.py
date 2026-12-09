@@ -97,6 +97,18 @@ def sheet(con: sqlite3.Connection, n: int = 100, seed: int = 1, known: list[dict
     return out
 
 
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """The 95% Wilson score interval for k successes in n: honest at the small n of a graded bank,
+    where 37/52 is anything from 58% to 82% (review A1)."""
+    if not n:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    mid = (p + z * z / (2 * n)) / d
+    half = z * (p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5 / d
+    return round(max(0.0, mid - half), 3), round(min(1.0, mid + half), 3)
+
+
 def score(rows: list[dict], kept_field: str = "kept") -> dict:
     """Truth rates. Ungraded rows ("true": null) are counted apart and left out of every rate."""
     g = [r for r in rows if r.get("true") is not None]
@@ -108,7 +120,13 @@ def score(rows: list[dict], kept_field: str = "kept") -> dict:
 
     false_all = sum(not r["true"] for r in g)
     true_all = sum(r["true"] for r in g)
+    by_task: dict = {}
+    for r in kept:  # per function (task): did every kept claim about it hold?
+        by_task.setdefault(r.get("task"), []).append(r["true"])
+    clean = sum(all(v) for v in by_task.values())
     return {"graded": len(g), "ungraded": len(rows) - len(g),
+            "true_ci": wilson(true_all, len(g)), "kept_true_ci": wilson(sum(r["true"] for r in kept), len(kept)),
+            "tasks_kept": len(by_task), "tasks_clean": clean, "tasks_clean_ci": wilson(clean, len(by_task)),
             "true": true_all, "true_rate": rate(g),
             "kept": len(kept), "kept_true": sum(r["true"] for r in kept), "kept_true_rate": rate(kept),
             "kept_false": sum(not r["true"] for r in kept),
@@ -189,7 +207,9 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
     for task, group in sorted(ask.items()):
         verdicts, reasons = judge_claims(store, judge, [c for _, c in group], proven_ids(con, store.sha, task))
         for (r, _), v, (why, line) in zip(group, verdicts, reasons):
-            r["replay_kept"] = v is not False  # no verdict: review would not strike it
+            r["replay_kept"] = v is not False  # no verdict: review keeps it, marked unjudged (A2)
+            if v is None:
+                r["replay_unjudged"] = True
             r["replay_why"] = f"judge: {why}" if v is False else ""
             r["replay_judge_line"] = line
             r.setdefault("_sig", {})["judge"] = v
@@ -231,10 +251,15 @@ def proven_ids(con: sqlite3.Connection, sha: str, task: int) -> list[str]:
 def markdown(s: dict, title: str = "") -> str:
     def pct(x):
         return "-" if x is None else f"{100 * x:.0f}%"
+    def ci(x):
+        return f"; 95% interval {100 * x[0]:.0f} to {100 * x[1]:.0f}%" if x else ""
     lines = [f"## {title}" if title else "", "",
              f"- graded: {s['graded']} ({s['ungraded']} not graded)",
-             f"- true, all sampled claims: {s['true']}/{s['graded']} ({pct(s['true_rate'])})",
-             f"- true, claims the report keeps: {s['kept_true']}/{s['kept']} ({pct(s['kept_true_rate'])})",
+             f"- true, all sampled claims: {s['true']}/{s['graded']} ({pct(s['true_rate'])}{ci(s.get('true_ci'))})",
+             f"- true, claims the report keeps: {s['kept_true']}/{s['kept']} ({pct(s['kept_true_rate'])}"
+             f"{ci(s.get('kept_true_ci'))})",
+             f"- tasks whose kept claims are all true: {s.get('tasks_clean', 0)}/{s.get('tasks_kept', 0)}"
+             f"{' (' + ci(s.get('tasks_clean_ci'))[2:] + ')' if s.get('tasks_clean_ci') else ''}",
              f"- false claims struck: {s['false_caught']}/{s['false_total']}; "
              f"true claims struck: {s['true_lost']}/{s['true_total']}", ""]
     return "\n".join(ln for ln in lines if ln is not None)
@@ -245,7 +270,9 @@ def log_row(s: dict, label: str, model: str, binary: str, date: str | None = Non
     def pct(x):
         return "-" if x is None else f"{100 * x:.0f}%"
     date = date or _dt.date.today().isoformat()
-    return (f"| {date} | {label} | {model} | {binary} | {s['kept_true']}/{s['kept']} ({pct(s['kept_true_rate'])}) "
+    ci = s.get("kept_true_ci")
+    band = f", {100 * ci[0]:.0f}-{100 * ci[1]:.0f}%" if ci else ""
+    return (f"| {date} | {label} | {model} | {binary} | {s['kept_true']}/{s['kept']} ({pct(s['kept_true_rate'])}{band}) "
             f"| {s['kept_false']} | {s['true']}/{s['graded']} ({pct(s['true_rate'])}) "
             f"| {s['false_caught']}/{s['false_total']} | {s['true_lost']}/{s['true_total']} |")
 

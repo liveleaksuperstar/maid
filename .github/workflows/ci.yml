@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 3 * * *"  # nightly: the fuzz tests with a fresh, printed seed (docs/REVIEW-2.md T5)
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -33,3 +35,15 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y gcc-multilib clang lld llvm upx-ucl
       - run: pip install -e '.[dev]'
       - run: pytest -q tests/test_e2e.py tests/test_coverage_gaps.py tests/test_forged_names.py tests/test_blocked_deps.py tests/test_selfplay.py tests/test_rule_fixes_selfplay.py tests/test_payload.py tests/test_configs.py
+  fuzz:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    env:
+      MAID_FUZZ_SEED: random
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e '.[dev]'
+      - run: pytest -q -s tests/test_robustness.py -k fuzzed

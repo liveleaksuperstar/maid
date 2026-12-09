@@ -41,7 +41,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 from maid import accuracy  # noqa: E402
 from maid.db import get_meta  # noqa: E402
 from maid.evidence import EvidenceStore  # noqa: E402
-from maid.llm import OpenAICompatModel  # noqa: E402
+from maid.llm import ModelUnavailable, OpenAICompatModel  # noqa: E402
 from maid.validator import Validator  # noqa: E402
 from maid.verify import judge_claims  # noqa: E402
 
@@ -112,11 +112,18 @@ class Recorder(OpenAICompatModel):
 
     def __init__(self):
         super().__init__("http://127.0.0.1:9/v1")
+        self._n_ctx = None  # no server: the evidence budget is the constant, as before
         self.calls: list[list[dict]] = []
 
     def _chat(self, messages, schema, max_tokens=None, retry=True, kind="act", meta=None, purpose="author"):
         self.calls.append(messages)
-        raise KeyError("recorder")  # judge_explained turns this into no verdict
+        raise ModelUnavailable("recorder")  # stops judge_explained at the first request, the one review sends
+
+    def judge_explained(self, claims, evidence):
+        try:
+            return super().judge_explained(claims, evidence)
+        except ModelUnavailable:
+            return [(None, "", "")] * len(claims)
 
 
 def reason(row: dict) -> str:

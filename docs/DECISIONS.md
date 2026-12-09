@@ -994,6 +994,108 @@ passes maid's action schema). Loading a real model is one test, run with MAID_ML
 The reference PC's card is an RX 7600 (gfx1102, 8 GiB, as check_env.py reports it), not an
 RX 7600 XT (a 16 GB card); the docs said XT and now say RX 7600.
 
+## Second review fixes (December 2026)
+
+An independent review at 2fccb41 (item IDs below are its own) found places where maid's gate
+failed open or its recovery did not recover. Each fix has the review's probe as a test in
+tests/test_fable_review.py.
+
+- **A2, the judge fails closed.** A judge reply that cannot be read (HTTP 4xx, prose, a cut-off
+  reply, a schema break) used to keep every claim as if judged. Now the judge is asked once more
+  with half the evidence, then the claim is kept marked `unjudged` with the error as its reason.
+  An unjudged claim does not count toward "interpreted" (status.py), the report marks it and
+  counts unjudged claims in its header. Handing the review back like an outage was rejected: an
+  overflowing prompt overflows again, so the task would never finish. The judge's evidence is
+  sized from the server's context (/props n_ctx, 2 characters a token for disassembly) instead of
+  a fixed 16,000 characters, which could overflow an 8K context. With `--judge-votes`, a dispute
+  plus a non-answer used to count as support; now it is a dispute.
+- **Review marks reach the report.** The symbolic checker's `proved` and the unjudged mark are
+  set during review, after the claim was posted, and the report read only the posted claim, so a
+  real run could never grade a function "verified" (the test injected the mark by hand). The
+  approved review now carries `marks` per claim text, and the report merges them.
+- **A5, sleep units.** "Sleeps for 5 seconds" was proved for `usleep(5)`: any unit other than ms or
+  minutes also accepted the bare argument. Now a claim that names a unit is converted with the
+  callee's unit (sleep seconds, usleep microseconds, Sleep/SleepEx milliseconds) and compared
+  exactly; only a claim with no unit may mean the bare argument.
+- **R1, a review that raises.** It used to wait for its lease and be retried for ever. Now it is
+  given back at once, and after two failures on one attempt the task is Blocked with the error as
+  the reason, which the report shows next to the blocked task.
+- **R2, dead workers.** A database error while claiming ended the worker thread unnoticed. The
+  claim is now inside the loop's error handling, with backoff; after five failures in a row the
+  worker stops and says why. The coordinator restarts a dead worker thread twice; when a role has
+  open work and no live worker left, the run ends `stalled` with the reason (meta `stall_reason`,
+  the report's status line and the CLI's last lines).
+- **R3, a model that never answered.** `maid run` asks the endpoint once before seeding and stops
+  with an error when it does not answer (`--skip-model-check` starts anyway and waits as before).
+  The report header and the final lines say how many tasks were done without the model and how
+  many reviews ran without the judge.
+- **R4, the rules' own claims.** On a stripped static C++ program (4,694 functions) a rules-only run
+  stalled with 42 functions Blocked: the validator rules added for the model rejected 255 of the
+  rules' own claims. "Makes no direct calls" ignored direct calls with no name (ifunc PLT slots,
+  `call 0`), which rule 7 rightly sees; the rules now say "calls code at 0x..." for those and
+  claim no calls only when there are none. The PEB read (fs:[0x30], gs:[0x60]) is reported only in
+  PE and COFF files: glibc keeps its pointer guard at fs:[0x30]. A string too short or blank to
+  identify its line is cited by its line alone. A function the rules can only place (layout facts)
+  now passes as "accounted for"; the "needs a behaviour claim" rule applies when the model wrote a
+  claim. A rule claim the validator rejects is dropped and counted in the report header as a bug
+  in the rules. The same run now ends `complete` in 537 s with 0 rule claims rejected. A static
+  C++ and a Rust program run in tests/test_fable_review.py with MAID_SLOW=1 (minutes each).
+- **A3, rule 8 grounds.** A role is grounded only on cited lines: the line each quote is on, the
+  lines whose address the claim names, and the four lines after each (a named branch target is
+  where the work starts). Matches, verified notes, proven facts and decoded configs count whole.
+  Cipher words need a signature or xor/rotate work with distinct operands (`xor eax, eax` only
+  zeroes) in code with a backward jump. Rule 8 also covers identity claims, and five capability
+  families: keylogging, screen capture, persistence, injection into a process ("command
+  injection", a vulnerability class, is not one) and credential theft. Rule 4c grounds decimal
+  numbers that are values in the code ("returns 7", "loops 4096 times", "a threshold of 10",
+  "sleeps 600 seconds"): the number must be in the cited evidence, in decimal or hex, in the
+  callee's time unit, as a loop bound (n - 1) or element bytes, or as a shift (33 is shl 5 plus
+  an add). Counts the rules make ("holds 19 instructions") are not values and are not checked.
+  The review's probes are all rejected. Validator replay, recorded judge, on the three graded
+  banks: true claims struck 24/60, 29/71, 17/64 (before: 24, 29, 16); false claims struck 32/40,
+  25/29, 20/29 (before: 31, 25, 20); kept truth 36/44, 42/46, 47/56 (before: 36/45, 42/46, 48/57).
+- **A4, identity.** Two views of the same bytes (a function's disassembly and its CFG) counted as
+  two code records. An identity now needs a signature or knowledge-base match, or a cited verified
+  identity note; otherwise it is a hypothesis.
+- **T1 to T5, U3, hygiene.** The suite is green on Ubuntu 24.04 with gcc 13 and clang 18 as well as
+  on Arch: the RELR test accepts `__printf_chk` (Ubuntu's gcc fortifies by default), and the critic
+  test picks its claim word by task, not by address parity (clang aligns every function to 16).
+  `build/` is no longer tracked. docs/REVIEW.md (the first review, PR 2, never merged) is landed so
+  its 41 references resolve, and the second review is docs/REVIEW-2.md. The memory-safety test now
+  reads maid, maidhost and maidmlx and catches os.fork, os.exec*, os.posix_spawn*, os.spawn*,
+  os.popen, pty and multiprocessing as well as subprocess; only serve.py, procs.py and
+  maidhost/launch.py start processes, none through a shell. The fuzz tests keep their fixed seed in
+  CI; MAID_FUZZ_SEED=random draws and prints one (a nightly CI job). `maid run /missing` prints one
+  line, and commands that read a run (board, thread, evidence, report, story, feedback, payload,
+  judgebench) refuse a missing database instead of creating an empty one. README's extras and
+  accuracy numbers now match pyproject.toml and the regraded log.
+- **A1, the parts that are code.** `maid accuracy score` prints a 95% Wilson interval beside each
+  rate (the baseline's 37/52 is 58 to 82%, so most earlier differences between runs are within
+  noise), and a per-function measure: the share of tasks whose kept claims are all true (22 of 35
+  on the baseline bank). New log rows carry the interval. The rest of A1 (a graded full run at
+  HEAD, a held-out bench with a second grader, grading a sample of rule hypotheses, running
+  `compare-agents`) needs the GPU and a grader, and is for the PC.
+- **C1, how much of a function the model saw.** Each model step records which of the function's
+  instruction lines were in its prompt; the worker posts the share (seen, total) for the attempt.
+  A function whose share is under 80% is graded "partly interpreted", a fifth grade between
+  interpreted and accounted for, and the report lists each such function with its share and
+  marks the share on its heading. Splitting long functions into chunk tasks is the fuller fix and
+  is separate work.
+- **U1, MCP report paging.** `maid_report` and `maid_story` take `section` and `page`. A report
+  longer than one page (50,000 characters) comes first as its opening, its summary sections and a
+  table of every section with its size, then any section by name, page by page; a test walks every
+  section of a run and gets every byte back. Any other text result over the limit now ends with a
+  note saying how much was cut.
+- **U2, a summary page.** The report opens with a Summary: capabilities from the imports (the
+  rules' cited "which suggests" claims), anti-analysis findings, the model's main readings (the
+  rollup first, then high confidence), and what was not read. The enumerations (imports, strings,
+  regions, data) move to report-<kind>.md, linked from report.md; MCP and report.json keep
+  everything. report-model.md lists the model's claims alone, kept and struck.
+- **A key-material claim names a cipher only when it cites one.** The rules said "next to the
+  cipher constants it uses" while citing only the load and the bytes; with rule 8 on cited lines
+  that was rejected (26 times on the static C++ program, 8 on /bin/ls). It now cites the signature
+  line, and when the candidates were gathered for an RC4-like loop shape, which no record states,
+  it says "key material candidate" without the cipher word.
 ## Blind role questions, a calibrated keep threshold, reasoning before JSON (December 2026)
 
 Ideas 1, 3 and 5 of the second accuracy research pass, approved by Heather. Details and numbers in

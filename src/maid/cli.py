@@ -15,7 +15,7 @@ from .coverage import compute
 from .db import connect
 from .heuristic import HeuristicModel
 from .llm import FallbackModel, OpenAICompatModel
-from .report import write
+from .report import _model_lines, collect, write
 from .roles import ROLES
 from .worker import Worker
 
@@ -60,6 +60,11 @@ def _author_model(args):
                                  os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"),
                                  reason_first=reason)
     return FallbackModel([primary, fallback])
+
+
+def _unreachable(model) -> str | None:
+    """Why the model (or the vote wrapper's inner model) cannot be reached, or None."""
+    return model.reachable() if hasattr(model, "reachable") else None
 
 
 def _judge_model(args):
@@ -134,13 +139,22 @@ def _procs(args, db: str) -> list[list[str]]:
     return [argv + ["--name", f"function-p{i + 1}"] for i in range(n)]
 
 
+def existing_run(path: str):
+    """A run database that must already exist: commands that read a run never create an empty one
+    in its place (review U3); a mistyped --db is an error, not a report of zeros."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(2, "no such run database (run maid run first, or check --db)", path)
+    return connect(path)
+
+
 def _depth_line(report_json: str) -> str:
     """Coverage is not understanding: how deep the functions were read, and what the call graph misses."""
     with open(report_json) as f:
         rep = json.load(f)
     k = (rep.get("knowledge") or {}).get("functions") or {}
     g = rep.get("callgraph") or {}
-    out = "functions: " + ", ".join(f"{k.get(s, 0)} {s}" for s in ("verified", "interpreted", "accounted for", "unresolved"))
+    out = "functions: " + ", ".join(f"{k.get(s, 0)} {s}" for s in ("verified", "interpreted", "partly interpreted", "accounted for", "unresolved")
+                                 if s != "partly interpreted" or k.get(s))
     if g:
         out += f" | call sites with a run-time target: {g.get('unresolved', 0)}, candidates only: {g.get('candidates', 0)}"
     return out
@@ -163,6 +177,11 @@ def cmd_run(args) -> int:
             if os.path.exists(db + suffix):
                 os.remove(db + suffix)
     model = _model(args)
+    gone = None if getattr(args, "skip_model_check", False) else _unreachable(model)
+    if gone:
+        print(f"maid: the model server {gone}. Start it (maid serve MODEL), check --endpoint, or pass "
+              "--skip-model-check to start anyway and wait for it (--model-wait).", file=sys.stderr)
+        return 2
     workers = _workers(args.workers)
     single = getattr(args, "agents", "multi") == "single"
     if single:  # the baseline: one agent does every task, review is code alone (docs/AGENTS.md)
@@ -241,6 +260,10 @@ def cmd_run(args) -> int:
     cov = res.coverage
     print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
           f"| bytes {cov.bytes_done}/{cov.exec_bytes} | blocked {len(cov.blocked)}")
+    if res.status == "stalled" and coord.stall_reason:
+        print(f"stalled: {coord.stall_reason}")
+    for line in _model_lines(collect(coord.con)):
+        print(line.lstrip("- ").replace("**", ""))
     print(_depth_line(js))
     print(f"report: {md}\njson:   {js}" + (f"\nstory:  {story}" if story else ""))
     if res.status == "interrupted":
@@ -350,7 +373,7 @@ def cmd_feedback(args) -> int:
     from . import feedback
     from .db import get_meta
 
-    con = connect(args.db)
+    con = existing_run(args.db)
     feedback.ensure(con)
     if args.action == "list":
         done = feedback.applied(con)
@@ -447,7 +470,7 @@ def _feedback_kb(args, con):
 
 
 def cmd_board(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     board = Board(con)
     cols = {s: board.tasks(state=s) for s in STATES}
     for s in STATES:
@@ -463,7 +486,7 @@ def cmd_board(args) -> int:
 
 
 def cmd_thread(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     board = Board(con)
     t = board.get(args.task)
     if t is None:
@@ -574,7 +597,7 @@ def cmd_judgebench(args) -> int:
     if args.model == "heuristic":
         print("maid judgebench: name a model to judge (--model openai --endpoint ...)", file=sys.stderr)
         return 2
-    con = connect(args.db)
+    con = existing_run(args.db)
     sha = get_meta(con, "sha256")
     cases = judgebench.build(con, sha, seed=args.seed, limit=args.limit)
     judge = _judge_model(args) or _model(args)
@@ -772,7 +795,7 @@ def cmd_payload(args) -> int:
     from .db import get_meta
     from .evidence import EvidenceStore
 
-    con = connect(args.db)
+    con = existing_run(args.db)
     sha = get_meta(con, "sha256") or ""
     path = args.binary or get_meta(con, "path")
     try:
@@ -829,7 +852,7 @@ def cmd_payload(args) -> int:
 
 
 def cmd_evidence(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     sha = con.execute("SELECT v FROM meta WHERE k='sha256'").fetchone()
     from .evidence import EvidenceStore
 
@@ -855,7 +878,7 @@ def _story(con, out: str) -> str | None:
 
 
 def cmd_report(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     md, js = write(con, args.out)
     story = _story(con, args.out)
     print(md, js, *([story] if story else []))
@@ -865,7 +888,7 @@ def cmd_report(args) -> int:
 def cmd_story(args) -> int:
     from .story import write as write_story
 
-    md, js = write_story(connect(args.db), args.out)
+    md, js = write_story(existing_run(args.db), args.out)
     print(md, js)
     return 0
 
@@ -968,6 +991,8 @@ def main(argv: list[str] | None = None) -> int:
                                              "fine-tuning data (docs/FINETUNE.md); the files hold the sample's text")
         sp.add_argument("--model-wait", type=float, default=600.0,
                         help="seconds tasks wait for an unavailable model before the run goes on with the rules alone")
+        sp.add_argument("--skip-model-check", action="store_true",
+                        help="start even when the model server does not answer yet (tasks wait --model-wait)")
         sp.add_argument("--retry-blocked", action="store_true", help="with --resume: give blocked tasks another try")
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
         sp.add_argument("--blind", choices=["on", "off"], default="on",
@@ -1223,6 +1248,9 @@ def main(argv: list[str] | None = None) -> int:
     except Refused as e:
         print(f"maid: {e}", file=sys.stderr)
         return 3
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError) as e:  # one line, not a trace
+        print(f"maid: {e.filename or ''}: {e.strerror or e}", file=sys.stderr)
+        return 2
     except MemoryError:
         print(f"maid: stopped at the memory limit ({args.max_memory:g} GiB); the input is too large for it. "
               "Raise it with --max-memory if this machine has the room.", file=sys.stderr)

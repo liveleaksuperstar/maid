@@ -35,7 +35,7 @@ Three ideas shape the design:
                Coverage (coverage.py)    Verifier (verify.py) + judge model
                      │
                      ▼
-               Report (report.py): report.md, report.json, evidence/
+               Report (report.py): report.md (+ report-*.md), report.json, evidence/
                Story (story.py): story.md, story.json
 ```
 
@@ -163,7 +163,7 @@ validator.py checks each claim:
 | 2 | a cited address is inside the record's range |
 | 3 | the quote is in the record, and on the line for that address; a quote under 12 characters is a whole line or holds a name or a string, not only `mov` or `0x1` |
 | 4 | every address, `sub_XXXX`, quoted string, `name` and `name@plt` in the claim text appears in the cited records; so does a bare known symbol or capability API (`CreateRemoteThread`, `my_helper`), and any known name after "calls", "imports" or "via" |
-| 5 | an `identity` claim needs a signature hit or two code records, or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
+| 5 | an `identity` claim needs a signature or knowledge-base match (or cites a verified identity note), or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
 | 6 | bindings: "X at 0xADDR" needs X on the cited line for 0xADDR, and "calls X" needs a cited call or jump line naming X |
 | 7 | readings: a claim naming fs:[0x28] calls it the stack canary; "is not called" cites an `xrefs.to` with no references (pointers in data count); "makes no calls" cites code without calls; "the first argument (rsi)" names an ordinal its register can have |
 | 8 | grounds: a behaviour or hypothesis claim that gives code a role (prints, network, cipher, debugger check, password check, runs a command) cites the call, string or signature that shows it |
@@ -397,7 +397,7 @@ package maid never imports), only inside a memory budget, under a hard cap. See
 | Bad model reply (invalid JSON, cut off) | A cut-off reply is asked again with twice the token budget. Otherwise the step counts as a tool error and the task goes on. |
 | The machine sleeps (laptop lid) | The coordinator sees more time pass between two turns than its polling explains and extends every lease by the gap, so nothing is reaped on wake. A lease that expires while its worker is still alive gives the task its attempt back. |
 | A bug in an optional post-sweep step (junk clusters, modules, flow sites, interpreters, data objects) | That step is skipped with a comment on the sweep task; the run goes on without it, and `--resume` no longer hits it again. |
-| Worker exception | The task is given back (attempts apply) and the error goes into its thread. A verifier gives its review back at once. |
+| Worker exception | The task is given back (attempts apply) and the error goes into its thread. A verifier gives its review back at once; after two failed reviews of one attempt the task is Blocked with the error as the reason. A worker whose thread dies is restarted twice; a role with open work and no live worker ends the run `stalled`, with the reason. |
 | Worker dies silently | Its lease expires and the coordinator returns the task. |
 | Whole run killed (crash, reboot, OOM) | `maid run --resume` checks the board belongs to the same binary, returns every claim and review the dead process held, and continues. Done work stays done. `--retry-blocked` gives blocked tasks another try. |
 | Model server out of memory | Prevented by `maid serve`: a memory budget, a 512 MiB prompt cache and a per-server `MemoryMax`, so only the server can be killed. |
@@ -580,7 +580,7 @@ tests/test_memory_safety.py enforces all of this.
 | status.py | how deep each function, region and data object was read: verified, interpreted, accounted for, unresolved |
 | agentsbench.py | single agent against multi-agent: the same binary run both ways, cost and accuracy side by side |
 | callgraph.py | call and branch sites by how well their target is known: resolved, candidates, unresolved |
-| report.py | Markdown and JSON report, shared structures, checks, call ranks |
+| report.py | Markdown and JSON report: a summary page, the enumerations (imports, strings, regions, data) in their own files, a model-claims-only view, shared structures, checks, call ranks |
 | story.py | the story: verified claims told as a timeline from the entry point, tagged by what they do |
 | diff.py | diff mode: functions of two runs matched, and only what changed, cited on each side |
 | evaluate.py, fieldcheck.py | scoring against answer keys and DWARF |
@@ -588,6 +588,7 @@ tests/test_memory_safety.py enforces all of this.
 | schemacheck.py | checks each model reply against the JSON schema it was asked for |
 | gguf.py | reads a GGUF header: attention layout and tensor sizes, to size a model for `maid serve` |
 | mcp_server.py | MCP server |
+| paging.py | the report and story in sections and pages for MCP clients, never cut silently |
 | cli.py | command line |
 
 Every design decision and the measurements behind it are in [DECISIONS.md](DECISIONS.md).

@@ -11,6 +11,9 @@ function, region and data object gets exactly one status:
                   review: the validator, the scope and coverage checks, and the judge when on.
                   Review checks that the cited lines exist and fit the claim, not that the
                   reading is right;
+  partly interpreted  as interpreted, but the model's prompt held less than PARTLY of the
+                  function's instructions (a long function is cut to fit): the claims cover
+                  the part it saw (review C1);
   verified        it is interpreted, and every kept interpretive claim was also checked
                   deterministically against the code (claim["check"]["result"] == "proved",
                   written by the symbolic checker) and held.
@@ -27,7 +30,8 @@ import sqlite3
 from .db import from_db
 from .validator import INTERPRETIVE
 
-ORDER = ("verified", "interpreted", "accounted for", "unresolved")
+ORDER = ("verified", "interpreted", "partly interpreted", "accounted for", "unresolved")
+PARTLY = 0.8  # below this share of a function's instructions in the model's prompt, it read only part (C1)
 COVERING = ("junk", "library")  # tasks that cover many inventory functions at once
 
 
@@ -38,8 +42,11 @@ def proved(claim: dict) -> bool:
 
 
 def interpretive(claims: list[dict]) -> list[dict]:
-    """The model's readings of the code: claims that need judgement, written by the model."""
-    return [c for c in claims if c.get("kind") in INTERPRETIVE and c.get("by", "model") not in ("rules",)]
+    """The model's readings of the code: claims that need judgement, written by the model. A claim
+    the judge was asked about and gave no verdict on (judge == "unjudged") does not count: it passed
+    the validator only, which is what the rules' claims pass too (review A2)."""
+    return [c for c in claims if c.get("kind") in INTERPRETIVE and c.get("by", "model") not in ("rules",)
+            and c.get("judge") != "unjudged"]
 
 
 def of_task(task: dict) -> str:
@@ -49,6 +56,9 @@ def of_task(task: dict) -> str:
     mine = interpretive(task["claims"])
     if not mine:
         return "accounted for"
+    shown = task.get("shown")
+    if isinstance(shown, (int, float)) and shown < PARTLY:  # the model was shown only part of it
+        return "partly interpreted"
     return "verified" if all(proved(c) for c in mine) else "interpreted"
 
 

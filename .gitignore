@@ -9,3 +9,4 @@ maid-out/
 *.zip
 maid-bench/
 !bench/accuracy/*.db
+build/
