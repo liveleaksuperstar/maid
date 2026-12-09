@@ -84,7 +84,7 @@ def test_apple_silicon_second_server_is_in_ram_even_on_gpu(tmp_path):
 
 
 def test_vram_is_checked_on_a_discrete_card(tmp_path):
-    """P1: RX 7600 XT, 8 GiB: a 9B with a 16K context and a desktop does not fit; a 4B does."""
+    """P1: RX 7600, 8 GiB: a 9B with a 16K context and a desktop does not fit; a 4B does."""
     card = {"total": 8 * GiB, "used": int(0.6 * GiB)}
     nine = plan(model(tmp_path, 5.5), 8082, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=card)
     assert not nine.ok and "VRAM" in nine.reason

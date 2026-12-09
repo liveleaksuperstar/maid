@@ -6,7 +6,7 @@ design is the doc *Small-model RE toolkit: architecture and design*.
 ## Fixed by Heather
 
 - Python; PE, ELF and Mach-O; x86 and x86-64 only; all use cases; Qwen3.5-4B default, 9B
-  allowed; M2 MacBook and RX 7600 XT (8 GB); MCP from the start; must be memory safe.
+  allowed; M2 MacBook and RX 7600 (8 GB); MCP from the start; must be memory safe.
 
 ## Decisions taken during the build
 
@@ -41,7 +41,7 @@ design is the doc *Small-model RE toolkit: architecture and design*.
    boundaries. Fixed; 32-bit boundary recall 0.93 → 1.0.
 9. **Object files**: ELF `.o` sections all sit at address 0. Laid out like a linker would;
    relocations name call targets.
-10. **First real-model run** (Qwen3.5-9B Q4_K_M on the RX 7600 XT): claims were well cited, but
+10. **First real-model run** (Qwen3.5-9B Q4_K_M on the RX 7600): claims were well cited, but
     the model labelled format facts `identity` and concluded "looks packed" from ordinary
     entropy. Fixed the kind definitions and the triage card, and added the interpretive
     entailment judge: disputed claims are set aside rather than failing the task.
@@ -478,7 +478,7 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     headless mode refuses a sha256 mismatch instead of asking. Checked on the test program and
     on curl (see integrations/ghidra/README.md).
 
-Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600 XT, one llama-server slot):
+Real-model runs on the sample (Qwen3.5-9B Q4_K_M, RX 7600, one llama-server slot):
 
 | Run | Time | Functions | Call-graph recall | Citation validity |
 |---|---|---|---|---|
@@ -499,7 +499,7 @@ graph and citation validity; the difference is in interpretation. 4B wrote more 
 hypotheses ("likely a placeholder") and one wrong behaviour claim (the strcmp check "returns 0
 if they match"), which the 4B judge itself disputed and set aside. Its time here is CPU time
 (the GPU held the 9B server), so it says nothing about 4B speed on a GPU. Recommendation: 9B
-where it fits (RX 7600 XT), 4B on the M2 or when the GPU is shared; both are usable.
+where it fits (RX 7600), 4B on the M2 or when the GPU is shared; both are usable.
 
 ## Self-critique (end of night 1)
 
@@ -540,7 +540,7 @@ Status of the night-1 list:
    across callers and callees, no argument counts.
 5. One slot: **eased** (31, 32). Verification no longer queues behind rule claims, and the judge
    takes one call per task. The model's time per function now dominates; on stb_image (136
-   functions) that is roughly 20 s per function for the 9B on the RX 7600 XT.
+   functions) that is roughly 20 s per function for the 9B on the RX 7600.
 6. Boundaries without unwind data: unchanged.
 
 New weaknesses found tonight:
@@ -607,7 +607,7 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   with `ps`, and caps by polling resident size where systemd is absent. On Linux it reads amdgpu
   VRAM from sysfs and refuses a GPU plan that does not fit beside 0.75 GiB for the desktop. The
   estimates are unit-tested with fake inputs; the real numbers need a run on the M2 and the
-  RX 7600 XT (`maid serve … --dry-run`).
+  RX 7600 (`maid serve … --dry-run`).
 - **B1.5.** `maid judgebench` plants validator-passing false claims (algorithm, direction,
   register, returns, count) next to a run's true claims and scores the judge: catch rate per
   kind and the rate of disputed true claims. The harness is tested with an oracle and an
@@ -990,6 +990,9 @@ pages, and `maid serve` counts MLX servers as models in memory.
 Tested without a Mac: the HTTP side through maid's own client, the memory plan, and the token mask
 with the real llguidance and a small trained tokenizer on random logits (every finished reply
 passes maid's action schema). Loading a real model is one test, run with MAID_MLX_MODEL set.
+
+The reference PC's card is an RX 7600 (gfx1102, 8 GiB, as check_env.py reports it), not an
+RX 7600 XT (a 16 GB card); the docs said XT and now say RX 7600.
 
 ## Open items
 

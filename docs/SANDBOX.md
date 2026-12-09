@@ -158,7 +158,7 @@ the hardware is built and every escape drill passes on it (phase 1 gate below).
 
 | Asset | Where it lives | Why it matters |
 |---|---|---|
-| Heather's daily PC (RX 7600 XT) | home LAN | runs maid and the model, holds Claude and GitHub sign-ins, personal files |
+| Heather's daily PC (RX 7600) | home LAN | runs maid and the model, holds Claude and GitHub sign-ins, personal files |
 | The M2 MacBook and other home devices | home LAN | personal data, same network |
 | The home network and the internet beyond it | router | a sample that reaches it can spread, call home, or attack others in Heather's name |
 | maid's evidence and reports | maid PC | wrong evidence means wrong conclusions; a planted trace could mislead the model |
@@ -187,7 +187,7 @@ the hardware is built and every escape drill passes on it (phase 1 gate below).
 ## The layers at a glance
 
 ```
-  maid PC (daily PC, RX 7600 XT)                  │   detonation host (separate, disposable)
+  maid PC (daily PC, RX 7600)                  │   detonation host (separate, disposable)
   ────────────────────────────────                │   ───────────────────────────────────────
                                                   │
   maid ──job spec──► diode IN (fiber, TX only) ───┼──► job receiver (caps, schema) ──► CAPE
@@ -294,7 +294,7 @@ so the VM gets as few as possible.
 - **No shared folders, no clipboard, no drag and drop.** Samples enter the guest the way CAPE
   delivers them (through its agent over the isolated network) and results leave the same way.
 - **No passthrough of any real device.** A passed-through device gives the guest DMA, and the
-  RX 7600 XT is on another machine anyway.
+  RX 7600 is on another machine anyway.
 - The display is reached only through a local UNIX socket, never a TCP VNC port.
 
 ### Confining QEMU itself
@@ -476,7 +476,7 @@ itself dies or loses power, the detonation host loses power too.
 ## Single-host mode: when there is no spare machine
 
 Everything above assumes a separate, cheap detonation machine. This section is the fallback
-when there is none, so samples have to run on Heather's main PC (the one with the RX 7600 XT).
+when there is none, so samples have to run on Heather's main PC (the one with the RX 7600).
 It keeps as many of the nets as one machine allows, but it is **meaningfully weaker** than the
 separate-machine design, and maid treats it that way: it is off by default, needs an explicit
 opt-in, and refuses the riskiest samples outright.
@@ -510,7 +510,7 @@ holds nothing and cannot reach anything.
 | L0 physical | dedicated, disposable box, radios removed | same PC as daily use. A **dedicated SSD** for the analysis OS. Network cable **unplugged** during analysis boots; Wi-Fi and Bluetooth hard-blocked (`rfkill`, and disabled in firmware setup; removed if the card is an M.2 module and Heather is willing) |
 | L1 host OS | minimal Linux, nothing of value | minimal Linux on its own drive, nothing of value. **Root filesystem is read-only and verified (dm-verity)**, so nothing written by an escape survives a reboot; scratch space is encrypted with a random key made at boot and forgotten at power-off |
 | Daily data | on another machine | on the same machine, on a LUKS-encrypted daily disk whose key is **never** typed or stored in the analysis OS. The analysis OS does not mount it, and the pre-flight check refuses to run if it is unlocked |
-| L2 hypervisor | KVM + QEMU (seccomp, sVirt, own user, no devices) or Firecracker + jailer | identical. No GPU passthrough (the RX 7600 XT stays with the host and the guest gets a basic emulated display); minimal device model; no shared folders, clipboard or agents beyond CAPE's |
+| L2 hypervisor | KVM + QEMU (seccomp, sVirt, own user, no devices) or Firecracker + jailer | identical. No GPU passthrough (the RX 7600 stays with the host and the guest gets a basic emulated display); minimal device model; no shared folders, clipboard or agents beyond CAPE's |
 | L3 guest | golden image, throwaway overlay | identical |
 | L4 network | three egress blocks incl. separate firewall box and no cable | VMs live in a **network namespace** with only the isolated bridge and the INetSim sinkhole; nftables default drop in the namespace and on the host; **no cable plugged in**. Two blocks (host firewall, absent cable) instead of three |
 | L5 diodes | fiber, one way by physics | **exchange partition** on the analysis SSD, written as a raw tar stream with no filesystem, so the daily OS reads bytes in user space and its kernel never parses attacker-written filesystem structures. One way by procedure, not by physics |
@@ -889,7 +889,7 @@ Rough figures for used or cheap hardware; prices vary.
 | *Single-host mode only:* a second SSD for the analysis OS | keeps the analysis OS off the daily disk | 30 to 60 |
 | *Single-host mode, optional:* Raspberry Pi Pico and a relay module | heartbeat watchdog that cuts power | 10 to 15 |
 
-The daily PC with the RX 7600 XT keeps doing what it does now: running maid and the model. It
+The daily PC with the RX 7600 keeps doing what it does now: running maid and the model. It
 only ever receives results through diode OUT.
 
 ## Sources
