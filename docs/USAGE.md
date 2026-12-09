@@ -15,7 +15,8 @@ maid serve     start a local llama-server if it fits in memory, under a memory c
 maid mcp       serve maid's tools over MCP (stdio)
 ```
 
-`maid <command> --help` prints the same options.
+`maid <command> --help` prints the same options, `maid --version` the version. A new user may
+prefer the walk-through in [TUTORIAL.md](TUTORIAL.md).
 
 `maid --max-memory GIB <command>` caps maid's own process (default 4 GiB, or
 `$MAID_MAX_MEMORY`; 0 for no limit). A file that would need more stops maid with an error
