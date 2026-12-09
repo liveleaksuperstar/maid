@@ -1,9 +1,11 @@
 """Model backends.
 
 `OpenAICompatModel` talks to any OpenAI-compatible endpoint (llama.cpp `llama-server`,
-vLLM, SGLang) and constrains every reply to a JSON schema, so a claim without an
-evidence ID from the live store cannot be generated. Thinking is turned off for
-these short structured steps (see the design doc's "Thinking mode").
+maid's own MLX server `maidmlx` on Apple Silicon, vLLM, SGLang) and constrains every reply to a
+JSON schema, so a claim without an evidence ID from the live store cannot be generated. The
+reply is checked against the schema again here (schemacheck.py), because not every server
+enforces it. Thinking is turned off for these short structured steps (see the design doc's
+"Thinking mode").
 
 `HeuristicModel` (in heuristic.py) needs no model at all: it writes claims by reading
 the same evidence text a model would see. It is the offline baseline and test double.
@@ -19,6 +21,7 @@ from typing import Any, Protocol
 
 import requests
 
+from . import schemacheck
 from .authority import UNTRUSTED_NOTE, fence
 
 
@@ -134,8 +137,8 @@ class OpenAICompatModel:
         api_key: str | None = None,
         timeout: float = 600,  # a single-slot local server queues requests from all workers
         temperature: float = 0.2,
-        max_tokens: int = 2048,
-        seed: int = 1,  # sent with every request and recorded in the pin, so a run can be repeated (M2.4)  # four claims with quoted cites can pass 1024 (three cut-off replies on stb_image)
+        max_tokens: int = 2048,  # four claims with quoted cites can pass 1024 (three cut-off replies on stb_image)
+        seed: int = 1,  # sent with every request and recorded in the pin, so a run can be repeated (M2.4)
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -153,25 +156,22 @@ class OpenAICompatModel:
         if api_key:
             self.session.headers["Authorization"] = f"Bearer {api_key}"
 
+    def _root(self) -> str:
+        return self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+
     def props(self) -> dict | None:
-        """The server's /props (llama-server): model file, build, defaults; None when it has none."""
-        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+        """The server's /props (llama-server, maidmlx): model file, build, defaults; None when it has none."""
         try:
-            r = self.session.get(root + "/props", timeout=5, allow_redirects=False)
+            r = self.session.get(self._root() + "/props", timeout=5, allow_redirects=False)
             out = r.json() if r.ok else None
         except (requests.RequestException, ValueError):
             return None
         return out if isinstance(out, dict) else None
 
     def slots(self) -> int | None:
-        """Parallel request slots the server offers (llama-server /props), or None if unknown."""
-        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
-        try:
-            r = self.session.get(root + "/props", timeout=5, allow_redirects=False)
-            n = r.json().get("total_slots") if r.ok else None
-        except (requests.RequestException, ValueError, AttributeError):
-            return None
-        return n if isinstance(n, int) and 0 < n <= 64 else None
+        """Parallel request slots the server offers (/props), or None if unknown."""
+        n = (self.props() or {}).get("total_slots")
+        return n if isinstance(n, int) and not isinstance(n, bool) and 0 < n <= 64 else None
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
               kind: str = "act", meta: dict | None = None, purpose: str = "author") -> dict:
@@ -203,6 +203,9 @@ class OpenAICompatModel:
             raise ModelError(f"model call failed: {e}") from e
         if not isinstance(out, dict):
             raise ModelError("model reply is not a JSON object")
+        problem = schemacheck.check(out, schema)
+        if problem:  # a server that ignores response_format (mlx_lm.server, Ollama's MLX engine) gets here
+            raise ModelError(f"model reply breaks the schema: {problem[:200]}")
         record(kind, messages, schema, out, {"model": self.model, "seed": self.seed, **(meta or {})})
         return out
 

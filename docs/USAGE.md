@@ -13,7 +13,7 @@ maid compare-agents  one agent against the multi-agent default: accuracy and inf
 maid evidence  print one evidence record (reopen a citation)
 maid payload   write the payloads a run decoded to files (for a separate maid run)
 maid report    regenerate report.md and report.json
-maid serve     start a local llama-server if it fits in memory, under a memory cap
+maid serve     start a local model server (llama-server, or MLX on a Mac) if it fits in memory, under a cap
 maid mcp       serve maid's tools over MCP (stdio)
 ```
 
@@ -285,16 +285,18 @@ process when it stops): a run killed outright loses its count.
 
 ## maid serve
 
-Starts llama-server only if it fits in memory, and caps it so a runaway server is the only
+Starts a model server only if it fits in memory, and caps it so a runaway server is the only
 process the kernel can kill. See [MODELS.md](MODELS.md).
 
 ```bash
 maid serve MODEL.gguf [--port 8080] [--gpu | --cpu] [--ctx 16384] [--cache-ram 512]
                       [--server PATH] [--allow-second] [--dry-run] [-- extra llama-server args]
+maid serve MODEL_DIR --engine mlx [--port 8080] [--ctx 16384] [--allow-second] [--dry-run]
 ```
 
 | Option | Meaning |
 |---|---|
+| `--engine llama\|mlx` | `llama` (default): llama.cpp's llama-server with a GGUF file. `mlx`: maid's own MLX server (`python -m maidmlx`) with an MLX model folder, on Apple Silicon only; it enforces the JSON schema like llama-server (`pip install 'maid[mlx]'`) |
 | `--gpu` (default) | all layers on the GPU (`-ngl 99`) |
 | `--cpu` | weights in system RAM (`-ngl 0`), counted against the budget |
 | `--ctx N` | context size (default 16384; maid's prompts are about 8K tokens) |

@@ -376,8 +376,11 @@ whose every dependency is Blocked becomes Blocked itself.
 llm.py talks to any OpenAI-compatible server with JSON-schema constrained output and thinking
 turned off. Transient failures (connection refused, timeout, 5xx such as a server still
 loading) are retried, then reported as `ModelUnavailable`. `FallbackModel` tries a second
-server while the first is down. `maid serve` (serve.py) starts llama-server only inside a
-memory budget, under a hard cap. See [MODELS.md](MODELS.md).
+server while the first is down. Every reply is checked against the schema it was asked for
+(schemacheck.py), because some servers accept `response_format` and ignore it. `maid serve`
+(serve.py) starts llama-server, or on Apple Silicon maid's MLX server (`src/maidmlx/`, a separate
+package maid never imports), only inside a memory budget, under a hard cap. See
+[MODELS.md](MODELS.md).
 
 ## Error recovery
 
@@ -573,7 +576,8 @@ tests/test_memory_safety.py enforces all of this.
 | story.py | the story: verified claims told as a timeline from the entry point, tagged by what they do |
 | diff.py | diff mode: functions of two runs matched, and only what changed, cited on each side |
 | evaluate.py, fieldcheck.py | scoring against answer keys and DWARF |
-| serve.py | memory-safe llama-server launcher |
+| serve.py | memory-safe model-server launcher: llama-server, or maidmlx on Apple Silicon |
+| schemacheck.py | checks each model reply against the JSON schema it was asked for |
 | gguf.py | reads a GGUF header: attention layout and tensor sizes, to size a model for `maid serve` |
 | mcp_server.py | MCP server |
 | cli.py | command line |

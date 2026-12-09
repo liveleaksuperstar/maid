@@ -7,6 +7,21 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## [Unreleased]
 
+### Added
+
+- `maid serve --engine mlx`: maid's own MLX server for Apple Silicon (`python -m maidmlx`,
+  `pip install 'maid[mlx]'`), with JSON-schema constrained output through llguidance, under the
+  same memory budget and cap as llama-server.
+
+### Changed
+
+- Every model reply is checked against the JSON schema it was asked for (schemacheck.py); one
+  that breaks it is a bad reply, as one that does not parse already was. Servers that accept
+  `response_format` and ignore it (mlx_lm.server, Ollama's MLX engine) no longer slip
+  wrong-shaped replies through.
+- `maid serve` on macOS counts running MLX servers as models in memory.
+- The pin records an MLX model's backend, quantisation and a hash over its folder.
+
 ## [0.1.0] - unreleased draft
 
 The first release. Static analysis only: maid never runs the file it analyses.

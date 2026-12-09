@@ -968,6 +968,29 @@ linear order, or a global's initial value, is often not the value on the real pa
 entries are other functions are tail calls (`kind = calls`), not switches, so their targets stay
 functions. See docs/JUMPTABLES.md.
 
+## MLX backend and reply schema checks (December 2026)
+
+maid can serve its model with MLX on Apple Silicon (`maid serve MODEL_DIR --engine mlx`). mlx_lm's
+own server was not used: it ignores `response_format` (ml-explore/mlx-lm issue 1007), as does
+Ollama's MLX engine (ollama issue 17933), so a 4B would answer in free text. maidmlx is a small
+OpenAI-compatible server in its own package and process (`python -m maidmlx`): mlx_lm loads the
+model, and llguidance (Rust) masks every token the JSON schema does not allow. It takes the mask as
+bytes (`compute_bitmask`), never a raw pointer. maid never imports MLX; the extra `maid[mlx]`
+installs it on Apple Silicon only. The memory plan is llama-server's on a Mac (weights from the
+safetensors, KV cache from config.json counting only full-attention layers), and the cap is also
+passed to MLX as its memory limit. One slot, loopback only, main thread only (MLX streams belong
+to the thread that made them).
+
+Every reply is now also checked against its schema in maid (schemacheck.py, pure Python, only the
+keywords maid uses; an unknown keyword raises so a schema is never half-checked). A reply that
+breaks it is a ModelError, like one that does not parse. On macOS the memory cap reads top's MEM
+(physical footprint) as well as the resident size, because Metal buffers need not be resident
+pages, and `maid serve` counts MLX servers as models in memory.
+
+Tested without a Mac: the HTTP side through maid's own client, the memory plan, and the token mask
+with the real llguidance and a small trained tokenizer on random logits (every finished reply
+passes maid's action schema). Loading a real model is one test, run with MAID_MLX_MODEL set.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

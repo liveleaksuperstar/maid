@@ -856,7 +856,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def model_opts(sp):
         sp.add_argument("--model", choices=["heuristic", "openai"], default="heuristic",
-                        help="heuristic: offline, no LLM. openai: any OpenAI-compatible server (llama-server)")
+                        help="heuristic: offline, no LLM. openai: any OpenAI-compatible server (llama-server, "
+                             "maid serve --engine mlx)")
         sp.add_argument("--endpoint", default=os.environ.get("MAID_ENDPOINT", "http://127.0.0.1:8080/v1"))
         sp.add_argument("--model-name", default=os.environ.get("MAID_MODEL", "qwen3.5-4b"))
         sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
@@ -1076,8 +1077,11 @@ def main(argv: list[str] | None = None) -> int:
     model_opts(df)
     df.set_defaults(fn=cmd_diff)
 
-    sv = sub.add_parser("serve", help="start a local llama-server if it fits in memory, under a memory cap")
-    sv.add_argument("model", help="GGUF file")
+    sv = sub.add_parser("serve", help="start a local model server if it fits in memory, under a memory cap")
+    sv.add_argument("model", help="GGUF file (llama-server), or MLX model folder (--engine mlx)")
+    sv.add_argument("--engine", choices=["llama", "mlx"], default="llama",
+                    help="llama: llama.cpp's llama-server (default). mlx: maid's MLX server on Apple Silicon, "
+                         "with the same JSON-schema enforcement (pip install 'maid[mlx]')")
     sv.add_argument("--port", type=int, default=8080)
     where = sv.add_mutually_exclusive_group()
     where.add_argument("--gpu", dest="gpu", action="store_true", default=True, help="all layers on the GPU (default)")
@@ -1090,7 +1094,7 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--dry-run", action="store_true", help="print the plan and command, start nothing")
     sv.add_argument("extra", nargs="*", help="more llama-server arguments, after --")
     sv.set_defaults(fn=lambda a: __import__("maid.serve").serve.serve(
-        a.model, a.port, a.gpu, a.ctx, a.cache_ram, a.server, a.allow_second, a.dry_run, a.extra))
+        a.model, a.port, a.gpu, a.ctx, a.cache_ram, a.server, a.allow_second, a.dry_run, a.extra, a.engine))
 
     from .authority import USER_ONLY
     gr = sub.add_parser("grant", help="allow one use of a user-only action (asks on this terminal)")
@@ -1113,7 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
         from .llm import RECORD_ENV
         os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)
     from .authority import Refused
-    if args.cmd != "serve":  # llama-server, started by serve, would inherit the limit
+    if args.cmd != "serve":  # the model server, started by serve, would inherit the limit
         limit_memory(args.max_memory)
     try:
         return args.fn(args)
