@@ -98,6 +98,26 @@ def loss_on(model, ex: dict, device) -> tuple:
     return loss, acc
 
 
+def sdpa_probe(torch) -> None:
+    """Turn off fused attention kernels that do not run on this card (a torch built against another
+    aotriton than the one installed fails with 'device kernel image is invalid'), so a long run
+    uses math attention instead of crashing at its first full-attention layer."""
+    import torch.nn.functional as F
+    q = torch.randn(1, 2, 64, 64, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    for name, off in (("efficient", torch.backends.cuda.enable_mem_efficient_sdp),
+                      ("flash", torch.backends.cuda.enable_flash_sdp)):
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+        backend = SDPBackend.EFFICIENT_ATTENTION if name == "efficient" else SDPBackend.FLASH_ATTENTION
+        try:
+            with sdpa_kernel(backend):
+                F.scaled_dot_product_attention(q, q, q, is_causal=True).sum().backward()
+            torch.cuda.synchronize()
+        except Exception as e:  # noqa: BLE001
+            off(False)
+            print(f"{name} attention kernel does not run here ({str(e).splitlines()[0][:100]}); "
+                  "using the others (math attention needs much more memory: see --max-len)", flush=True)
+
+
 def main(argv=None) -> int:
     # ROCm: memory-efficient attention on RDNA3 (gfx110X) is behind this flag; without it SDPA falls back
     # to math attention, whose 16 x T x T scores take ~1.6 GB at 7K tokens per full-attention layer
@@ -134,6 +154,8 @@ def main(argv=None) -> int:
     torch.manual_seed(a.seed)
     device = torch.device("cuda" if (a.device == "auto" and torch.cuda.is_available()) or a.device == "cuda"
                           else "cpu")
+    if device.type == "cuda":
+        sdpa_probe(torch)
     kinds = set(a.kinds.split(","))
     tok = AutoTokenizer.from_pretrained(a.model)
     train_x = load_examples(os.path.join(a.data, "train.jsonl"), kinds, a.max_examples, a.seed)
@@ -168,8 +190,10 @@ def main(argv=None) -> int:
         p.requires_grad_(False)
     model.config.use_cache = False
     # non-reentrant checkpointing and no input gradients: layers below the lowest adapter keep no graph
-    ckpt = getattr(model, "activation_checkpointing_enable", None) or model.gradient_checkpointing_enable
-    ckpt(gradient_checkpointing_kwargs={"use_reentrant": False})
+    if hasattr(model, "activation_checkpointing_enable"):  # transformers >= 5.2x; the old name is deprecated
+        model.activation_checkpointing_enable(activation_checkpointing_kwargs={"use_reentrant": False})
+    else:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     targets = modules(model, a.top_layers)
     cfg = LoraConfig(r=a.rank, lora_alpha=a.alpha, lora_dropout=a.dropout, target_modules=targets,
                      bias="none", task_type="CAUSAL_LM")
