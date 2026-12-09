@@ -58,7 +58,7 @@ def encode(tok, x: dict, max_len: int) -> dict | None:
     r = tok(reply, add_special_tokens=False)["input_ids"]
     if len(p) + len(r) > max_len:
         return None
-    return {"ids": p + r, "start": len(p), "kind": x["kind"], "program": x.get("program")}
+    return {"ids": p + r, "start": len(p), "kind": x["kind"], "program": x.get("source") or x.get("program")}
 
 
 def modules(model, top: int) -> list[str]:
