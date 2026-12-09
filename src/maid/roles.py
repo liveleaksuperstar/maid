@@ -2,7 +2,7 @@
 think"), then lets the model add tool calls and write claims ("the model routes and summarises").
 
     triage    : triage, rollup
-    disasm    : sweep, region
+    disasm    : sweep, region, junk, library
     strings   : strings, imports
     function  : func, flow, vm, module, special
     verify    : every task in Review (see verify.py)
@@ -202,6 +202,12 @@ KINDS: dict[str, KindSpec] = {
         lambda tools, t: [tools.junk_view(t["lo"], t["hi"])],
         ("junk.view", "disasm.range", "xrefs.to"),
     ),
+    "library": KindSpec(
+        lambda t: (f"Describe the {t['payload'].get('count')} Go runtime and standard-library functions at "
+                   f"[{_hx(t['lo'])}, {_hx(t['hi'])}), named by the binary's pclntab."),
+        lambda tools, t: [tools.lib_view(t["lo"], t["hi"])],
+        ("lib.view", "xrefs.to"),
+    ),
     "data": KindSpec(
         lambda t: (f"Describe the data object data_{t['lo']:x} at [{_hx(t['lo'])}, {_hx(t['hi'])}): which functions "
                    "read, write or take its address, and what "
@@ -283,7 +289,7 @@ def _rollup_gather(tools: Tools, t: dict) -> list[str]:
 
 ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
-    "disasm": ("sweep", "region", "junk"),
+    "disasm": ("sweep", "region", "junk", "library"),
     "strings": ("strings", "imports", "data"),
     "function": ("func", "flow", "vm", "module", "special"),
     "verify": (),

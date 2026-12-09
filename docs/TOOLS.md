@@ -12,6 +12,7 @@ schema, and MCP clients call them with `maid_tool`. Addresses are `0x` hex strin
 | `imports.list` | none | imported functions with their PLT stub or import slot, and exports, with totals |
 | `func.list` | none | the inventory: every function (start, end, size, section, how it was found) and every non-function region, with totals |
 | `junk.view` | `start`, `end` | the functions in a range, one line each with instruction count, share of arithmetic, share of large immediates and whether it touches imports or strings, then a summary line and the callers outside the range |
+| `lib.view` | `start`, `end` | the Go runtime and standard-library functions in a range, by their pclntab names: functions per package, one line per function (at most 400), a summary line, and the program's own functions that call into them |
 | `strings.find` | `section`, `page` | printable strings with addresses, paged |
 | `disasm.range` | `start`, `end` | disassembly, paged. Calls, references and jumps are annotated with names (`<sub_401000>`, `<strcmp@plt>`, `<sig:AES_SBOX>`), strings, function-pointer tables and virtual-call candidates |
 | `cfg.view` | `addr` | the function containing addr as basic blocks, each ending in its branch condition ("if (eax != 0) goto B3 at 0x... else B2 at 0x..."), switch tables included |
@@ -33,7 +34,7 @@ Records written by maid itself, not callable by a model:
 | `rules.proven` | worker | the claims the rules proved for a task, so the model can cite what it builds on |
 | `note.write` | verifier | a task's approved claims, cited by callers and the rollup |
 | `func.decompile` | `--decompiled` | a decompiler's C for one function (Ghidra export) |
-| `kb.match` | func gather, when a knowledge base exists | knowledge-base entries this function matches, with both similarity scores; written only when both views reach 0.75 (an abstention writes nothing) |
+| `kb.match` | func gather, when a knowledge base exists | knowledge-base entries this function matches, with both similarity scores; written only when both views reach 0.75 (an abstention writes nothing). Also lists the analyst's verdicts on matching functions (`analyst marked WRONG on a matching function in <sha>: ...`, `maid feedback`); a claim naming a KB label the analyst marked wrong there is not offered. A record with only verdict lines does not back an identity claim |
 
 ## Magic values in file.layout
 

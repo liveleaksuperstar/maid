@@ -782,6 +782,39 @@ Fixes from the independent review, by item ID. Each landed as its own pull reque
   misreading `lea`, shifts and `setcc` or by arguing with facts the rules had proven. More notes
   (sums, setcc, decimals, VM handlers), a hex/decimal check in the validator, the task's proven
   facts shown to the judge, and `--judge-votes` (strike only when every answer disputes).
+- **Analyst verdicts.** Claims have IDs; the analyst marks them right or wrong, or corrects
+  them, from Ghidra (Tools > maid > Mark claim writes a verdict file), the command line, or MCP
+  (queued only). Applying is the user-only action `analyst-verdict`, confirmed on the terminal,
+  because a verdict changes the report, the ledger and what the knowledge base tells later runs.
+  Verdicts are evidence records, so a correction is a cited claim; wrong ones are refuted in the
+  ledger; on functions they are kept against the KB fingerprints, where a later run on a
+  matching function sees them and a wrong one stops the KB offering that name; and they are
+  accuracy grades (`maid feedback export`). Verdict text never comes from parsed comments.
+
+- **Story report and diff mode.** Both restate verified claims and add none, so neither needs the
+  validator again or a model: the story orders claims along the verified call graph and the
+  claims' addresses, and the diff pairs functions by rules and compares claims with addresses
+  masked and names mapped across. A model-written narrative was left out on purpose: a 4B summary
+  of a story would be new, unverified text. Diff mode matches by rules in the BinDiff order
+  (identical code, names, call-graph neighbours, then similarity) because it needs no training
+  data and explains each match; each citation carries its side and is checked against that
+  side's records before the diff is written.
+
+- **Go runtime and standard library (Lumma bench).** On a 2,482-function Go loader the 4B got
+  through 171 functions in 30 minutes, most of them runtime code, and the ChaCha20 trait was
+  scored on Go's runtime random generator (`internal/chacha8rand`). Go names already came from
+  the pclntab; now each name also gets its size (functions run to the next entry, so a pointer
+  into a function's tail no longer splits it), and `golib.py` says which are runtime, standard
+  library (first path element of a `go list std` package, or `golang.org/x/`), compiler-generated
+  or runtime assembly. The program's own packages (`main`, and its module path from the build
+  info) never are; third-party packages stay ordinary functions, since an author may have
+  written them. Runs of library functions become rules-only `library` tasks (`lib.view`); on a
+  stripped hello-world-sized Go program that is 1 function task and 6 library tasks instead of
+  some 2,200 function tasks. `maid bench` ignores claims about library code (from PR #31), and
+  traits marked `"evidence": "code"` (ChaCha20, Base64/XOR) need a claim from a code task that
+  cites an instruction, plus a claim in the same task showing data being worked on (a loop, an
+  XOR, a decode): a constant in a string table or data dump alone no longer scores.
+  Not done yet: knowledge-base and signature matches as library labels for C and C++ binaries.
 
 - **Payload decryption without running the sample.** Loaders keep their second stage encrypted
   in a resource, the overlay or a data blob, and their C2 addresses behind a decode loop.

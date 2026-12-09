@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from . import __version__, apihash, cfg, cipherref, configx, emulate, flow, glosses, payload, stackstr, vm
+from . import __version__, apihash, cfg, cipherref, configx, emulate, flow, glosses, golib, payload, stackstr, vm
 from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
@@ -19,6 +19,7 @@ PAGE_INSNS = 64
 PAGE_STRINGS = 200
 MAX_DATA = 256
 MAX_SPAN = 64 * 1024  # bytes one disasm.range or junk.view call may cover (docs/REVIEW.md S5)
+MAX_LIB = 400  # functions one lib.view lists (the coordinator makes library tasks no larger)
 
 HEX = {"type": "string", "pattern": "^0x[0-9a-f]{1,16}$"}
 TOOL_SPECS: dict[str, dict] = {
@@ -27,6 +28,12 @@ TOOL_SPECS: dict[str, dict] = {
     "imports.list": {"type": "object", "properties": {}, "additionalProperties": False},
     "func.list": {"type": "object", "properties": {}, "additionalProperties": False},
     "junk.view": {
+        "type": "object",
+        "properties": {"start": HEX, "end": HEX},
+        "required": ["start", "end"],
+        "additionalProperties": False,
+    },
+    "lib.view": {
         "type": "object",
         "properties": {"start": HEX, "end": HEX},
         "required": ["start", "end"],
@@ -133,6 +140,8 @@ class Tools:
                 raise ToolError(f"span {end - start:#x} is over {MAX_SPAN:#x} bytes: narrow the range")
         if name == "junk.view":
             return [self.junk_view(_hex_arg(args, "start"), _hex_arg(args, "end"))]
+        if name == "lib.view":
+            return [self.lib_view(_hex_arg(args, "start"), _hex_arg(args, "end"))]
         if name == "strings.find":
             sec = args.get("section")
             page = args.get("page", 0)
@@ -196,6 +205,12 @@ class Tools:
         if go:  # Go writes its version into every binary: names the toolchain even when stripped
             lines.append(f"toolchain: Go {go[1]} (build info at file offset {go[0]:#x})")
             result["toolchain"] = f"Go {go[1]}"
+        if getattr(b, "go_functions", 0):  # pclntab names: Go runtime and standard library vs the program's own
+            lines.append(f"go functions: {b.go_functions} named by the pclntab, {len(b.go_library)} of them "
+                         "Go runtime or standard library")
+            result["go_functions"], result["go_library"] = b.go_functions, len(b.go_library)
+        for m in b.go_modules:
+            lines.append(f"go module: {m}")
         return self.store.put("bin.info", VERSION, {}, "\n".join(lines), result)
 
     def file_layout(self) -> str:
@@ -267,6 +282,37 @@ class Tools:
             lines.append(f"called from outside by {c}")
         result = {"functions": sorted(inside), "callers_outside": callers}
         return self.store.put("junk.view", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}"}, "\n".join(lines),
+                              result, start, end)
+
+    def lib_view(self, start: int, end: int) -> str:
+        """The Go runtime and standard-library functions in [start, end), by the names the pclntab
+        gives them: one line per package, then one per function, then a summary line. Nothing is
+        decoded, so a span of any size is cheap; at most MAX_LIB functions are listed."""
+        funcs = [f for f in inventory(self.b) if f.kind == "func" and start <= f.lo and f.hi <= end
+                 and f.lo in self.b.go_library]
+        if not funcs:
+            raise ToolError(f"no Go library functions in [{start:#x}, {end:#x})")
+        pkgs: dict[str, int] = {}
+        for f in funcs:
+            p = ("(compiler-generated)" if f.name.startswith(golib.GENERATED)
+                 else golib.package(f.name) or "(runtime assembly)")
+            pkgs[p] = pkgs.get(p, 0) + 1
+        lines = [f"; {len(funcs)} Go runtime and standard-library functions in [{start:#x}, {end:#x}), "
+                 "named by the pclntab"]
+        for p, n in sorted(pkgs.items(), key=lambda kv: -kv[1]):
+            lines.append(f"package {p} functions={n}")
+        for f in funcs[:MAX_LIB]:
+            lines.append(f"func {f.name} start={f.lo:#x} size={f.hi - f.lo}")
+        if len(funcs) > MAX_LIB:
+            lines.append(f"... {len(funcs) - MAX_LIB} more")
+        callers = sorted({owner for f in funcs for owner in self._callers_outside(f.lo, start, end)
+                          if not golib.is_library(owner, self.b.go_modules, bare=True)})
+        lines.append(f"library functions={len(funcs)} start={start:#x} end={end:#x} packages={len(pkgs)} "
+                     f"source=pclntab callers_outside={len(callers)}")
+        for c in callers[:12]:
+            lines.append(f"called from the program's own code by {c}")
+        result = {"functions": [f.lo for f in funcs], "packages": pkgs, "callers_outside": callers}
+        return self.store.put("lib.view", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}"}, "\n".join(lines),
                               result, start, end)
 
     def _callers_outside(self, addr: int, start: int, end: int) -> list[str]:
@@ -441,7 +487,8 @@ class Tools:
         if desc is None:
             return None
         found, _best = kb.lookup(con, desc)
-        if not found:
+        notes = kb.verdicts(con, desc)  # what the analyst said about a matching function (feedback.py)
+        if not found and not notes:
             return None
         n = con.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
         lines = [f"; knowledge base: {len(found)} match(es) for [{lo:#x}, {hi:#x}), both views >= {kb.THRESHOLD}"]
@@ -449,8 +496,15 @@ class Tools:
             lib = " ".join(x for x in (m["library"], m["version"]) if x)
             lines.append(f"match {m['label']}" + (f" from {lib}" if lib else "")
                          + f" code={m['code']:.2f} profile={m['profile']:.2f} source={m['source']}")
+        for v in notes:
+            why = f" (why: {v['why']})" if v["why"] else ""
+            sha = str(v["provenance"].get("sha256", ""))[:12]
+            where = f"a matching function in {sha or 'another binary'}"
+            lines.append(f"analyst wrote, about {where}: {v['text']}" if v["verdict"] == "note" else
+                         f"analyst marked {v['verdict'].upper()} on {where}: {v['text']}{why}")
         return self.store.put("kb.match", VERSION, {"start": f"{lo:#x}", "end": f"{hi:#x}", "kb_entries": n},
-                              "\n".join(lines), found, lo, hi)
+                              "\n".join(lines), found + [{"analyst": v["verdict"], "text": v["text"]} for v in notes],
+                              lo, hi)
 
     def data_read(self, addr: int, size: int) -> str:
         buf = self.b.read(addr, min(size, MAX_DATA))
