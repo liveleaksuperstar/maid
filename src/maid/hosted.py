@@ -287,6 +287,8 @@ class HostedModel(OpenAICompatModel):
         """None when the provider answers for this key and model; else why not, without the key."""
         try:
             c = self.client()
+            if getattr(self, "chatgpt", False):  # the flow's model list has its own shape; a token is enough
+                return None
             c.with_options(timeout=15, max_retries=1).models.retrieve(self.model)
         except ModelUnavailable as e:
             return str(e)
@@ -341,8 +343,13 @@ class HostedModel(OpenAICompatModel):
         return out
 
     def _count_hosted(self, purpose: str, info: dict, seconds: float) -> None:
-        p = price_of(self.model)
+        p = None if info.get("plan") else price_of(self.model)
         cost = None
+        if info.get("plan"):  # Sign in with ChatGPT: the user's plan pays, not API credit
+            self.usage.add(purpose, info["prompt"], info["completion"], seconds,
+                           cached_tokens=info["cache_read"], refusals=int(info.get("refusal") is not None),
+                           fallbacks=0, plan_calls=1)
+            return
         if p:
             fresh = info["prompt"] - info["cache_read"] - info["cache_write"]
             cost = (fresh * p[0] + info["completion"] * p[1] + info["cache_read"] * p[2]
@@ -357,6 +364,12 @@ class HostedModel(OpenAICompatModel):
         raise NotImplementedError
 
 
+def saved_key(provider: str) -> str | None:
+    """A key saved by `maid login` (credentials.py), used only when the environment has none."""
+    from . import credentials
+    return credentials.api_key(provider)[0]
+
+
 def _n(v) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
 
@@ -368,7 +381,7 @@ class AnthropicModel(HostedModel):
 
     def _make_client(self):
         sdk = self._sdk()
-        key = os.environ.get(self.key_env)
+        key = os.environ.get(self.key_env) or saved_key(self.provider)
         kw: dict = {"max_retries": SDK_RETRIES, "timeout": self.timeout}
         if key:
             kw["api_key"] = key
@@ -402,29 +415,114 @@ class AnthropicModel(HostedModel):
         return text, "length" if stop == "max_tokens" else "stop", info
 
 
+PLAIN_HINT = ("Reply with one JSON object only, no prose and no code fence. It must validate against this "
+              "JSON schema: ")
+
+
+def _schema_refused(e: Exception) -> bool:
+    """A 400 that names the structured-output parameter (the ChatGPT flow may not take it)."""
+    msg = str(getattr(e, "message", "") or e).lower()
+    return any(w in msg for w in ("text.format", "json_schema", "response_format", "structured"))
+
+
+def _json_object(text: str) -> str:
+    """The JSON object in a reply asked for in words: a code fence or a line around it is dropped."""
+    t = (text or "").strip()
+    if t.startswith("```"):
+        t = t.split("\n", 1)[1] if "\n" in t else ""
+        t = t.rsplit("```", 1)[0]
+    i, j = t.find("{"), t.rfind("}")
+    return t[i:j + 1] if 0 <= i < j else t
+
+
 class OpenAIModel(HostedModel):
     """OpenAI through the Responses API, with strict JSON schema output and store=false."""
 
     provider = "openai"
 
+    chatgpt = False  # this model draws on a ChatGPT plan through Sign in with ChatGPT (chatgpt_login.py)
+    plain = False  # the flow refused maid's JSON schema: ask in words, schemacheck still enforces it
+
     def _make_client(self):
+        """An API key ($OPENAI_API_KEY, then one saved by `maid login openai`) wins; without one, a
+        saved Sign in with ChatGPT is used."""
         sdk = self._sdk()
-        key = os.environ.get(self.key_env)
+        key = os.environ.get(self.key_env) or saved_key(self.provider)
+        if not key and not self._custom_base:
+            from . import chatgpt_login
+            try:
+                key = chatgpt_login.access_token()
+            except chatgpt_login.SignInError as e:
+                raise ModelUnavailable(str(e)) from None
+            self.chatgpt = bool(key)
+            self._token = key
         if not key:
-            raise ModelUnavailable(f"--provider openai needs {self.key_env} in the environment")
+            raise ModelUnavailable(f"--provider openai needs {self.key_env} in the environment, a key "
+                                   "saved with `maid login openai`, or `maid login openai --chatgpt`")
         kw: dict = {"api_key": key, "max_retries": SDK_RETRIES, "timeout": self.timeout}
         if self._custom_base:
             kw["base_url"] = self.base_url
         return sdk.OpenAI(**kw)
 
-    def _call(self, messages, schema, max_tokens):
+    def client(self):
+        """A ChatGPT access token lasts about an hour: a run longer than that gets a renewed one."""
+        if self._client is not None and self.chatgpt:
+            from . import chatgpt_login
+            try:
+                tok = chatgpt_login.access_token()
+            except chatgpt_login.SignInError as e:
+                raise ModelUnavailable(str(e)) from None
+            if tok != getattr(self, "_token", None):
+                self._client = None
+        return super().client()
+
+    def _request(self, messages, schema, max_tokens) -> dict:
         system, msgs = _split_system(messages)
         kw: dict = {"model": self.model, "input": msgs, "max_output_tokens": max_tokens, "store": False,
                     "reasoning": {"effort": self.effort if self.effort in ("low", "medium", "high") else "high"},
                     "text": {"format": {"type": "json_schema", "name": "step", "strict": True, "schema": schema}}}
         if system:
             kw["instructions"] = system
-        r = self.client().responses.create(**kw)
+        if self.chatgpt:  # what the ChatGPT flow requires: streamed, unstored, no output cap
+            kw.pop("max_output_tokens")
+            kw["stream"] = True
+        if self.plain:  # no schema enforcement on the server: the schema goes in the words instead
+            kw.pop("text")
+            kw["instructions"] = (system + "\n\n" if system else "") + PLAIN_HINT + json.dumps(schema)
+        return kw
+
+    def _create(self, kw: dict):
+        c = self.client().responses
+        if not kw.get("stream"):
+            return c.create(**kw)
+        final = None
+        for ev in c.create(**kw):  # the last event carries the whole response
+            t = getattr(ev, "type", "")
+            if t in ("response.completed", "response.incomplete", "response.failed"):
+                final = getattr(ev, "response", None)
+            elif t == "error":
+                raise ModelError(f"openai stream error: {getattr(ev, 'message', '') or getattr(ev, 'code', '')}")
+        if final is None:
+            raise ModelUnavailable("openai stream ended without a response")
+        if getattr(final, "status", None) == "failed":
+            code = getattr(getattr(final, "error", None), "code", "") or ""
+            if code.startswith("subscription_sharing_usage"):
+                raise ModelUnavailable(f"your ChatGPT plan's usage for maid is used up or unavailable ({code}); "
+                                       "wait for it to reset, or use an API key")
+            raise ModelError(f"openai response failed: {code or 'no code'}")
+        return final
+
+    def _call(self, messages, schema, max_tokens):
+        self.client()  # sets self.chatgpt before the request is shaped
+        kw = self._request(messages, schema, max_tokens)
+        try:
+            r = self._create(kw)
+        except Exception as e:  # noqa: BLE001
+            if not (self.chatgpt and not self.plain and getattr(e, "status_code", None) == 400
+                    and _schema_refused(e)):
+                raise
+            self.plain = True  # once for this model: the flow does not take text.format
+            r = self._create(self._request(messages, schema, max_tokens))
         u = getattr(r, "usage", None)
         cached = _n(getattr(getattr(u, "input_tokens_details", None), "cached_tokens", 0))
         info = {"prompt": _n(getattr(u, "input_tokens", 0)), "completion": _n(getattr(u, "output_tokens", 0)),
@@ -439,6 +537,10 @@ class OpenAIModel(HostedModel):
                     text += getattr(part, "text", "") or ""
                 elif t == "refusal":
                     refusal = getattr(part, "refusal", None) or "refusal"
+        if self.plain:
+            text = _json_object(text)
+        if self.chatgpt:
+            info["plan"] = True
         if refusal is not None and not text:
             info["refusal"] = str(refusal)[:80]
             return "", "refusal", info
@@ -473,7 +575,7 @@ def default_endpoint(provider: str) -> str | None:
 def cost_line(usage: dict) -> str | None:
     """One line for a report: calls, tokens and dollars over every role and purpose that ran on a hosted
     model; None when nothing did."""
-    calls = toks = cached = refusals = fallbacks = unpriced = 0
+    calls = toks = cached = refusals = fallbacks = unpriced = plan = 0
     cost, hosted = 0.0, False
     for by_purpose in (usage or {}).values():
         for u in (by_purpose or {}).values():
@@ -486,6 +588,7 @@ def cost_line(usage: dict) -> str | None:
             refusals += u.get("refusals", 0)
             fallbacks += u.get("fallbacks", 0)
             unpriced += u.get("unpriced_calls", 0)
+            plan += u.get("plan_calls", 0)
             cost += u.get("cost_usd", 0.0)
     if not hosted:
         return None
@@ -493,6 +596,8 @@ def cost_line(usage: dict) -> str | None:
            f"about ${cost:,.2f} at list prices of {PRICES_AS_OF}")
     if unpriced:
         out += f" ({unpriced:,} calls to a model with no price in maid's table are not in that sum)"
+    if plan:
+        out += f" ({plan:,} calls drew on your ChatGPT plan through Sign in with ChatGPT, not on API credit)"
     if refusals or fallbacks:
         out += f"; {refusals} declined by the provider, {fallbacks} answered by its fallback model"
     return out

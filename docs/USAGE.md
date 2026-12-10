@@ -89,6 +89,51 @@ These apply to `run`, `eval` and `worker`.
 | `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
 | `--skip-model-check` | start even when the model server does not answer; without it `maid run` checks the endpoint once and stops with an error |
 
+## maid login, maid logout
+
+```bash
+maid login anthropic            # paste a key (hidden); saved to ~/.config/maid/credentials.json, mode 0600
+maid login openai --key-stdin   # read it from standard input
+maid login anthropic --console  # how to sign in to a Claude Console account (you run Anthropic's `ant auth login`)
+maid login openai --chatgpt     # Sign in with ChatGPT in the browser (uses your ChatGPT plan)
+maid login --status             # which key or sign-in maid would use (keys shown as ...last4)
+maid logout openai
+```
+
+The environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) always wins over a saved key; if one is set,
+`maid login` offers to save it. `--no-check` skips asking the provider whether it accepts the key.
+A credentials file other users can read is refused. Claude subscription (Free, Pro, Max) sign-in is
+not offered: Anthropic does not allow third-party tools to use it.
+
+**Sign in with ChatGPT** (`--chatgpt`) is OpenAI's flow for open-source apps that run locally (a
+preview in December 2026). It opens the browser, you approve maid, and `--provider openai` then
+draws on your ChatGPT plan instead of API credit; the report counts those calls apart and gives
+them no dollar cost. An API key, if set, wins. Tokens sit in the same 0600 file, are renewed
+before they expire, and `maid logout openai` revokes them at OpenAI (`--chatgpt` or `--key` removes
+only one). If the flow refuses maid's strict reply format, maid asks for JSON in words instead and
+its own schema check still rejects any reply that breaks the format.
+
+## maid frontier
+
+```bash
+maid frontier --estimate-only           # what it would run and cost; sends nothing
+maid frontier                           # every arm that has a credential; asks before spending
+maid frontier --arms claude,local+claude --programs combo --yes-spend-up-to 10   # unattended
+```
+
+The frontier baseline (a hosted model writes and judges every claim: arms `claude`, `gpt`) and the
+big-model pass (the local 9B writes the claims, a hosted model writes the whole-program summary:
+`local+claude`, `local+gpt`), next to the local model alone (`local`, on `--local-endpoint`). It
+runs only maid's own test programs: the four held-out programs (built from bench/heldout) and
+combo. It takes no file argument, so nothing else can be sent. It prints an estimate per arm
+(scaled from a measured local run, within about 2x) and asks before anything is sent; hosted runs
+stop once the cost passes `--max-usd` (default: the high estimate). Results go to
+`maid-frontier/<arm>/<program>/` and `maid-frontier/summary.md`: combo is graded at once against its
+answer key, the held-out claims go to `claims.jsonl` for grading by hand with the arm names hidden.
+Unattended runs need `maid grant remote-endpoint --for URL` per provider and `maid grant
+big-model-pass` first.
+
+
 Environment: `MAID_API_KEY`, `MAID_JUDGE_API_KEY` and `MAID_FALLBACK_API_KEY` are sent as
 bearer tokens; `MAID_JUDGE_ENDPOINT`, `MAID_JUDGE_MODEL`, `MAID_FALLBACK_ENDPOINT` and
 `MAID_FALLBACK_MODEL` set the matching options.

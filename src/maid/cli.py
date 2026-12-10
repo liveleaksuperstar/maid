@@ -23,6 +23,9 @@ from .worker import Worker
 _ALLOWED: set[str] = set()  # remote endpoints the user already allowed in this process: ask once each
 
 
+_SYNTH_ALLOWED: set[str] = set()
+
+
 def _allow_remote(flag: str, url: str | None) -> None:
     from .authority import is_local, require_user
     if url and url not in _ALLOWED and not is_local(url):
@@ -50,7 +53,7 @@ def resolve_providers(args) -> None:
     judge named by --judge-endpoint is a local server, and one named only by --judge-model-name runs
     on the author's provider."""
     from .hosted import HOSTED, default_endpoint
-    if not hasattr(args, "provider"):
+    if not hasattr(args, "judge_provider"):  # a command without model options (login has its own provider)
         return
     hosted = args.provider in HOSTED
     if args.model is None:
@@ -133,8 +136,10 @@ def _synth_model(args):
     if not getattr(args, "synth_endpoint", None):
         return None
     from .authority import require_user
-    require_user("big-model-pass", f"--synth-endpoint {args.synth_endpoint} --synth-model-name "
-                                   f"{args.synth_model_name or args.model_name}")
+    what = f"--synth-endpoint {args.synth_endpoint} --synth-model-name {args.synth_model_name or args.model_name}"
+    if what not in _SYNTH_ALLOWED:  # once per process, like _ALLOWED (maid frontier runs several)
+        require_user("big-model-pass", what)
+        _SYNTH_ALLOWED.add(what)
     from .hosted import make_model
     sp = getattr(args, "synth_provider", None) or "local"
     return make_model(sp, args.synth_model_name or (args.model_name if sp == getattr(args, "provider", "local")
@@ -1090,6 +1095,99 @@ def _run_for_diff(path: str, out: str, args) -> str | None:
     return db if rc in (0, 1) and os.path.exists(db) else None
 
 
+def cmd_login(args) -> int:
+    """Save an API key for a hosted provider, sign in with the provider's own tool, or show status."""
+    import getpass
+    import shutil
+
+    from . import credentials
+    from .credentials import ENV
+    if args.status or not args.provider:
+        for prov, env in ENV.items():
+            key, where = credentials.api_key(prov)
+            line = f"{prov}: " + (f"API key {credentials.mask(key)} from {where}" if key else "no API key")
+            if prov == "anthropic" and not key:
+                line += "; Console sign-in: " + ("run `ant auth status`" if shutil.which("ant") else "ant CLI not installed")
+            if prov == "openai":
+                from .chatgpt_login import status as chatgpt_status
+                st = chatgpt_status()
+                line += "; " + (st + (" (unused while an API key is set)" if key else "") if st else "not signed in with ChatGPT")
+            print(line)
+        print(f"saved keys: {credentials.path()} (0600; the environment always wins)")
+        return 0
+    prov, env = args.provider, ENV[args.provider]
+    if args.console:
+        if prov != "anthropic":
+            print("maid login: --console is for anthropic (a Claude Console sign-in)", file=sys.stderr)
+            return 2
+        if not shutil.which("ant"):
+            print("maid login: install Anthropic's CLI first (https://platform.claude.com/docs/en/manage-claude/"
+                  "authentication), then run `maid login anthropic --console` again. maid never sees the token: "
+                  "the Anthropic SDK finds it by itself.", file=sys.stderr)
+            return 2
+        # maid starts no other program (tests/test_memory_safety.py), so the user runs Anthropic's own CLI
+        print("run `ant auth login` in this terminal; the Anthropic SDK then finds the Console sign-in by "
+              "itself and maid never sees the token. Check it with `ant auth status`.")
+        return 0
+    if args.chatgpt:
+        if prov != "openai":
+            print("maid login: --chatgpt is for openai (Sign in with ChatGPT)", file=sys.stderr)
+            return 2
+        from . import chatgpt_login
+        try:
+            rec = chatgpt_login.sign_in()
+        except chatgpt_login.SignInError as e:
+            print(f"maid login: {e}", file=sys.stderr)
+            return 1
+        print(f"signed in with ChatGPT as {(rec.get('account') or {}).get('email') or 'your account'}; tokens saved "
+              f"to {credentials.path()} (0600). maid uses it for --provider openai when no API key is set.")
+        if credentials.api_key("openai")[0]:
+            print("note: an OpenAI API key is also set, and an API key wins; `maid logout openai --key` removes "
+                  "the saved one")
+        return 0
+    if os.environ.get(env) and not args.key_stdin:
+        ans = input(f"${env} is set in this shell. Save it for maid in {credentials.path()}? [y/N] ")
+        if ans.strip().lower() not in ("y", "yes"):
+            print("not saved; maid uses $" + env + " while it is set")
+            return 0
+        key = os.environ[env]
+    elif args.key_stdin:
+        key = sys.stdin.readline().strip()
+    else:
+        key = getpass.getpass(f"{prov} API key (input hidden): ").strip()
+    if not key:
+        print("maid login: no key given; nothing saved", file=sys.stderr)
+        return 2
+    credentials.set_entry(prov, "api_key", key)
+    print(f"saved {prov} key {credentials.mask(key)} to {credentials.path()}")
+    if not args.no_check:
+        from .hosted import make_model
+        why = make_model(prov).reachable()
+        print(f"check: {why}" if why else f"check: {prov} accepts the key")
+        return 1 if why else 0
+    return 0
+
+
+def cmd_logout(args) -> int:
+    """Remove what maid login saved. openai: the API key and the ChatGPT sign-in (revoked at OpenAI)
+    unless --key or --chatgpt names one; the host id stays, so a later sign-in is the same machine."""
+    from . import credentials
+    if args.provider == "openai":
+        if not args.key:
+            from .chatgpt_login import sign_out
+            print(sign_out())
+        if not args.chatgpt:
+            had = credentials.get_entry("openai", "api_key") is not None
+            if had:
+                credentials.set_entry("openai", "api_key", None)
+            print(f"{'removed the saved' if had else 'no saved'} openai API key in {credentials.path()}")
+        return 0
+    had = credentials.forget(args.provider)
+    print(f"{'removed' if had else 'nothing saved for'} {args.provider} in {credentials.path()}")
+    print("a Console sign-in made with `ant auth login` stays until `ant auth logout`")
+    return 0
+
+
 def cmd_diff(args) -> int:
     from .diff import write as write_diff
 
@@ -1442,6 +1540,23 @@ def main(argv: list[str] | None = None) -> int:
     from .sandbox.cli import add_parser as add_sandbox
     add_sandbox(sub)
 
+    lg = sub.add_parser("login", help="save an API key for a hosted provider, or sign in (keys stay in a 0600 file)")
+    lg.add_argument("provider", nargs="?", choices=["anthropic", "openai"])
+    lg.add_argument("--status", action="store_true", help="show which keys and sign-ins maid would use")
+    lg.add_argument("--console", action="store_true", help="anthropic: sign in to a Claude Console account with "
+                                                           "Anthropic's own CLI (`ant auth login`, which you run) instead of a key")
+    lg.add_argument("--chatgpt", action="store_true", help="openai: Sign in with ChatGPT in the browser (OpenAI's "
+                                                           "flow for local open-source apps; uses your ChatGPT plan)")
+    lg.add_argument("--key-stdin", action="store_true", help="read the key from standard input (scripts)")
+    lg.add_argument("--no-check", action="store_true", help="save without asking the provider whether it accepts the key")
+    lg.set_defaults(fn=cmd_login)
+    lo = sub.add_parser("logout", help="remove what maid login saved for a provider")
+    lo.add_argument("provider", choices=["anthropic", "openai"])
+    lo.add_argument("--key", action="store_true", help="openai: remove only the saved API key")
+    lo.add_argument("--chatgpt", action="store_true", help="openai: remove only the ChatGPT sign-in (revoked at OpenAI)")
+    lo.set_defaults(fn=cmd_logout)
+    from .frontier import add_parser as add_frontier
+    add_frontier(sub)
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 
