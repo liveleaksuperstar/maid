@@ -65,6 +65,10 @@ CALL_LINE_RE = re.compile(r"^(0x[0-9a-fA-F]+): (?:call|jmp|goto|if \()|\bcall\b|
 
 
 CANARY_WORDS_RE = re.compile(r"(?i)canary|stack[- ]protector|stack[- ]smashing|stack[- ]cookie|security cookie")
+# the canary is compiler hardening: graded false on the combo banks when called anti-analysis or the
+# program's own defensive programming (3 of 11 false whole-program claims kept, 4B and 9B alike)
+CANARY_AS_ANTI_RE = re.compile(r"(?i)anti-?(?:analysis|debug\w*|reversing|tamper\w*)|\bevasion\b|\bevad\w+|"
+                               r"defensive programming|\bobfuscat\w+")
 NOT_CALLED_RE = re.compile(r"(?i)\b(?:is|are|was) (?:not|never) (?:called|referenced|used|invoked)\b|"
                            r"\bnot (?:called|referenced|invoked) by any\b|\bno (?:callers|references|xrefs)\b|"
                            r"\bnothing (?:calls|references) (?:it|this)\b|\b(?:is )?dead code\b|\bunreferenced\b")
@@ -389,6 +393,9 @@ class Validator:
         if CANARY_RE.search(text) and not CANARY_WORDS_RE.search(text):
             errors.append("fs:[0x28] (gs:[0x14] on 32-bit) is the stack-protector canary the compiler inserts, not "
                           "input, a threshold or program data: call it the stack canary or leave it out")
+        if CANARY_WORDS_RE.search(text) and CANARY_AS_ANTI_RE.search(text):
+            errors.append("the stack canary is hardening the compiler inserts, not anti-analysis, evasion or the "
+                          "program's own defensive code: leave it out of that claim")
         for h, d in HEX_DEC_RE.findall(text) + [(h, d) for d, h in DEC_HEX_RE.findall(text)]:
             v, said = int(h, 16), int(d.replace(",", ""))
             # a conversion gone wrong is near the right value ("0x258 (400 seconds)"); a far one is

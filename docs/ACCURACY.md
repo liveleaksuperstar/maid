@@ -468,6 +468,35 @@ rule's "stalls analysis" as a timing role; both fixed). The two writer-side chan
 list's effect on what the writer says need a GPU run and a newly graded sample (see the GPU runs
 in docs/DECISIONS.md, "Purpose claims").
 
+## Iteration 7: an abstaining judge (experimental, off)
+
+Over 370 hand-graded 4B claims the judge's keep or strike separated true from false only weakly
+(AUROC 0.65), and the claims it struck were 53% true: most strikes said the claim "goes beyond the
+evidence", which is as often a true claim the cited lines do not spell out as a false one. With
+`MAID_JUDGE_ABSTAIN=1` the judge answers one of three verdicts instead of a yes or no: supported,
+contradicted (it must point to the line that disagrees), or not shown. Only "contradicted" strikes; a
+"not shown" claim stays, marked unjudged with the reason "abstained: ...", as a claim the judge could
+not answer always has. Computed checks (symbolic, blind role questions, rule 8, the role list) strike
+as before. Measure it with replays on the graded banks (the two arms are paired claim by
+claim) before it becomes a default; the job is accuracy-owner/abstain/job-abstain-replay-9b.sh.
+
+Whole-program claims are the weakest kind. Pooled over every hand-graded bank and round so far
+(2026-12-10), rollup claims were 26 of 37 kept true (70%) against 498 of 597 (83%) for function
+claims, and the gate barely moved them (raw 44 of 64, 69%). Two of their recurring mistakes were
+the rules' own doing or plainly checkable, both seen on the combo banks only: the import rule said
+`ptrace` "suggests writing into other processes" (3 of 3 such kept claims false: it is
+PTRACE_TRACEME, a debugger check), now "process tracing (a debugger check, or reading and writing
+another process)"; and the stack canary called anti-analysis or defensive programming (3 kept
+false), now rejected by rule 7.
+
+Automatic grading of real programs (`bench/accuracy/autograde.py`, the key bench/corpus derives from
+the unstripped build) cannot stand in for hand grading on its own. On the two size banks, against
+their hand grades: 9B, it decided 35 of 100 claims and agreed on 33 of 35 (94%), but found none of
+the 11 false claims; 4B, it decided 17 of 100, agreed on 14 of 17, and found none of 30 false. Its
+"true" is right 97% (9B) and 88% (4B) of the time, so it is used to pre-grade: the rest is graded by
+hand, and a slice of its "true" verdicts is re-checked by hand every round. A kept-truth rate from
+auto verdicts alone would be inflated, since the grader confirms and almost never refutes.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader

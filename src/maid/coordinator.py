@@ -431,6 +431,8 @@ class Coordinator:
             with tx(self.con):
                 set_meta(self.con, "elapsed", f"{time.time() - start:.1f}")
                 set_meta(self.con, "status", status)
+                set_meta(self.con, "model_answers", str(self.outage.answers))
+                set_meta(self.con, "rules_only_tasks", str(self.outage.rules_only))
                 if status == "stalled":
                     set_meta(self.con, "stall_reason", self.stall_reason or "only blocked work remains")
                 record_usage(self.con, {"author": usage_of(self.model), "judge": usage_of(self.judge_model),

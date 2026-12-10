@@ -82,6 +82,8 @@ class Outage:
         self.since: float | None = None
         self.last_probe = 0.0
         self.lock = threading.Lock()
+        self.answers = 0  # model calls that came back: 0 at the end of a run means the rules wrote it all
+        self.rules_only = 0  # tasks marked done without the model while degraded
 
     def failed(self) -> None:
         with self.lock:
@@ -91,6 +93,12 @@ class Outage:
     def ok(self) -> None:
         with self.lock:
             self.since = None
+
+    def answered(self) -> None:
+        """The author model replied for a task (a review that never asked the judge does not count)."""
+        with self.lock:
+            self.since = None
+            self.answers += 1
 
     @property
     def down(self) -> bool:
@@ -314,12 +322,14 @@ class Worker(threading.Thread):
         if not self.outage.skip_model():
             try:
                 res = run_agent(ctx, model, validator, heartbeat=beat)
-                self.outage.ok()
+                self.outage.answered()
                 return res
             except ModelUnavailable:
                 self.outage.failed()
                 if not self.outage.degraded():
                     raise
+        with self.outage.lock:
+            self.outage.rules_only += 1
         board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "degraded": "model unavailable",
                                                       "text": "done by the rules alone; the model was unavailable"})
         return AgentResult()

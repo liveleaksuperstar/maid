@@ -332,6 +332,12 @@ def cmd_run(args) -> int:
     if res.status == "interrupted":
         print("interrupted: the report covers the work verified so far; --resume continues the run")
         return 130
+    if coord.outage.rules_only and not coord.outage.answers:
+        # the run went on degraded and the model never once answered: the report holds the rules' facts
+        # only. Say so loudly and exit 3, so a script measuring the model does not take it for a result.
+        print(f"model never answered: {coord.outage.rules_only} task(s) were done by the rules alone; "
+              "check the server and run again with --resume", file=sys.stderr)
+        return 3
     return 0 if res.status == "complete" else 1
 
 
