@@ -1,0 +1,29 @@
+status: complete in 325.3s | functions 17/17 | bytes 1300/1300 | blocked 0
+functions: 0 verified, 8 interpreted, 9 accounted for, 0 unresolved | call sites with a run-time target: 4, candidates only: 0
+report: maid-eval/heldout/9b/tok/report.md
+json:   maid-eval/heldout/9b/tok/report.json
+story:  maid-eval/heldout/9b/tok/story.md
+{
+  "functions_true": 16,
+  "functions_found": 17,
+  "boundary_precision": 0.9412,
+  "boundary_recall": 1.0,
+  "exact_ranges": 1.0,
+  "call_edges_true": 4,
+  "call_edges_found": 4,
+  "call_graph_recall": 1.0,
+  "claims_accepted": 200,
+  "claims_rejected": 2,
+  "claims_dropped": 3,
+  "citation_validity": 0.9901,
+  "model_claims_accepted": 32,
+  "model_claims_rejected": 2,
+  "model_quote_validity": 0.9412,
+  "model_steps": 46,
+  "reworked_tasks": 0,
+  "elapsed_s": null
+}
+
+real	5m25.456s
+user	0m1.785s
+sys	0m0.202s

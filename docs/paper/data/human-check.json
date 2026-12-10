@@ -1,0 +1,256 @@
+{
+ "date": "2026-12-10",
+ "grader_a": "Opus (thread grades)",
+ "grader_b": "Heather (human, from C source)",
+ "n": 30,
+ "agree": 30,
+ "kappa": 1.0,
+ "agree_wilson95": [
+  0.886,
+  1.0
+ ],
+ "logic_level_only": 9,
+ "note": "T*/F* = Heather's verdict at the logic level; register or address details unverified from source",
+ "items": [
+  {
+   "i": 1,
+   "program": "tok",
+   "n": 4,
+   "kept": false,
+   "my_true": true,
+   "heather": "T"
+  },
+  {
+   "i": 2,
+   "program": "kvstore",
+   "n": 15,
+   "kept": true,
+   "my_true": true,
+   "heather": "T*"
+  },
+  {
+   "i": 3,
+   "program": "beacon",
+   "n": 27,
+   "kept": false,
+   "my_true": true,
+   "heather": "T"
+  },
+  {
+   "i": 4,
+   "program": "kvstore",
+   "n": 16,
+   "kept": true,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 5,
+   "program": "kvstore",
+   "n": 13,
+   "kept": false,
+   "my_true": true,
+   "heather": "T"
+  },
+  {
+   "i": 6,
+   "program": "tok",
+   "n": 28,
+   "kept": true,
+   "my_true": true,
+   "heather": "T*"
+  },
+  {
+   "i": 7,
+   "program": "kvstore",
+   "n": 18,
+   "kept": true,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 8,
+   "program": "beacon",
+   "n": 20,
+   "kept": true,
+   "my_true": true,
+   "heather": "T*"
+  },
+  {
+   "i": 9,
+   "program": "rle",
+   "n": 2,
+   "kept": true,
+   "my_true": true,
+   "heather": "T*"
+  },
+  {
+   "i": 10,
+   "program": "beacon",
+   "n": 19,
+   "kept": true,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 11,
+   "program": "rle",
+   "n": 21,
+   "kept": false,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 12,
+   "program": "kvstore",
+   "n": 23,
+   "kept": true,
+   "my_true": true,
+   "heather": "T*"
+  },
+  {
+   "i": 13,
+   "program": "kvstore",
+   "n": 11,
+   "kept": true,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 14,
+   "program": "rle",
+   "n": 12,
+   "kept": true,
+   "my_true": true,
+   "heather": "T"
+  },
+  {
+   "i": 15,
+   "program": "tok",
+   "n": 9,
+   "kept": true,
+   "my_true": true,
+   "heather": "T*"
+  },
+  {
+   "i": 16,
+   "program": "rle",
+   "n": 9,
+   "kept": true,
+   "my_true": true,
+   "heather": "T"
+  },
+  {
+   "i": 17,
+   "program": "rle",
+   "n": 19,
+   "kept": true,
+   "my_true": true,
+   "heather": "T"
+  },
+  {
+   "i": 18,
+   "program": "kvstore",
+   "n": 8,
+   "kept": false,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 19,
+   "program": "tok",
+   "n": 16,
+   "kept": false,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 20,
+   "program": "tok",
+   "n": 6,
+   "kept": false,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 21,
+   "program": "kvstore",
+   "n": 26,
+   "kept": true,
+   "my_true": false,
+   "heather": "F*"
+  },
+  {
+   "i": 22,
+   "program": "beacon",
+   "n": 22,
+   "kept": true,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 23,
+   "program": "kvstore",
+   "n": 17,
+   "kept": false,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 24,
+   "program": "tok",
+   "n": 12,
+   "kept": false,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 25,
+   "program": "beacon",
+   "n": 21,
+   "kept": true,
+   "my_true": true,
+   "heather": "T"
+  },
+  {
+   "i": 26,
+   "program": "tok",
+   "n": 1,
+   "kept": false,
+   "my_true": false,
+   "heather": "F"
+  },
+  {
+   "i": 27,
+   "program": "beacon",
+   "n": 10,
+   "kept": true,
+   "my_true": true,
+   "heather": "T*"
+  },
+  {
+   "i": 28,
+   "program": "beacon",
+   "n": 13,
+   "kept": true,
+   "my_true": true,
+   "heather": "T"
+  },
+  {
+   "i": 29,
+   "program": "beacon",
+   "n": 3,
+   "kept": true,
+   "my_true": true,
+   "heather": "T*"
+  },
+  {
+   "i": 30,
+   "program": "tok",
+   "n": 10,
+   "kept": true,
+   "my_true": false,
+   "heather": "F"
+  }
+ ]
+}
