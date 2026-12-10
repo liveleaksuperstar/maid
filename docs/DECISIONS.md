@@ -1286,7 +1286,12 @@ validator.py at the same time; the role list lives in its own module so the two 
    `bench/selfplay/selfplay.py` takes `--runs NAME` (one folder per arm of an A/B run) and
    `run --decompile`, and `grade` prints a "role claims" line, for the held-out measurement below.
 
-GPU runs this needs (Heather's PC; nothing here was run on a model):
+7. **Result of the held-out A/B (2026-12-10): keep the role list, leave voting and pseudo-C off.**
+   Kept claims true: pre 83%, role list 92%, + votes 87%, + pseudo-C 87%, both 88% (ACCURACY.md,
+   iteration 6). Only the role list helped; the other two cost more and did not. They stay as
+   options for a larger model or a later graded run.
+
+GPU runs planned (done 2026-12-10 except the hand-graded combo run):
 
 - **Held-out A/B on self-play programs.** `selfplay.py gen --out ~/sp-purpose --n 15 --builds 1
   --start 500` (seeds the fine-tune corpus did not use), then `run ~/sp-purpose --runs ARM -- --model
