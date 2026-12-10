@@ -1,0 +1,29 @@
+status: complete in 1158.4s | functions 43/43 | bytes 2720/2720 | blocked 0
+functions: 0 verified, 25 interpreted, 18 accounted for, 0 unresolved | call sites with a run-time target: 3, candidates only: 1
+report: maid-eval/calib/reason/run/report.md
+json:   maid-eval/calib/reason/run/report.json
+story:  maid-eval/calib/reason/run/story.md
+{
+  "functions_true": 42,
+  "functions_found": 43,
+  "boundary_precision": 0.9767,
+  "boundary_recall": 1.0,
+  "exact_ranges": 1.0,
+  "call_edges_true": 33,
+  "call_edges_found": 33,
+  "call_graph_recall": 1.0,
+  "claims_accepted": 539,
+  "claims_rejected": 9,
+  "claims_dropped": 26,
+  "citation_validity": 0.9836,
+  "model_claims_accepted": 87,
+  "model_claims_rejected": 9,
+  "model_quote_validity": 0.9062,
+  "model_steps": 132,
+  "reworked_tasks": 0,
+  "elapsed_s": null
+}
+
+real	19m18.617s
+user	0m4.916s
+sys	0m0.451s

@@ -406,6 +406,32 @@ sees fewer wrong statements (8 against 33 in the samples) and also far fewer rig
 against 67). Which report is better depends on what a wrong statement costs the analyst,
 and that is a choice the tool should expose and not make silently.
 
+\subsection{Two further experiments}
+\label{sec:more}
+
+\textbf{Reasoning before JSON.} Schema-constrained output is reported to hurt small-model
+reasoning~\cite{tam}, so we let the 4B author reason in plain text and convert to JSON in a
+second call, against a control run of the same commit. Kept truth did not move: 57/64 (89\%,
+interval 81--96\%) for the control and 48/55 (87\%, 78--96\%) with reasoning first, a
+difference of $-2$ points with an interval of $-14$ to $+10$\src{RF}. Two other things did
+change. The reasoning-first author had fewer claims accepted (87 against 118), and more of
+them were true before any gate: 76/87 (87\%) against 83/118 (70\%), a gap of 17 points
+(interval $+4$ to $+29$, resampling functions)\src{RF}. The run took 1.33 times as long
+(1,158\,s against 872\,s)\src{RF}. With one run per arm this is a lead, not a result: the
+writer appears to say less and be right more often, and the gate then has little left to add
+(it struck 4 of 11 false claims and 28 of 76 true ones)\src{RF}.
+
+\textbf{A truth probe.} Hidden-state probes predict correctness well on short factual
+answers~\cite{orgad,sep,entropy}. We fitted a ridge logistic probe on the 4B's hidden state
+at the last token of the judge's prompt, over 680 graded claims. Trained on self-play claims
+and tested on the 368 hand-graded \texttt{combo} claims, it reached AUROC 0.68 (interval
+0.61--0.76), or 0.70 (0.63--0.76) after reduction to 32 principal components, against 0.66
+for the gate and 0.62 for shortness on the same claims\src{PR}. Split by function instead,
+the probe scored 0.74 and 0.78\src{PR}; the gap between the two splits suggests it partly
+learns the benchmark program. The probe therefore does not clearly beat the signals already
+in hand, and the bar set in advance (an interval above 0.70 on a held-out source) was not met.
+It is not used in the gate.
+
 \section{Discussion}
 
 \textbf{Citation validity is necessary, not sufficient.} A system that reports ``every claim
@@ -484,12 +510,12 @@ graded result when this report was written. Each is stated with what would count
 store, a run-length coder, a loader-like beacon, a postfix calculator), run with both models
 and graded. A rate near \texttt{combo}'s would ease the in-sample concern; one 15 points lower
 would qualify every number here\src{CRIT}.
-\item \textbf{A truth probe.} A linear probe on the 4B's hidden states, trained on
-self-play claims and tested on the hand-graded ones. It is worth using only if its AUROC
-clears 0.70, the level the gate and claim length reach together\src{ACC}.
 \item \textbf{Writer-side changes.} A fixed list of roles with required evidence, author
-self-consistency voting, decompiler pseudo-C as input, and free-text reasoning before JSON
-\cite{tam}. These change what is written, so each needs a fresh graded run.
+self-consistency voting, and decompiler pseudo-C as input. These change what is written, so
+each needs a fresh graded run. Reasoning before JSON (\S\ref{sec:more}) needs repeating at a
+size that can confirm its effect on raw truth.
+\item \textbf{A stronger probe.} More graded claims from more programs, and probing the tokens
+of a generated answer as the literature does~\cite{orgad}, before the probe is used in the gate.
 \item \textbf{A fine-tuned writer and judge.} QLoRA on self-play mistakes, compared with a
 control quantised the same way.
 \item \textbf{Scale and independence.} About 400 graded kept claims per model, a human
@@ -561,6 +587,8 @@ were made at commit \texttt{2fccb41}.
 \item[CAL] \path{docs/CALIBRATION.md}.
 \item[AG] \path{docs/paper/data/compare-agents.md}: calls, tokens, time, claims kept. Token totals are the sums of its prompt and completion rows. The model is recorded in \path{docs/paper/data/compare-agents-model.md}, taken from the \texttt{model\_pin} of both run databases.
 \item[AGB] \path{docs/paper/data/compare-agents-single-graded.jsonl} and \path{compare-agents-multi-graded.jsonl}, scored for this report on 2026-12-10 with \texttt{maid accuracy score} and \texttt{compare}.
+\item[RF] \path{docs/paper/data/calib-control-graded.jsonl} and \path{calib-reason-graded.jsonl}, scored for this report with \texttt{maid accuracy score} and \texttt{compare}; the raw-truth interval is a 10,000-draw bootstrap over functions computed for this report; wall time from \path{calib-control-eval.log} and \path{calib-reason-eval.log}.
+\item[PR] \path{docs/paper/data/probe-run.json} and \path{probe-run-pca.json}.
 \item[SP] \path{docs/SELFPLAY.md}.
 \item[JT] \path{docs/JUMPTABLES.md}, Measured.
 \item[REV] \path{docs/REVIEW-2.md}.
