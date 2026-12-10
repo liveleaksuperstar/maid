@@ -24,6 +24,34 @@ MARKERS: tuple[tuple[str, str, str], ...] = (
 _REF = re.compile(r"<(?:sub_[0-9a-f]+|[^<>@]+)>")
 
 
+# Two gcc stubs reference nothing by name, so they are known by their exact shape. Models wrote
+# stories about them ("a constructor for a global object", "ensures the relocation order") on every
+# program of the combo and held-out banks where they were left to the model.
+SHAPES: tuple[tuple[tuple[str, ...], str, str], ...] = (
+    (("jmp sub",), "frame_dummy",
+     "the gcc start-up stub registered in .init_array; it only jumps on to register_tm_clones"),
+    (("sub rsp, 8", "add rsp, 8", "ret"), "_fini", "the ELF .fini stub, an empty frame the loader calls at exit"),
+)
+_PAD = ("endbr64", "endbr32", "nop", "int3", "xchg ax, ax", "data16")
+_INSN = re.compile(r"^0x[0-9a-f]+: ([^;]*?)\s*(?:;.*)?$")
+
+
+def _shape(text: str) -> tuple[list[str], list[str]]:
+    """The instructions of a stub without padding, with a direct jump to a function written "jmp sub",
+    and the lines they come from."""
+    ops, lines = [], []
+    for line in text.splitlines():
+        m = _INSN.match(line)
+        if not m or m.group(1).startswith(_PAD):
+            continue
+        op = m.group(1).strip()
+        if re.fullmatch(r"jmp (?:short )?0x[0-9a-f]+", op) and "<sub_" in line:
+            op = "jmp sub"
+        ops.append(op)
+        lines.append(line)
+    return ops, lines
+
+
 def match(text: str, size: int) -> tuple[str, str, str] | None:
     """(runtime name, description, the disassembly line that shows it) for a small stub."""
     if size > MAX_STUB:
@@ -32,6 +60,11 @@ def match(text: str, size: int) -> tuple[str, str, str] | None:
         for line in text.splitlines():
             if f"<{marker}@" in line or f"<{marker}>" in line:
                 return name, desc, line
+    if size <= 0x20:
+        ops, lines = _shape(text)
+        for shape, name, desc in SHAPES:
+            if tuple(ops) == shape:
+                return name, desc, lines[0]
     return None
 
 

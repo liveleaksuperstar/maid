@@ -15,7 +15,10 @@ shapes and asks symex.py about each:
 - pointer:   whether a register the claim calls a pointer or buffer is ever used as an address;
 - direction: whether a loop walks memory forwards or backwards;
 - moved:     whether a call's result is copied into the register the claim names;
-- shift:     the shift amount of the instruction the claim describes.
+- shift:     the shift amount of the instruction the claim describes;
+- returns:   a value or argument a function is said to return ("returns -1 if ...", "returns rdi
+             unchanged"), refuted only when every path's return value is known and none can be it,
+             or when no path writes rax at all (the function returns nothing).
 
 Each statement found gets a verdict: "held" (the code agrees on every sampled input), "refuted"
 (a counterexample or a contradicting constant, quoted with its instruction addresses), or
@@ -201,7 +204,7 @@ class Checker:
         text = claim.get("claim", "")
         facts: list[Fact] = []
         for fn in (self._arg, self._opcode, self._case, self._ops, self._signbit, self._branch, self._pointer,
-                   self._direction, self._moved, self._shift):
+                   self._direction, self._moved, self._shift, self._returns):
             try:
                 facts += fn(text, task)
             except RecursionError:
@@ -388,6 +391,116 @@ class Checker:
         if opaque:
             return None, ""
         return "refuted", "; ".join(dict.fromkeys(seen)) or "no register changes that way"
+
+    # ------------------------------------------------------------------ returns: what a function hands back
+    RET_NUM = re.compile(r"\breturns?\s+(?:the\s+value\s+|the\s+constant\s+)?\(?(-?\s?" + NUM[1:-1] + r")\)?"
+                         r"(?![\w-]*\s*(?:bytes?|elements?|items?|characters?|entries|times))", re.I)
+    RET_ARG = re.compile(r"\breturns?\s+(?:the\s+)?(?:original\s+|unchanged\s+)?(?:input\s+)?\(?"
+                         r"(rdi|rsi|rdx|rcx|edi|esi|edx|ecx|first argument|second argument|third argument)\)?"
+                         r"(?!\s*(?:divided|plus|minus|times|multiplied|shifted|xor|mod\w*|added|[-+*/%&|^<>\[]))", re.I)
+    ORD = {"first argument": "rdi", "second argument": "rsi", "third argument": "rdx"}
+
+    def _rets(self, f):
+        """Return values of every path through f, or None when a path is cut off or a value is opaque."""
+        paths = self.paths(f)
+        if not paths or any(p.end not in ("ret", "exit", "tail") for p in paths):
+            return None
+        rets = [(p, sx.trunc(p.ret, 32)) for p in paths if p.end == "ret" and p.ret is not None]
+        if not rets or any(r.opaque for _, r in rets):
+            return None
+        return rets
+
+    COND_REG = re.compile(r"^\s*(?:\([^)]{0,30}\)\s*)?,?\s*(?:if|when)\s+(?:the\s+)?(?:input\s+|value\s+(?:in\s+)?)?"
+                          r"(rdi|rsi|rdx|rcx|edi|esi|edx|ecx|r8d?|r9d?|first argument|second argument|third argument)"
+                          r"\s+(?:is\s+(?:zero|0|null|NULL)\b|==\s*0\b|equals\s+(?:zero|0)\b)", re.I)
+    COND_CALL = re.compile(r"^\s*(?:\([^)]{0,30}\)\s*)?,?\s*(?:if|when)\s+(sub_[0-9a-f]+|\w+@plt)\s+returns\s+"
+                           r"(?:zero|0|null|NULL)\b", re.I)
+
+    def _ret_condition(self, after: str, f) -> dict | None:
+        """The input a "returns K if ..." condition fixes, as symbol values for symex.Env: an argument
+        register that is zero, or a call in f that returns zero (every call site to it). None when
+        the condition is another shape: then only the value is checked."""
+        m = self.COND_REG.match(after)
+        if m:
+            reg = self.ORD.get(m.group(1).lower(), m.group(1).lower())
+            fam = {"edi": "rdi", "esi": "rsi", "edx": "rdx", "ecx": "rcx", "r8d": "r8", "r9d": "r9"}.get(reg, reg)
+            return {fam + "0": 0, "_said": m.group(0).strip()}
+        m = self.COND_CALL.match(after)
+        if m:
+            name = m.group(1).lower().split("@")[0]
+            sites = {c.site for p in self.paths(f) for c in p.calls
+                     if (c.name or "").split("@")[0].lower() == name
+                     or (c.target is not None and f"sub_{c.target:x}" == name)}
+            if sites:
+                return {**{f"ret@{a:#x}": 0 for a in sites}, "_said": m.group(0).strip()}
+        return None
+
+    def _values_under(self, rets, fixed: dict) -> set[int] | None:
+        """The 32-bit values the paths allowed by `fixed` return, over sampled inputs; None if no path is."""
+        fx = {k: v for k, v in fixed.items() if k != "_said"}
+        got: set[int] = set()
+        for p, r in rets:
+            for e in sx.envs(24, p.cond, fx):
+                got.add(sx.ev(r, e) & 0xffffffff)
+        return got or None
+
+    def _returns(self, text: str, task: dict) -> list[Fact]:
+        out = []
+        for m in list(self.RET_NUM.finditer(text)) + list(self.RET_ARG.finditer(text)):
+            f = self.clause_func(task, text, m.start())
+            if f is None:
+                continue
+            rets = self._rets(f)
+            if rets is None:
+                continue
+            addrs = [p.addr for p, _ in rets]
+            untouched = all(r == sx.trunc(S("rax0"), 32) for _, r in rets)
+            shown = " or ".join(dict.fromkeys(sx.show(r) for _, r in rets))
+            if untouched:
+                out.append(Fact("returns", "refuted", m.group(0), "no path writes eax or rax: the function "
+                                "returns no value", addrs, m.span()))
+                continue
+            word = m.group(1).replace(" ", "").lower()
+            if m.re is self.RET_NUM:
+                try:
+                    v = num(word.lstrip("-")) * (-1 if word.startswith("-") else 1)
+                except ValueError:
+                    continue
+                v32 = v & 0xffffffff
+                fixed = self._ret_condition(text[m.end():m.end() + 80], f)
+                if fixed:  # "returns -1 if rsi is zero": only the paths that condition allows
+                    got = self._values_under(rets, fixed)
+                    if got is None or v32 in got:
+                        continue
+                    out.append(Fact("returns", "refuted", m.group(0) + " " + fixed["_said"],
+                                    "under that condition it returns " + " or ".join(
+                                        dict.fromkeys(f"{sx.signed(g, 32)}" for g in sorted(got))), addrs, m.span()))
+                    continue
+                consts = {r.const for _, r in rets}
+                if None in consts:  # a computed value could be anything: nothing is refuted
+                    continue
+                if v32 in consts:
+                    continue  # one path returns it; when it does is not checked here
+                out.append(Fact("returns", "refuted", m.group(0), f"every path returns {shown}", addrs, m.span()))
+            else:
+                reg = self.ORD.get(word, word)
+                fam = _FAMS.get(reg[1:], reg) if reg.startswith("e") else reg
+                if any(r == sx.trunc(S(fam + "0"), 32) or p.ret == S(fam + "0") for p, r in rets):
+                    fixed = self._ret_condition(text[m.end():m.end() + 80], f)
+                    if not fixed:
+                        continue
+                    ok = [p for p, r in rets if sx.satisfiable(p.cond, {k: v for k, v in fixed.items() if k != "_said"})
+                          is not None]
+                    if not ok or any(r == sx.trunc(S(fam + "0"), 32) or p.ret == S(fam + "0") for p, r in rets
+                                     if p in ok):
+                        continue
+                    out.append(Fact("returns", "refuted", m.group(0) + " " + fixed["_said"],
+                                    f"under that condition it returns {' or '.join(dict.fromkeys(sx.show(r) for p, r in rets if p in ok))}",
+                                    addrs, m.span()))
+                    continue
+                out.append(Fact("returns", "refuted", m.group(0), f"no path returns {fam}: they return {shown}",
+                                addrs, m.span()))
+        return out
 
     # ------------------------------------------------------------------ switch cases
     def _case(self, text: str, task: dict) -> list[Fact]:

@@ -239,3 +239,39 @@ def test_fixture_builds(tmp_path, opt):
         assert r.result != "refuted", r.text()
     r = ck.check({"claim": "For input 1 it doubles the value."}, t)
     assert r.result in ("refuted", "unknown")
+
+
+RET_SRC = r"""
+long safe_div(long a, long b) { return b ? a / b : 0; }
+int put(long *slot, long v) { if (!slot) return -1; *slot = v; return 0; }
+long *lookup(long k);
+int store(long k, long v) { long *e = lookup(k); if (!e) return -1; *e = v; return 0; }
+long *lookup(long k) { static long t[8]; return k >= 0 && k < 8 ? &t[k] : 0; }
+int main(int c, char **v) { long x; return safe_div(c, 2) + put(&x, 3) + store(c, 4); }
+"""
+
+
+@pytest.fixture(scope="module")
+def rets(tmp_path_factory):
+    if shutil.which(CC) is None:
+        pytest.skip("gcc not available")
+    d = tmp_path_factory.mktemp("ret")
+    (d / "r.c").write_text(RET_SRC)
+    subprocess.run([CC, "-O1", "-fno-inline", "-o", str(d / "r"), str(d / "r.c")], check=True)
+    b = Binary(str(d / "r"))
+    return Checker(b), {n: a for a, (n, _) in b.symbols.items()}
+
+
+def test_return_claims(rets):
+    ck, at = rets
+    f = lambda n: f"sub_{at[n]:x}"  # noqa: E731
+    check = lambda t: ck.check({"claim": t}, {"kind": "func", "key": "0x0"}).result  # noqa: E731
+    assert check(f"{f('safe_div')} returns rdi unchanged if rsi is zero.") == "refuted"  # it returns 0
+    assert check(f"{f('safe_div')} returns 1 if rsi is zero.") == "refuted"
+    assert check(f"{f('safe_div')} returns 0 if rsi is zero.") != "refuted"
+    assert check(f"{f('safe_div')} returns rdi divided by rsi.") != "refuted"  # an expression, not rdi
+    assert check(f"{f('put')} returns 5 on success.") == "refuted"  # only 0 or -1
+    assert check(f"{f('put')} returns -1 if rdi is null.") != "refuted"
+    assert check(f"{f('put')} returns 0 if rdi is null.") == "refuted"
+    assert check(f"{f('store')} returns 0 if {f('lookup')} returns 0.") == "refuted"  # it returns -1 then
+    assert check(f"{f('store')} returns -1 if {f('lookup')} returns NULL.") != "refuted"

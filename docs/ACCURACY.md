@@ -519,6 +519,21 @@ struck, drawn at random) from the C source, blind to the thread's verdicts: she 
 since register and address details cannot be checked from source; the thread's grade agreed with
 her logic-level verdict on each. Data: accuracy-owner/heather-sample/human-check.json.
 
+## Iteration 8: start-up stubs by shape, return-value checks (2026-12-10)
+
+Two kinds of mistake that reached kept claims on held-out code also have a shape code can check, so
+they are fixed by rule rather than by prompt (they were reproduced on the combo build first):
+- gcc's `frame_dummy` (only a jump to `register_tm_clones`) and `_fini` (an empty frame) reference no
+  import, so they were left to the model, which wrote stories about them ("a constructor for a
+  global object", "ensures the relocation order") on every program. `runtime.match` now knows both
+  by their exact instructions, so the model no longer writes about them.
+- `claimcheck` reads "returns K", "returns K if REG is zero", "returns K if sub_X returns 0" and
+  "returns REG": a claim is refuted when, on the paths the condition allows, the function returns
+  something else (sampled by symbolic execution), or when no path returns that register. It is
+  narrow on purpose: on 1,015 distinct combo claims it fires on none, and it catches the held-out
+  shapes "returns rdi unchanged if rsi is zero" (the guard returns 0) and "returns 0 if find returns
+  0" (it returns -1).
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
