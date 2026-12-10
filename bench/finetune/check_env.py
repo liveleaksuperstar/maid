@@ -60,6 +60,9 @@ def gguf_meta(path: str, keys: tuple[str, ...] = ("tokenizer.chat_template", "ge
 
 
 def main(argv=None) -> int:
+    # ROCm: memory-efficient attention on RDNA3 (gfx110X) is behind this flag; without it SDPA falls back
+    # to math attention, whose 16 x T x T scores take ~1.6 GB at 7K tokens per full-attention layer
+    os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", help="HF checkpoint dir or id, to compare chat templates")
     ap.add_argument("--gguf", help="the GGUF maid serves today")
@@ -116,18 +119,30 @@ def main(argv=None) -> int:
         say(OK, "bitsandbytes 4-bit (NF4) layer on the GPU")
     except Exception as e:  # noqa: BLE001
         say(BAD, f"bitsandbytes 4-bit on the GPU: {e} (fallback: --quant int8 or --quant none won't fit 8 GB)")
-    try:
-        import torch.nn.functional as F
-        q = torch.randn(1, 16, 4096, 256, device="cuda", dtype=torch.bfloat16)
-        torch.cuda.reset_peak_memory_stats()
-        F.scaled_dot_product_attention(q, q, q, is_causal=True).sum().item()
-        peak = torch.cuda.max_memory_allocated() / 2**30
-        say(OK if peak < 1.0 else WARN, f"attention at 4K tokens peaked at {peak:.2f} GiB"
-            + ("" if peak < 1.0 else " (no memory-efficient kernel: set TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1, "
-                                     "or lower --max-len)"))
-        del q
-    except Exception as e:  # noqa: BLE001
-        say(WARN, f"attention check: {e}")
+    import torch.nn.functional as F
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+    q = torch.randn(1, 16, 4096, 256, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    fast = None
+    for backend in (SDPBackend.EFFICIENT_ATTENTION, SDPBackend.FLASH_ATTENTION):
+        try:
+            with sdpa_kernel(backend):
+                F.scaled_dot_product_attention(q, q, q, is_causal=True).sum().backward()
+            fast = backend.name
+            break
+        except Exception as e:  # noqa: BLE001
+            say(WARN, f"attention kernel {backend.name}: {str(e).splitlines()[0][:120]}")
+    q.grad = None
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    F.scaled_dot_product_attention(q, q, q, is_causal=True).sum().backward()  # what training will use
+    peak = (torch.cuda.max_memory_allocated() - base) / 2**30
+    if fast:
+        say(OK if peak < 1.0 else WARN, f"attention forward+backward at 4K tokens: {peak:.2f} GiB ({fast})")
+    else:
+        say(BAD, f"no memory-efficient attention kernel runs: math attention takes {peak:.2f} GiB forward+backward "
+                 "at 4K tokens per full-attention layer, too much beside the weights on 8 GB. Usual cause: torch "
+                 "was built against another aotriton than the one installed")
+    del q
 
     if a.model and a.gguf:
         try:
