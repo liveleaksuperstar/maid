@@ -174,8 +174,8 @@ with every accepted model claim graded blind by the accuracy-measurement thread:
   at the same rate (28 of 76 and 4 of 11), so it removed about as many true claims as the writer had
   stopped getting wrong.
 - Decision: `--reason-first` stays off by default. It costs 1.3x the time and did not raise kept
-  truth. The writer-side signal is worth one more seed pair (both arms, `--seed 2`) before
+  truth. The writer-side signal is worth one more seed pair (both arms, `--model-seed 2`) before
   dropping it. If that holds up, the judge is the stage to fix, and so is a gate that keeps more
   claims when the writer is this accurate.
-The commands for another pair are the same with `--seed 2` (and a new `--out`).
+The commands for another pair are the same with `--model-seed 2` (and a new `--out`).
 

@@ -82,6 +82,7 @@ These apply to `run`, `eval` and `worker`.
 | `--blind on\|off` | ask each role claim's blind questions (does this code, or what it calls, print, use the network, encrypt, check for a debugger, compare strings, run a command?) and answer them from the binary alone, without the claim; a claim the answer contradicts is struck (default `on`). See [CALIBRATION.md](CALIBRATION.md) |
 | `--calibration FILE` | a calibration file from `maid accuracy calibrate`: keep only the model claims whose combined score passes the calibrated threshold, and say in the report what that promises. See [CALIBRATION.md](CALIBRATION.md) |
 | `--keep-mode claims\|functions`, `--keep-target T`, `--keep-confidence C` | what the threshold certifies (defaults: the file's). `claims`: kept claims are at least T true with probability C. `functions`: at least a share T of functions has no false claim kept (split conformal) |
+| `--model-seed N` | the author's sampling seed (default 1), recorded in the model pin; a second seed repeats a measurement against run-to-run variance |
 | `--reason-first` | the author writes its reasoning in plain text, then a second call turns it into the JSON step (one more call per step; see [CALIBRATION.md](CALIBRATION.md)) |
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--record-dir DIR` | append every model request and reply to `DIR/<pid>.jsonl`; fine-tuning data ([FINETUNE.md](FINETUNE.md)). The files hold the sample's text |

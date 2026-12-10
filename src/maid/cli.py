@@ -86,15 +86,18 @@ def _author_model(args):
     from .hosted import make_model
     reason = bool(getattr(args, "reason_first", False))
     provider = getattr(args, "provider", "local")
+    seed = getattr(args, "model_seed", None) or 1
     primary = make_model(provider, args.model_name, args.endpoint, api_key=os.environ.get("MAID_API_KEY"),
                          reason_first=reason, effort=getattr(args, "effort", None) or "medium")
+    if isinstance(getattr(primary, "seed", None), int):  # a hosted provider without seeds has none to set
+        primary.seed = seed
     if not getattr(args, "fallback_endpoint", None):
         return primary
     # the fallback is a local server (e.g. the 9B while a hosted provider is out or rate-limited)
     fallback = OpenAICompatModel(args.fallback_endpoint, args.fallback_model_name or
                                  (args.model_name if provider == "local" else DEFAULT_MODEL),
                                  os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"),
-                                 reason_first=reason)
+                                 reason_first=reason, seed=seed)
     return FallbackModel([primary, fallback])
 
 
@@ -160,8 +163,8 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "provider", "endpoint", "model_name", "judge", "critic", "symbolic", "judge_votes", "author_votes",
-              "judge_endpoint",
+_PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "critic", "symbolic", "judge_votes",
+              "author_votes", "judge_endpoint",
               "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
 
@@ -1180,6 +1183,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="claims: kept claims meet --keep-target with --keep-confidence; functions: that share of "
                              "functions has no false claim kept (conformal). Default: the file's")
         sp.add_argument("--keep-confidence", type=float, help="confidence for that floor, e.g. 0.9 (default: the file's)")
+        sp.add_argument("--model-seed", type=int, help="the author's sampling seed (default 1); another seed repeats "
+                                                       "a measurement against run-to-run writer variance")
         sp.add_argument("--reason-first", action="store_true",
                         help="the author reasons in plain text, then a second call turns that into the JSON step "
                              "(docs/CALIBRATION.md; one more call per step)")
