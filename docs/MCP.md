@@ -38,8 +38,8 @@ earlier. Without it, the last binary opened is used.
 | `maid_dissect` | `model`, `endpoint`, `model_name`, `workers`, `timeout`, `judge`, `judge_endpoint`, `judge_model_name`, `fallback_endpoint`, `fallback_model_name`, `model_wait`, `resume`, `retry_blocked`, `wait` | starts the whole kanban loop in the background and returns its workspace; with `wait`, blocks until it ends and returns status, time and coverage |
 | `maid_board` | `limit` | tasks per state, coverage, and the dissection's progress or result |
 | `maid_thread` | `task` | one task's thread |
-| `maid_report` | | the cited Markdown report |
-| `maid_story` | | the run told as a timeline from the entry point, each step a verified claim with its citations and tags |
+| `maid_report` | `section`, `page` | the cited Markdown report. A report longer than one page comes as its opening, its summary sections and a table of every section with its size; then any section by name, page by page (50,000 characters a page). Nothing is cut without a note saying so |
+| `maid_story` | `section`, `page` | the run told as a timeline from the entry point, each step a verified claim with its citations and tags; paged like the report |
 | `maid_diff` | `old`, `new` | two opened, dissected binaries compared: matched functions and only what changed, cited on each side |
 | `maid_close` | | closes an opened binary and frees its memory; its workspace stays |
 | `maid_claims` | `task` | the run's claims with their IDs (`c:...`), whether the report keeps them, and the analyst's verdict if any |

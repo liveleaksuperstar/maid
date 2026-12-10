@@ -29,7 +29,7 @@ Coverage is not understanding, so the report grades every function, region and d
 - **Malware triage:** timing, language, VM and debugger checks ranked by distance from the
   entry point, the checks that end the program, in-place XOR decode loops with a breakpoint
   address, and the most-called helpers.
-- **Models:** Qwen3.5-9B or 4B behind llama.cpp or any OpenAI-compatible server, with an
+- **Models:** Qwen3.5-9B (default) or 4B (faster, less memory) behind llama.cpp or any OpenAI-compatible server, with an
   optional second model as judge. Works fully offline without a model.
 - **Diff and story:** `maid diff` matches the functions of two builds or samples and reports only
   what changed, cited on both sides; `story.md` tells the run as a cited timeline from the entry
@@ -61,7 +61,8 @@ to versions whose hashes were checked when it was made (`uv pip compile pyprojec
 PyPI cannot reach the analysis process without a change to this file. A plain `pip install .`
 also works and takes the newest compatible versions. For the tests: `pip install pytest && pytest`.
 
-There are no optional extras. The Ghidra scripts run inside Ghidra and need nothing from pip,
+The one optional extra is `maid[mlx]`: MLX for `maid serve --engine mlx` on Apple Silicon (it installs
+nothing elsewhere). The Ghidra scripts run inside Ghidra and need nothing from pip,
 and the Claude Code plugin is the repository itself. A local model needs llama.cpp's
 `llama-server` (see [docs/MODELS.md](docs/MODELS.md)); without one, maid runs on its rules alone.
 
@@ -133,8 +134,8 @@ On the 42-function test program in `bench/accuracy/` with Qwen3.5-4B as author a
 | measurement | kept claims true | false claims kept | true claims struck |
 |---|---|---|---|
 | baseline, before the accuracy work | 37 of 52 (71%) | 15 | 23 of 60 |
-| full run after PR 27 | 44 of 50 (88%) | 6 | 28 of 72 |
-| full run after PR 30, two judge votes | 50 of 61 (82%) | 11 | 15 of 65 |
+| full run after PR 27 | 43 of 50 (86%) | 7 | 28 of 71 |
+| full run after PR 30, two judge votes | 49 of 61 (80%) | 12 | 15 of 64 |
 
 Read these with care. They come from one small test program, graded by Claude (Opus) against
 its C source, and a sample of about 100 claims, so a few claims move the rate by several points.

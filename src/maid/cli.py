@@ -14,8 +14,8 @@ from .coordinator import Coordinator
 from .coverage import compute
 from .db import connect
 from .heuristic import HeuristicModel
-from .llm import FallbackModel, OpenAICompatModel
-from .report import write
+from .llm import DEFAULT_MODEL, FallbackModel, OpenAICompatModel
+from .report import _model_lines, collect, write
 from .roles import ROLES
 from .worker import Worker
 
@@ -52,12 +52,19 @@ def _author_model(args):
     _check_endpoints(args)
     if args.model == "heuristic":
         return HeuristicModel()
-    primary = OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"))
+    reason = bool(getattr(args, "reason_first", False))
+    primary = OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"), reason_first=reason)
     if not getattr(args, "fallback_endpoint", None):
         return primary
     fallback = OpenAICompatModel(args.fallback_endpoint, args.fallback_model_name or args.model_name,
-                                 os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"))
+                                 os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"),
+                                 reason_first=reason)
     return FallbackModel([primary, fallback])
+
+
+def _unreachable(model) -> str | None:
+    """Why the model (or the vote wrapper's inner model) cannot be reached, or None."""
+    return model.reachable() if hasattr(model, "reachable") else None
 
 
 def _judge_model(args):
@@ -127,7 +134,17 @@ def _procs(args, db: str) -> list[list[str]]:
             argv += ["--" + k.replace("_", "-"), str(v)]
     if args.strict:
         argv.append("--strict")
+    if getattr(args, "reason_first", False):
+        argv.append("--reason-first")
     return [argv + ["--name", f"function-p{i + 1}"] for i in range(n)]
+
+
+def existing_run(path: str):
+    """A run database that must already exist: commands that read a run never create an empty one
+    in its place (review U3); a mistyped --db is an error, not a report of zeros."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(2, "no such run database (run maid run first, or check --db)", path)
+    return connect(path)
 
 
 def _depth_line(report_json: str) -> str:
@@ -136,7 +153,8 @@ def _depth_line(report_json: str) -> str:
         rep = json.load(f)
     k = (rep.get("knowledge") or {}).get("functions") or {}
     g = rep.get("callgraph") or {}
-    out = "functions: " + ", ".join(f"{k.get(s, 0)} {s}" for s in ("verified", "interpreted", "accounted for", "unresolved"))
+    out = "functions: " + ", ".join(f"{k.get(s, 0)} {s}" for s in ("verified", "interpreted", "partly interpreted", "accounted for", "unresolved")
+                                 if s != "partly interpreted" or k.get(s))
     if g:
         out += f" | call sites with a run-time target: {g.get('unresolved', 0)}, candidates only: {g.get('candidates', 0)}"
     return out
@@ -159,6 +177,11 @@ def cmd_run(args) -> int:
             if os.path.exists(db + suffix):
                 os.remove(db + suffix)
     model = _model(args)
+    gone = None if getattr(args, "skip_model_check", False) else _unreachable(model)
+    if gone:
+        print(f"maid: the model server {gone}. Start it (maid serve MODEL), check --endpoint, or pass "
+              "--skip-model-check to start anyway and wait for it (--model-wait).", file=sys.stderr)
+        return 2
     workers = _workers(args.workers)
     single = getattr(args, "agents", "multi") == "single"
     if single:  # the baseline: one agent does every task, review is code alone (docs/AGENTS.md)
@@ -191,6 +214,16 @@ def cmd_run(args) -> int:
     except ValueError as e:
         print(f"maid: {e}", file=sys.stderr)
         return 2
+    keep = {"blind": getattr(args, "blind", "on") != "off"}
+    if getattr(args, "calibration", None):
+        try:
+            gate = _keep_gate(args)
+        except (OSError, ValueError) as e:
+            print(f"maid: --calibration: {e}", file=sys.stderr)
+            return 2
+        keep.update(calibration=gate.cal, target=gate.target, confidence=gate.confidence, mode=gate.mode)
+        if not args.quiet:
+            print(f"keep gate: {gate.statement()}")
     emulate = "off"
     if getattr(args, "emulate", False):
         from .authority import Refused, require_user
@@ -209,6 +242,7 @@ def cmd_run(args) -> int:
     with tx(coord.con):
         set_meta(coord.con, "agents", "single" if single else "multi")
         set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
+        set_meta(coord.con, "keep_gate", json.dumps(keep))  # review reads it (worker.keep_gate), --procs too
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -226,6 +260,10 @@ def cmd_run(args) -> int:
     cov = res.coverage
     print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
           f"| bytes {cov.bytes_done}/{cov.exec_bytes} | blocked {len(cov.blocked)}")
+    if res.status == "stalled" and coord.stall_reason:
+        print(f"stalled: {coord.stall_reason}")
+    for line in _model_lines(collect(coord.con)):
+        print(line.lstrip("- ").replace("**", ""))
     print(_depth_line(js))
     print(f"report: {md}\njson:   {js}" + (f"\nstory:  {story}" if story else ""))
     if res.status == "interrupted":
@@ -335,7 +373,7 @@ def cmd_feedback(args) -> int:
     from . import feedback
     from .db import get_meta
 
-    con = connect(args.db)
+    con = existing_run(args.db)
     feedback.ensure(con)
     if args.action == "list":
         done = feedback.applied(con)
@@ -432,7 +470,7 @@ def _feedback_kb(args, con):
 
 
 def cmd_board(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     board = Board(con)
     cols = {s: board.tasks(state=s) for s in STATES}
     for s in STATES:
@@ -448,7 +486,7 @@ def cmd_board(args) -> int:
 
 
 def cmd_thread(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     board = Board(con)
     t = board.get(args.task)
     if t is None:
@@ -559,7 +597,7 @@ def cmd_judgebench(args) -> int:
     if args.model == "heuristic":
         print("maid judgebench: name a model to judge (--model openai --endpoint ...)", file=sys.stderr)
         return 2
-    con = connect(args.db)
+    con = existing_run(args.db)
     sha = get_meta(con, "sha256")
     cases = judgebench.build(con, sha, seed=args.seed, limit=args.limit)
     judge = _judge_model(args) or _model(args)
@@ -589,10 +627,12 @@ def cmd_accuracy(args) -> int:
         p = accstats.plan(args.from_rate, args.to_rate, args.conf, args.power, args.design_effect)
         print(json.dumps(p, indent=2) if args.json else accstats.plan_markdown(p))
         return 0
+    if args.action == "calibrate":
+        return _calibrate(args)
     if not args.file:
-        print(f"maid accuracy {args.action}: FILE (graded claims, JSON lines) is required", file=sys.stderr)
+        print(f"maid accuracy {args.action}: a graded FILE is required", file=sys.stderr)
         return 2
-    rows = accuracy.load(args.file)
+    rows = accuracy.load(args.file[0])
     if args.action in ("compare", "graders", "signals", "split"):
         return _accuracy_stats(args, rows)
     field = "kept"
@@ -607,7 +647,13 @@ def cmd_accuracy(args) -> int:
             from .claimcheck import Checker
 
             checker = Checker(open_binary(args.binary))
-        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive", checker)
+        blind = None
+        if args.binary and args.blind != "off":
+            from .blindcheck import BlindChecker
+
+            blind = BlindChecker(open_binary(args.binary))
+        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive", checker, blind,
+                               _keep_gate(args))
         field = "replay_kept"
         if args.out:
             accuracy.save(args.out, rows)
@@ -714,6 +760,63 @@ def _accuracy_stats(args, rows: list[dict]) -> int:
     return 0
 
 
+def _keep_gate(args):
+    """The calibrated keep gate (calibrate.KeepGate) from --calibration, or None."""
+    if not getattr(args, "calibration", None):
+        return None
+    from .calibrate import KeepGate, load
+
+    return KeepGate(load(args.calibration), getattr(args, "keep_target", None),
+                    getattr(args, "keep_confidence", None), getattr(args, "keep_mode", None))
+
+
+def _calibrate(args) -> int:
+    """Fit the combined claim score and its keep threshold on replayed banks (calibrate.py)."""
+    from . import accuracy, calibrate
+
+    if not args.file or not args.out:
+        print("maid accuracy calibrate: replayed banks (FILE ...) and --out are required", file=sys.stderr)
+        return 2
+    rows = [r for path in args.file for r in accuracy.load(path)]
+    if not any("signals" in r for r in rows):
+        print("maid accuracy calibrate: no row has signals; replay the banks first "
+              "(maid accuracy replay BANK --db DB --binary BIN --out replayed.jsonl)", file=sys.stderr)
+        return 2
+    target, conf = args.keep_target or 0.9, args.keep_confidence or 0.9
+    try:
+        parts = tuple(float(x) for x in (args.split or "40,30,30").split(","))
+        assert len(parts) == 3 and parts[0] > 0 and parts[1] > 0 and min(parts) >= 0
+    except (ValueError, AssertionError):
+        print("maid accuracy calibrate: --split takes three shares, fit,calibration,test (e.g. 40,30,30)",
+              file=sys.stderr)
+        return 2
+    cal = calibrate.build(rows, target, conf, sources=[os.path.basename(p) for p in args.file], parts=parts,
+                          mode=args.keep_mode or "claims")
+    with open(args.out, "w") as f:
+        json.dump(cal, f, indent=1)
+    t = cal["test"]
+    pairs = [(s, ok) for s, ok in cal["calibration"]]
+    print(json.dumps({k: cal[k] for k in ("sizes", "threshold", "test")}, indent=2) if args.json else "\n".join([
+        f"{cal['sizes']['claims']} distinct graded claims about {cal['sizes']['functions']} functions: fit "
+        f"{cal['sizes']['fit']}, calibration {cal['sizes']['calibration']}, test {cal['sizes']['test']} (split by function)",
+        calibrate.KeepGate(cal).statement()
+        + ("" if cal["threshold"] is not None or cal["mode"] != "claims" else
+           f" About {calibrate.needed(target, conf)} kept calibration claims would certify it, if they are "
+           f"{1 - (1 - target) / 2:.0%} true."),
+        "no test split (--split gave it no share): measure on a split first" if not cal["sizes"]["test"] else
+        (f"test: score AUROC {t['auroc']}; at the threshold kept {t['kept_true']}/{t['kept']} true, "
+         f"functions with no false claim kept {t['functions_clean']}; "
+         if cal["threshold"] is not None else f"test: score AUROC {t['auroc']}; ")
+        + f"review alone kept {t['gate_kept_true']}/{t['gate_kept']}, functions clean {t['gate_functions_clean']}",
+        *(["grid (test): " + ", ".join(f"{r['t']}: {r['kept_true']}/{r['kept']}" for r in cal["test_table"])]
+          if cal["sizes"]["test"] else []),
+        "grid (calibration): " + ", ".join(f"{r['t']}: {r['kept'] - r['false']}/{r['kept']}"
+                                           + ("*" if r["certified"] else "")
+                                           for r in calibrate.table(pairs, target, conf)),
+        f"written to {args.out} (* = certified)"]))
+    return 0
+
+
 def cmd_selfplay(args) -> int:
     """Self-play: write a test program with its answer key, grade a run's claims against a key, or
     measure the grader against a hand-graded bank (docs/SELFPLAY.md)."""
@@ -786,7 +889,7 @@ def cmd_payload(args) -> int:
     from .db import get_meta
     from .evidence import EvidenceStore
 
-    con = connect(args.db)
+    con = existing_run(args.db)
     sha = get_meta(con, "sha256") or ""
     path = args.binary or get_meta(con, "path")
     try:
@@ -843,7 +946,7 @@ def cmd_payload(args) -> int:
 
 
 def cmd_evidence(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     sha = con.execute("SELECT v FROM meta WHERE k='sha256'").fetchone()
     from .evidence import EvidenceStore
 
@@ -869,7 +972,7 @@ def _story(con, out: str) -> str | None:
 
 
 def cmd_report(args) -> int:
-    con = connect(args.db)
+    con = existing_run(args.db)
     md, js = write(con, args.out)
     story = _story(con, args.out)
     print(md, js, *([story] if story else []))
@@ -879,7 +982,7 @@ def cmd_report(args) -> int:
 def cmd_story(args) -> int:
     from .story import write as write_story
 
-    md, js = write_story(connect(args.db), args.out)
+    md, js = write_story(existing_run(args.db), args.out)
     print(md, js)
     return 0
 
@@ -956,7 +1059,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="heuristic: offline, no LLM. openai: any OpenAI-compatible server (llama-server, "
                              "maid serve --engine mlx)")
         sp.add_argument("--endpoint", default=os.environ.get("MAID_ENDPOINT", "http://127.0.0.1:8080/v1"))
-        sp.add_argument("--model-name", default=os.environ.get("MAID_MODEL", "qwen3.5-4b"))
+        sp.add_argument("--model-name", default=os.environ.get("MAID_MODEL", DEFAULT_MODEL))
         sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
         sp.add_argument("--judge", choices=["off", "interpretive", "all"],
                         help="entailment check in review; default: interpretive with a real model, off otherwise")
@@ -982,8 +1085,23 @@ def main(argv: list[str] | None = None) -> int:
                                              "fine-tuning data (docs/FINETUNE.md); the files hold the sample's text")
         sp.add_argument("--model-wait", type=float, default=600.0,
                         help="seconds tasks wait for an unavailable model before the run goes on with the rules alone")
+        sp.add_argument("--skip-model-check", action="store_true",
+                        help="start even when the model server does not answer yet (tasks wait --model-wait)")
         sp.add_argument("--retry-blocked", action="store_true", help="with --resume: give blocked tasks another try")
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
+        sp.add_argument("--blind", choices=["on", "off"], default="on",
+                        help="answer blind questions for each role claim (does this code print, use the network, "
+                             "run a command...?) from the binary alone, and strike a claim the answer contradicts")
+        sp.add_argument("--calibration", help="a calibration file (maid accuracy calibrate): keep only model claims "
+                                              "whose combined score certifies --keep-target (docs/CALIBRATION.md)")
+        sp.add_argument("--keep-target", type=float, help="truth floor for kept claims, e.g. 0.9 (default: the file's)")
+        sp.add_argument("--keep-mode", choices=["claims", "functions"],
+                        help="claims: kept claims meet --keep-target with --keep-confidence; functions: that share of "
+                             "functions has no false claim kept (conformal). Default: the file's")
+        sp.add_argument("--keep-confidence", type=float, help="confidence for that floor, e.g. 0.9 (default: the file's)")
+        sp.add_argument("--reason-first", action="store_true",
+                        help="the author reasons in plain text, then a second call turns that into the JSON step "
+                             "(docs/CALIBRATION.md; one more call per step)")
         sp.add_argument("--decompiled", help="decompiler export (JSON from integrations/ghidra/"
                                              "maid_export_decompiled.py) to use as evidence")
 
@@ -1104,13 +1222,15 @@ def main(argv: list[str] | None = None) -> int:
     jb.set_defaults(fn=cmd_judgebench)
 
     ac = sub.add_parser("accuracy", help="truth rate of kept claims: sample to grade, score, replay the gate")
-    ac.add_argument("action", choices=["sheet", "score", "replay", "compare", "signals", "split", "graders", "plan"],
+    ac.add_argument("action", choices=["sheet", "score", "replay", "compare", "signals", "split", "graders", "plan",
+                                       "calibrate"],
                     help="sheet: draw claims to grade from --db; score: rates of a graded FILE, with intervals; replay: "
                          "re-run today's validator (and, with --model openai, today's judge) on a graded FILE; compare: "
                          "two gates on one FILE (a replay's --out), or two runs (FILE and --other); signals: how well "
                          "each per-claim score separates true from false; split: calibration and test halves that "
-                         "share no function; graders: agreement of two gradings; plan: graded claims a target needs")
-    ac.add_argument("file", nargs="?", help="graded claims, JSON lines (score, replay)")
+                         "share no function; graders: agreement of two gradings; plan: graded claims a target needs; "
+                         "calibrate: fit the claim score and keep threshold on replayed FILEs (docs/CALIBRATION.md)")
+    ac.add_argument("file", nargs="*", help="graded claims, JSON lines (score, replay: one; calibrate: several)")
     ac.add_argument("--db", help="the run's maid.db (sheet, replay)")
     ac.add_argument("--out", help="sheet: where to write the claims to grade; replay: the rows with the new verdicts")
     ac.add_argument("--size", type=int, default=100)
@@ -1136,6 +1256,8 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("--power", type=float, default=0.8, help="plan: chance of seeing the gap when it is real")
     ac.add_argument("--design-effect", type=float, default=1.4,
                     help="plan: how much claims about one function move together (measured 1.2 to 1.6 on the banks)")
+    ac.add_argument("--split", help="calibrate: shares of functions for fit,calibration,test (default 40,30,30; "
+                                    "40,60,0 for a file to ship, once the test numbers are known)")
     model_opts(ac)
     ac.set_defaults(fn=cmd_accuracy)
 
@@ -1238,6 +1360,9 @@ def main(argv: list[str] | None = None) -> int:
     except Refused as e:
         print(f"maid: {e}", file=sys.stderr)
         return 3
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError) as e:  # one line, not a trace
+        print(f"maid: {e.filename or ''}: {e.strerror or e}", file=sys.stderr)
+        return 2
     except MemoryError:
         print(f"maid: stopped at the memory limit ({args.max_memory:g} GiB); the input is too large for it. "
               "Raise it with --max-memory if this machine has the room.", file=sys.stderr)

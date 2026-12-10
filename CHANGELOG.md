@@ -9,6 +9,14 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- Blind role questions in review (`--blind`, default on): a claim that code prints, uses the
+  network, encrypts, checks for a debugger, compares a password or runs a command is checked
+  against the binary without the claim in view, and struck when nothing in its call reach does it.
+- A calibrated keep threshold (`maid accuracy calibrate`, `--calibration`, `--keep-target`,
+  `--keep-mode`, `--keep-confidence`): one score per claim from the gate's signals, and a threshold
+  with a stated guarantee on held-out graded claims (docs/CALIBRATION.md).
+- `--reason-first`: the author reasons in plain text before writing each JSON step.
+
 - `maid serve --engine mlx`: maid's own MLX server for Apple Silicon (`python -m maidmlx`,
   `pip install 'maid[mlx]'`), with JSON-schema constrained output through llguidance, under the
   same memory budget and cap as llama-server.

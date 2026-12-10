@@ -6,6 +6,7 @@ both share the board through the same SQLite file, so the locking story is ident
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -23,7 +24,7 @@ from .llm import ModelUnavailable
 from .roles import ROLES, make_context
 from .tools import VERSION as TOOLS_VERSION, Tools
 from .validator import INTERPRETIVE, Validator
-from .verify import latest, review, write_notes
+from .verify import latest, marks, review, write_notes
 
 
 class Heartbeat(threading.Thread):
@@ -109,6 +110,9 @@ class Outage:
         return True
 
 
+CLAIM_FAILURES = 5  # board errors in a row before a worker stops and leaves it to the coordinator (R2)
+REVIEW_FAILURES = 2  # reviews of one attempt that raise before the task is Blocked (R1)
+
 RULES = HeuristicModel()
 # Enumerations: the rules list everything and a model only restates it (seen in real runs as facts
 # relabelled "hypothesis"). Interpretation happens in triage, function, region and rollup tasks.
@@ -138,6 +142,7 @@ class Worker(threading.Thread):
         self._checker = None
         self.done = 0
         self.errors: list[str] = []
+        self.died: str | None = None  # why the loop ended early, for the coordinator
         self.outage = outage or Outage()
 
     def run(self) -> None:
@@ -146,11 +151,22 @@ class Worker(threading.Thread):
         store = EvidenceStore(con, self.binary.sha256)
         tools = Tools(self.binary, store)
         validator = Validator(store, self.binary.known_names())
+        failures = 0
         while not self.stop.is_set():
-            if self.role == "verify":
-                task = board.claim_review(self.name, self.lease)
-            else:
-                task = board.claim(ROLES[self.role], self.name, self.lease)
+            try:  # a database error here used to end the thread unnoticed (review R2)
+                if self.role == "verify":
+                    task = board.claim_review(self.name, self.lease)
+                else:
+                    task = board.claim(ROLES[self.role], self.name, self.lease)
+            except Exception as e:  # noqa: BLE001 - back off, and after a few in a row let the coordinator know
+                failures += 1
+                self.errors.append(f"claim failed: {e!r}")
+                if failures >= CLAIM_FAILURES:
+                    self.died = f"could not claim work {failures} times in a row: {e!r}"
+                    break
+                self.stop.wait(min(5.0, 0.1 * 2 ** failures))
+                continue
+            failures = 0
             if task is None:
                 self.stop.wait(self.poll)
                 continue
@@ -177,13 +193,43 @@ class Worker(threading.Thread):
                 self.stop.wait(min(10.0, self.outage.wait / 10 or 0.01))
             except Exception as e:  # noqa: BLE001 - report and give the task back
                 self.errors.append(f"task {task['id']}: {e!r}")
-                board.post(task["id"], self.name, "error", {"error": repr(e), "trace": traceback.format_exc()[-2000:]})
-                if self.role != "verify":
-                    try:
+                trace = traceback.format_exc()[-2000:]
+                try:
+                    board.post(task["id"], self.name, "error", {"error": repr(e), "trace": trace,
+                                                                "attempt": task["attempts"],
+                                                                "review": self.role == "verify"})
+                    if self.role != "verify":
                         board.release(task["id"], self.name, repr(e))
-                    except Conflict:
-                        pass
+                    else:
+                        self._review_failed(board, task, e, trace)
+                except Conflict:
+                    pass
+                except Exception as e2:  # noqa: BLE001 - the database itself failed: the loop's backoff handles it
+                    self.errors.append(f"task {task['id']}: could not give it back: {e2!r}")
         con.close()
+
+    def _post_shown(self, board: Board, task: dict, shown: set) -> None:
+        """How much of the function the model saw: instructions whose line was in its prompt (C1)."""
+        total = {i.addr for i in self.binary.decode(task["lo"], task["hi"])}
+        if not total:
+            return
+        seen = len(shown & total)
+        board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "shown": round(seen / len(total), 3),
+                                                      "shown_insns": seen, "total_insns": len(total)})
+
+    def _review_failed(self, board: Board, task: dict, e: Exception, trace: str) -> None:
+        """A review that raised: give the task back to the review queue at once, and after
+        REVIEW_FAILURES failures on the same attempt, Block it with the error as the reason. It used
+        to wait for its lease and be retried for ever (review R1)."""
+        n = sum(1 for m in board.thread(task["id"]) if m["kind"] == "error" and m["body"].get("review")
+                and m["body"].get("attempt") == task["attempts"])
+        if n >= REVIEW_FAILURES:
+            why = f"review failed {n} times: {e!r}"
+            board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "blocked": why[:500],
+                                                          "trace": trace})
+            board.fail_review(task["id"], self.name, why)
+        else:
+            board.unreview(task["id"], self.name)
 
     def _work(self, board: Board, tools: Tools, validator: Validator, task: dict) -> None:
         attempt = task["attempts"]
@@ -222,6 +268,8 @@ class Worker(threading.Thread):
                     [c["claim"] for c in res.accepted], task["lo"], task["hi"], derived_from=cites))
                 ctx.notes_cited = True
             more = self._interpret(board, task, ctx, model, validator, beat)
+            if task["kind"] == "func" and more.steps:
+                self._post_shown(board, task, more.shown)
             seen = {c["claim"] for c in res.accepted}
             res.accepted += [c for c in more.accepted if c["claim"] not in seen]
             res.rejected += more.rejected
@@ -282,7 +330,7 @@ class Worker(threading.Thread):
             judge = None
         try:
             ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, judge,
-                                                   self.judge_mode, self.checker())
+                                                   self.judge_mode, self.checker(), *self.keep_gate(board.con))
             if judge is not None:
                 self.outage.ok()
         except ModelUnavailable:
@@ -291,14 +339,18 @@ class Worker(threading.Thread):
                 raise
             judge = None
             ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, None, "off",
-                                                   self.checker())
+                                                   self.checker(), *self.keep_gate(board.con))
         if judge is None and self.judge_mode != "off":
             board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "degraded": "judge unavailable",
                                                           "text": "reviewed without the entailment check"})
         for c in disputed:
-            board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c})
+            by = c.pop("struck_by", None)  # blind, calibration; the judge and a symbolic check post without one
+            board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c,
+                                                           **({"by": by} if by else {})})
             why = c.get("judge_reason") or ""
-            if (c.get("check") or {}).get("result") == "refuted":
+            if by == "calibration":
+                continue  # a low score is not a refutation: the claim may be restated on better evidence
+            if (c.get("check") or {}).get("result") == "refuted" or by == "blind":
                 ledger.refute(board.con, task, c, why, self.name)
             else:
                 ledger.refute(board.con, task, c, "disputed by the entailment check" + (f": {why}" if why else ""),
@@ -318,13 +370,33 @@ class Worker(threading.Thread):
             notes = write_notes(task, claims, store)
             board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": True,
                                                          "notes": notes, "judge": self.judge_mode
-                                                         if judge is not None else "off"})
+                                                         if judge is not None else "off",
+                                                         "marks": marks(claims)})
             board.approve(task["id"], self.name)
         else:
             board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": False,
                                                          "reasons": reasons})
             board.reject(task["id"], self.name, reasons)
 
+
+    def keep_gate(self, con) -> tuple:
+        """(blind checker, calibrated keep gate) for review, from the run's "keep_gate" meta that `maid run`
+        writes, so worker processes (--procs) use the same settings. Built once per worker."""
+        if getattr(self, "_keep", None) is None:
+            from .db import get_meta
+            blind = gate = None
+            try:
+                conf = json.loads(get_meta(con, "keep_gate") or "{}")
+            except ValueError:
+                conf = {}
+            if conf.get("blind", True):  # on unless the run turned it off
+                from .blindcheck import BlindChecker
+                blind = BlindChecker(self.binary)
+            if conf.get("calibration"):
+                from .calibrate import KeepGate
+                gate = KeepGate(conf["calibration"], conf.get("target"), conf.get("confidence"), conf.get("mode"))
+            self._keep = (blind, gate)
+        return self._keep
 
     def checker(self):
         """The symbolic claim checker for this worker's binary, built once (it caches paths)."""

@@ -28,7 +28,7 @@ from .coverage import compute
 from .db import connect
 from .evidence import EvidenceStore
 from .heuristic import HeuristicModel
-from .llm import FallbackModel, OpenAICompatModel
+from .llm import DEFAULT_MODEL, FallbackModel, OpenAICompatModel
 from .report import collect, markdown
 from .tools import TOOL_SPECS, ToolError, Tools
 from .validator import Validator
@@ -120,7 +120,13 @@ class Server:
                    {**bin_arg, "limit": {"type": "integer"}}, [], self.board)
         self._tool("maid_thread", "Show one task's thread: evidence, claims, rejections, reviews.",
                    {**bin_arg, "task": {"type": "integer"}}, ["task"], self.thread)
-        self._tool("maid_report", "Return the cited Markdown report for the binary.", bin_arg, [], self.report)
+        page_args = {"section": {"type": "string", "description": "a section's title, as the default view lists "
+                                                                 "them (e.g. 'func', 'rollup'); omit for the "
+                                                                 "opening, the summary and a table of sections"},
+                     "page": {"type": "integer", "description": "page of the section, from 1"}}
+        self._tool("maid_report", "Return the cited Markdown report for the binary: by default its opening, summary "
+                   "sections and a table of every section with its size; then any section by name, page by page.",
+                   {**bin_arg, **page_args}, [], self.report)
         self._tool("maid_claims", "List the claims of the binary's run with their IDs (c:...), the IDs a verdict "
                    "names, and any verdict the analyst already gave.",
                    {**bin_arg, "task": {"type": "integer", "description": "only this task's claims"}}, [], self.claims)
@@ -135,7 +141,8 @@ class Server:
                    ["claim", "verdict"], self.propose_verdict)
         self._tool("maid_story", "Return the run told as a timeline from the entry point down through its calls, "
                    "each step a verified claim with its citations, tagged with what it does (the attack chain "
-                   "for malware). Dissect first.", bin_arg, [], self.story)
+                   "for malware). Dissect first. Long stories come in sections and pages like maid_report.",
+                   {**bin_arg, **page_args}, [], self.story)
         self._tool("maid_diff", "Compare two opened, dissected binaries (two builds, or two samples of one family): "
                    "match their functions and return only what changed, each line cited on its side.",
                    {"old": {"type": "string", "description": "sha256 prefix of the older opened binary"},
@@ -248,12 +255,12 @@ class Server:
         if args.get("model") == "openai":
             model = OpenAICompatModel(args.get("endpoint") or os.environ.get("MAID_ENDPOINT",
                                                                              "http://127.0.0.1:8080/v1"),
-                                      args.get("model_name") or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
+                                      args.get("model_name") or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                                       os.environ.get("MAID_API_KEY"))
             if args.get("fallback_endpoint"):
                 model = FallbackModel([model, OpenAICompatModel(
                     args["fallback_endpoint"], args.get("fallback_model_name") or args.get("model_name")
-                    or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
+                    or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                     os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"))])
         else:
             model = HeuristicModel()
@@ -264,7 +271,7 @@ class Server:
             judge_model = OpenAICompatModel(
                 args.get("judge_endpoint") or args.get("endpoint") or os.environ.get("MAID_ENDPOINT",
                                                                                    "http://127.0.0.1:8080/v1"),
-                args.get("judge_model_name") or args.get("model_name") or os.environ.get("MAID_MODEL", "qwen3.5-4b"),
+                args.get("judge_model_name") or args.get("model_name") or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                 os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
         strict = args.get("judge") or ("interpretive" if args.get("model") == "openai" else "off")
         run = {"started": time.time(), "result": None, "error": None}
@@ -350,12 +357,12 @@ class Server:
 
     def report(self, args: dict) -> str:
         s = self._session(args)
-        return markdown(collect(s.con))
+        return _paged(markdown(collect(s.con)), "report", args)
 
     def story(self, args: dict) -> str:
         from .story import build, markdown as story_md
 
-        return story_md(build(self._session(args).con))
+        return _paged(story_md(build(self._session(args).con)), "story", args)
 
     def diff(self, args: dict) -> str:
         from .diff import compare, markdown as diff_md
@@ -395,7 +402,10 @@ class Server:
                     # The client is a model too: mark what came from the sample as data. Text is fenced;
                     # JSON stays parseable and carries the warning as a second content item.
                     if isinstance(out, str):
-                        text = fence(f"maid {name}", out[:MAX_TEXT])
+                        if len(out) > MAX_TEXT:  # never cut silently (review U1)
+                            out = (out[:MAX_TEXT] + f"\n\n[cut: the first {MAX_TEXT:,} of {len(out):,} characters; "
+                                   "narrow the request to see the rest]")
+                        text = fence(f"maid {name}", out)
                     else:
                         text = _fit(out, MAX_TEXT)
                     result = {"content": [{"type": "text", "text": text},
@@ -442,6 +452,18 @@ def _bounded(v, name: str, hi: float) -> float | None:
     if not isinstance(v, (int, float)) or isinstance(v, bool) or not 0 < v <= hi:
         raise ToolError(f"{name} must be a number of seconds in (0, {hi:g}]")
     return float(v)
+
+
+def _paged(md: str, what: str, args: dict) -> str:
+    """The report or story as one view of paging.view: the whole text when it fits and no section is asked."""
+    from . import paging
+
+    section, page = args.get("section"), args.get("page", 1)
+    if page is not None and (not isinstance(page, int) or isinstance(page, bool)):
+        raise ValueError("page must be an integer")
+    if not section and len(md) <= paging.PAGE:
+        return md
+    return paging.view(md, what, section, page or 1)
 
 
 def _fit(obj, limit: int) -> str:

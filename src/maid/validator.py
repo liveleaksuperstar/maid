@@ -8,8 +8,8 @@ Rules, in order (from the design doc):
     (and, when the record has a line for addr, on that line).
  4. Entities grounded: every address, sub_XXXX, quoted string literal and known symbol name
     written as `name` or name@plt in the claim text appears in at least one cited record.
- 5. Kind fits evidence: an identity claim needs a sig.match record or two independent code
-    records; otherwise it is downgraded to hypothesis (not dropped). 5b: an identity or behavior
+ 5. Kind fits evidence: an identity claim needs a sig.match or kb.match record, or cites a verified
+    identity note; otherwise it is downgraded to hypothesis (not dropped). 5b: an identity or behavior
     claim that names an algorithm on a table other algorithms share (the AES S-box is also ARIA's
     and Square's) without a cue only that algorithm has is downgraded to a low hypothesis. 5c: a
     claim about a key cites the key bytes and the instruction that loads them. 5d: a claim that
@@ -87,6 +87,8 @@ ARG_ORDINAL_RE = re.compile(r"(?i)\b(first|1st|second|2nd|third|3rd|fourth|4th|f
 _ORDINAL_N = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
               "fifth": 5, "5th": 5, "sixth": 6, "6th": 6}
 _REG_ORDINALS = {"di": {1}, "si": {2}, "dx": {3, 2}, "cx": {4, 1}, "r8": {5, 3}, "r9": {6, 4}}
+# xor/rol/ror whose operands differ (xor eax, eax zeroes a register: it is in nearly every function)
+CIPHER_WORK = r"\b(?:xor|rol|ror|pxor|xorps)\b(?! (\w+), \1\b)"
 # Rule 8: a role needs the evidence behind it. Each entry: the words that give a function a role, what
 # in the cited records would show it (a call to an import, an instruction, a string, a signature), and
 # that ground in words for the error. The graded 4B banks hold 40 false role claims ("a wrapper for
@@ -101,8 +103,8 @@ ROLE_GROUNDS: tuple[tuple[re.Pattern, re.Pattern, str], ...] = tuple((re.compile
      r"\b(?:socket|connect|send|sendto|recv|recvfrom|WSA\w+|Internet\w+|WinHttp\w+|URLDownload\w+|getaddrinfo|"
      r"gethostbyname|curl_\w+|http)\b", "a network call"),
     (r"\b(?:encrypt\w*|decrypt\w*|cipher\w*|obfuscat\w*|deobfuscat\w*)\b",
-     r"\b(?:xor|aes|tea|xtea|rc4|chacha\w*|salsa\w*|des|blowfish|twofish|serpent|crypt\w*|cipher\w*|bcrypt\w*|"
-     r"sbox|s-box|rol|ror)\b|<sig:|identity", "a cipher signature or the xor/rotate/S-box work itself"),
+     r"\b(?:aes|tea|xtea|rc4|chacha\w*|salsa\w*|des|blowfish|twofish|serpent|crypt\w*|cipher\w*|bcrypt\w*|"
+     r"sbox|s-box)\b|<sig:|\{sig |identity|" + CIPHER_WORK, "a cipher signature, or xor/rotate work in a loop"),
     (r"\b(?:anti-?debug\w*|debugger (?:check|detection)|detects? (?:a |the )?debugger)\b",
      r"\b(?:ptrace|IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInformationProcess|rdtsc|int3|"
      r"OutputDebugString\w*|BeingDebugged|NtGlobalFlag|debugger)\b", "a debugger check"),
@@ -113,7 +115,34 @@ ROLE_GROUNDS: tuple[tuple[re.Pattern, re.Pattern, str], ...] = tuple((re.compile
      r"launcher|spawns?)\b",
      r"\b(?:system|popen|exec\w*|posix_spawn\w*|fork|CreateProcess\w*|WinExec|ShellExecute\w*)\b",
      "a call that runs a program or shell command"),
+    # the capability families (capabilities.py): each needs its API or artefact (review A3)
+    (r"\b(?:key ?logg?\w*|keystrokes?|keyboard (?:capture|logging|hook\w*|input)|captures? (?:the )?keyboard|"
+     r"records? (?:the )?keys)\b",
+     r"\b(?:GetAsyncKeyState|GetKeyState|GetKeyboardState|SetWindowsHookEx\w*|WH_KEYBOARD\w*|XQueryKeymap|"
+     r"RegisterRawInputDevices|GetRawInputData)\b|/dev/input", "a keyboard API"),
+    (r"\b(?:screen ?shots?|screen[- ]captur\w*|captures? (?:the )?screen|screen grab\w*)\b",
+     r"\b(?:BitBlt|GetDC|GetWindowDC|CreateCompatibleBitmap|PrintWindow|XGetImage|CGDisplayCreateImage\w*)\b",
+     "a screen-capture API"),
+    (r"\b(?:persistence|persists?|autostarts?|auto-start\w*|installs? (?:itself|a service|a startup)|"
+     r"survives? (?:a )?reboots?|run key)\b",
+     r"\b(?:CreateService\w*|OpenSCManager\w*|StartService\w*|ChangeServiceConfig\w*|RegSetValue\w*|"
+     r"RegCreateKey\w*|crontab|schtasks|systemctl|LaunchAgents|LaunchDaemons|rc\.local)\b|CurrentVersion\\+Run|"
+     r"\.service\b|/etc/init", "a service, registry Run key, cron or startup entry"),
+    # injection into a process, not "command injection" (a vulnerability class)
+    (r"\b(?:(?:process|dll|shellcode|thread|apc|code) injection|injects? (?:\w+ ){0,2}into|process hollowing|"
+     r"hollows?|writes? (?:code )?into (?:another|other|a remote|a target) process\w*)\b",
+     r"\b(?:OpenProcess|VirtualAllocEx|WriteProcessMemory|CreateRemoteThread\w*|NtCreateThreadEx|QueueUserAPC|"
+     r"SetThreadContext|NtUnmapViewOfSection|ZwUnmapViewOfSection|NtWriteVirtualMemory|process_vm_writev|ptrace)\b",
+     "a call that writes into another process"),
+    (r"\b(?:steal\w*|stolen|cookies?|credential (?:theft|harvest\w*|dump\w*)|harvest\w* (?:credentials|passwords)|"
+     r"browser (?:data|passwords?|profiles?|credentials))\b",
+     r"\b(?:CryptUnprotectData|sqlite3_\w+|LsaRetrievePrivateData|SamIConnect|MiniDumpWriteDump|lsass)\b|"
+     r"Login Data|Cookies|cookies\.sqlite|logins\.json|Local State|key4\.db|Web Data|keychain|wallet",
+     "the browser or credential store it reads, or the API that decrypts it"),
 ))
+LOOP_RE = re.compile(r"^(0x[0-9a-fA-F]+): (?:j\w+|loop\w*) (?:short )?(0x[0-9a-fA-F]+)\b")
+# a record whose every line is the ground: a match, a verified note, proven facts, a decoded config
+WHOLE_GROUND = ("sig.match", "kb.match", "note.write", "rules.proven", "config.extract")
 _NEGATED_RE = re.compile(r"(?i)\b(?:not|no|never|without|nor|instead of|rather than)\b(?:\W+\w+){0,3}\W*$")
 
 
@@ -152,6 +181,87 @@ class Verdict:
 
 def _nums(text: str) -> set[int]:
     return {int(h, 16) for h in HEX_RE.findall(text)}
+
+
+# a decimal number in a claim, with the word after it: "4096 times", "returns 7", "600 seconds". Not part of a
+# word or a hex number (x86, sha256, 0x10), not a bit width or an ordinal (64-bit, 2nd), not a version (1.2).
+DEC_RE = re.compile(r"(?<![\w.\-+*/\[$#])(\d{1,3}(?:,\d{3})+|\d+)(?![\w.,]\d|[\w]|-bit| ?bits?\b|-byte)"
+                    r"(?:\s+(times|iterations?|elements?|entries|items?|characters?|chars|bytes?|words?|"
+                    r"ms|milliseconds?|us|microseconds?|seconds?|secs?|s|minutes?|mins?|hours?))?\b")
+# words that make the number after them a value in the code: "returns 7", "exits with status 3", "compares
+# it with 4096", "a threshold of 10", "loops 16 times" (the unit after it does the same)
+VALUE_BEFORE_RE = re.compile(r"(?i)(?:\breturns?(?: the value| value)?|\breturn value (?:is |of )?|"
+                             r"\b(?:exit|status|error) (?:code|status|value)(?: of| is)?|\bexits? with(?: status| code)?|"
+                             r"\b(?:with|against|than|equals?|equal to)(?: the)?(?: value| constant| limit)?|"
+                             r"\bthreshold(?: of)?|\blimit(?: of)?|\bconstant|\bset (?:\w+ )?to|\bloops?(?: exactly)?|"
+                             r"\biterates?(?: exactly)?|\brepeats?|\bsleeps?(?: for)?|\bwaits?(?: for)?)\s+$")
+_SCALES = {"": (1,), "times": (1,), "ms": (1, 1000), "milli": (1, 1000), "us": (1, 10**6), "micro": (1, 10**6),
+           "sec": (1, 1000, 10**6), "s": (1, 1000, 10**6), "min": (60, 60000, 60 * 10**6), "hour": (3600, 3600000)}
+
+
+def _dec_grounded(n: int, unit: str, nums: set[int]) -> bool:
+    """A decimal number is grounded like a hex one: it is in the cited evidence, read in the unit the
+    code uses (sleep(600), Sleep(600000) and usleep for "600 seconds"). A count may also be the loop's
+    bound (n - 1, `cmp i, 3` for 4 times) or a byte count of 2, 4 or 8-byte elements."""
+    if n in nums:
+        return True
+    if any(n in (1 << k, (1 << k) + 1, (1 << k) - 1) for k in nums if 0 < k < 32):  # * 33 as shl 5 plus add
+        return True
+    if unit.startswith(("time", "iteration", "element", "entr", "item", "char", "word", "byte")):
+        return any(v in nums for v in (n - 1, n * 2, n * 4, n * 8, n * 2 - 2, n * 4 - 4, n * 8 - 8))
+    for pre, scales in _SCALES.items():
+        if pre and unit.startswith(pre):
+            return any(n * k in nums for k in scales)
+    return False
+
+
+def _ground_lines(text: str, recs: list[dict], cites: list[dict] | None) -> list[str]:
+    """The lines a role may rest on: each cite's quoted line (on its addr when given), the lines whose
+    address the claim names, every line of a match, note or proven-facts record, and every line of a
+    record short enough to be read whole. Without cites (old callers), every cited line."""
+    if cites is None:
+        return [ln for r in recs for ln in r["text"].splitlines()]
+    named = {f"{int(h, 16):#x}:" for h in HEX_RE.findall(text)}
+    by_ev: dict[str, list[dict]] = {}
+    for c in cites:
+        by_ev.setdefault(c.get("ev"), []).append(c)
+    out = []
+    for r in recs:
+        rl = r["text"].splitlines()
+        if r["tool"] in WHOLE_GROUND or len(rl) <= 3:
+            out += rl
+            continue
+        keep: set[int] = set()
+        for c in by_ev.get(r["ev_id"], []):
+            q = norm(c.get("quote", ""))
+            hits = [k for k, ln in enumerate(rl) if q and q in norm(ln)]
+            if c.get("addr"):
+                at = [k for k in hits if rl[k].startswith(f"{int(c['addr'], 16):#x}:")]
+                hits = at or hits
+            keep.update(hits)
+        keep.update(k for k, ln in enumerate(rl) if ln.split(" ", 1)[0] in named)
+        # and the few lines after each: a branch target named in the claim is the start of what it does
+        out += [rl[j] for j in sorted({j for k in keep for j in range(k, min(len(rl), k + 1 + AFTER))})]
+    return out
+
+
+AFTER = 4  # lines after a cited or named line that a role may rest on
+
+
+def _loops(recs: list[dict]) -> bool:
+    """A cited code record has a backward jump: the code repeats."""
+    for r in recs:
+        if r["tool"] not in CODE_TOOLS:
+            continue
+        for ln in r["text"].splitlines():
+            m = LOOP_RE.match(ln)
+            if m and int(m[2], 16) <= int(m[1], 16):
+                return True
+    return False
+
+
+_CIPHER_STRONG = re.compile(r"(?i)\b(?:aes|tea|xtea|rc4|chacha\w*|salsa\w*|des|blowfish|twofish|serpent|crypt\w*|"
+                            r"cipher\w*|bcrypt\w*|sbox|s-box)\b|<sig:|\{sig |identity")
 
 
 class Validator:
@@ -226,6 +336,16 @@ class Validator:
         for h in HEX_RE.findall(text):
             if int(h, 16) not in corpus_nums:
                 errors.append(f"address {h} in claim text is not in the cited evidence")
+        corpus_dec = corpus_nums | {int(d) for d in re.findall(r"(?<![\w.])\d+(?![\w.])", corpus) if len(d) < 19}
+        bare = re.sub(r'"(?:[^"\\]|\\.)*"|`[^`]*`', "", text)
+        for m in DEC_RE.finditer(bare):  # rule 4c (review A3): values the code holds, not counts maid made
+            d, unit = m[1], (m[2] or "").lower()
+            n = int(d.replace(",", ""))
+            if not (unit and not unit.startswith(("byte", "element", "entr", "item", "char", "word"))
+                    or VALUE_BEFORE_RE.search(bare[max(0, m.start() - 40):m.start()])):
+                continue
+            if n > 2 and not _dec_grounded(n, unit, corpus_dec):
+                errors.append(f"number {d} in claim text is not in the cited evidence (as {d} or {n:#x})")
         for s in SUB_RE.findall(text):
             if int(s, 16) not in corpus_nums and f"sub_{s}" not in corpus:
                 errors.append(f"function sub_{s} in claim text is not in the cited evidence")
@@ -243,8 +363,8 @@ class Validator:
 
         errors += self._bindings(text, recs)  # rule 6
         errors += self._readings(text, recs)  # rule 7
-        if claim.get("kind") in ("behavior", "hypothesis"):
-            errors += self._grounds(text, recs)  # rule 8
+        if claim.get("kind") in ("behavior", "hypothesis", "identity"):  # identity too: "is a password check"
+            errors += self._grounds(text, recs, claim["cites"])  # rule 8
         if errors:
             return Verdict(False, claim, errors)
 
@@ -290,10 +410,14 @@ class Validator:
         if claim["kind"] == "identity":  # rule 5
             sig = any(r["tool"] == "sig.match" or (r["tool"] == "kb.match" and any(  # a match, not a verdict note
                 isinstance(m, dict) and "label" in m for m in r["result"] or [])) for r in recs)
-            code = {r["ev_id"] for r in recs if r["tool"] in CODE_TOOLS}
-            if not sig and len(code) < 2:
+            # an identity already verified (a note or proven fact that is one) carries over; two views of the
+            # same bytes (a function's disassembly and its CFG) are not two witnesses (review A4)
+            known = any(r["tool"] in ("note.write", "rules.proven") and isinstance(r["result"], dict)
+                        and r["result"].get("kind") == "identity" for r in recs)
+            if not sig and not known:
                 claim["kind"] = "hypothesis"
-                notes.append("identity claim downgraded to hypothesis: needs sig.match or two code records")
+                notes.append("identity claim downgraded to hypothesis: needs a signature or knowledge-base match "
+                             "(sig.match, kb.match) or a verified identity note")
         return Verdict(True, claim, [], notes)
 
     @staticmethod
@@ -364,11 +488,17 @@ class Validator:
         return errors
 
     @staticmethod
-    def _grounds(text: str, recs: list[dict]) -> list[str]:
-        """Rule 8: a role (logging, encryption, a password check, network use) names what in the cited
-        records shows it: the call, instruction, string or signature behind it. A role said only to be
-        absent ("without length validation", "prints nothing") needs nothing."""
-        cited = "\n".join(ln for r in recs for ln in r["text"].splitlines() if not CANARY_RE.search(ln))
+    def _grounds(text: str, recs: list[dict], cites: list[dict] | None = None) -> list[str]:
+        """Rule 8: a role (logging, encryption, a password check, network use, keylogging, persistence,
+        injection, credential theft) names what in the cited records shows it: the call, instruction,
+        string or signature behind it. A role said only to be absent ("without length validation",
+        "prints nothing") needs nothing. The ground must be on a cited line (the line a quote is on, or a
+        line whose address the claim names), not anywhere in a cited record: a whole function's
+        disassembly nearly always holds an `xor` or a call to something (review A3). Matches, verified
+        notes, proven facts and decoded configs count whole. Cipher words need a signature, or xor or
+        rotate work (not `xor eax, eax`) in code that loops."""
+        lines = _ground_lines(text, recs, cites)
+        cited = "\n".join(ln for ln in lines if not CANARY_RE.search(ln))
         # a verified note or proven fact that already gives the role grounds it (it passed this rule), and a
         # config layout decoded by code (config.extract names the field: c2, url, smtp) grounds that role
         verified = "\n".join(r["text"] for r in recs if r["tool"] in ("note.write", "rules.proven", "config.extract"))
@@ -377,7 +507,12 @@ class Validator:
         for role_re, ground_re, what in ROLE_GROUNDS:
             said = [m for m in role_re.finditer(text) if not _NEGATED_RE.search(text[:m.start()])
                     and not re.match(r"\s*nothing\b", text[m.end():])]
-            if said and not ground_re.search(cited) and not role_re.search(verified):
+            if not said or role_re.search(verified):
+                continue
+            hit = ground_re.search(cited)
+            if hit and CIPHER_WORK in ground_re.pattern and re.fullmatch(r"(?i)xor|rol|ror|pxor|xorps", hit[0]):
+                hit = _CIPHER_STRONG.search(cited) or (hit if _loops(recs) else None)
+            if not hit:
                 errors.append(f"\"{said[0][0]}\" gives code a role, but nothing it cites shows {what}: cite the call, "
                               f"string or match that shows it, or say what the code does instead")
         return errors

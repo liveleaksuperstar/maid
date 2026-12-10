@@ -93,6 +93,7 @@ def table(results: dict[str, dict]) -> str:
     row("kept in report", lambda r: _f(r["kept"]))
     row("struck (judge or critic)", lambda r: _f(r["struck"]))
     row("functions interpreted or verified", lambda r: _f(r["functions"]["interpreted"] + r["functions"]["verified"]))
+    row("functions partly interpreted", lambda r: _f(r["functions"].get("partly interpreted", 0)))
     row("functions accounted for only", lambda r: _f(r["functions"]["accounted for"]))
     row("functions unresolved", lambda r: _f(r["functions"]["unresolved"]))
     row("graded claims (sheet)", lambda r: f"{r['accuracy']['graded']} of {r['accuracy']['graded'] + r['accuracy']['ungraded']}"

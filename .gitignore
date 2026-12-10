@@ -10,3 +10,4 @@ maid-out/
 maid-bench/
 !bench/accuracy/*.db
 bench/heldout/build/
+build/

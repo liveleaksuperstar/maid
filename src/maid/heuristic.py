@@ -78,6 +78,7 @@ def _guard(rule, *args, **kw) -> list:
 class HeuristicModel:
     name = "heuristic"
     _arg_regs = SYSV_ARGS
+    _windows = True
 
     def act(self, messages: list[dict], schema: dict, ctx: Any) -> dict:
         if getattr(ctx, "heuristic_done", False):
@@ -85,6 +86,8 @@ class HeuristicModel:
         ctx.heuristic_done = True
         b = getattr(getattr(ctx, "tools", None), "b", None)  # Windows x64 passes arguments in rcx, rdx, r8, r9
         self._arg_regs = WIN64_ARGS if getattr(b, "format", "") in ("PE32+", "COFF") else SYSV_ARGS
+        # fs:[0x30] is the PEB only on Windows; glibc keeps its pointer guard there (review R4)
+        self._windows = b is None or getattr(b, "format", "") in ("PE32", "PE32+", "COFF")
         recs = [ctx.store.get(e) for e in ctx.evidence]
         recs = [r for r in recs if r]
         fn = getattr(self, "_" + ctx.task["kind"], None)
@@ -418,7 +421,7 @@ class HeuristicModel:
     def _code_claims(self, task, recs):
         """Shared by func and region tasks: read disassembly pages and xrefs."""
         out, calls, lits, mnemonics, stacks, hashes = [], {}, {}, [], {}, {}
-        tables, indirect, virtual = {}, [], []
+        tables, indirect, virtual, unnamed = {}, [], [], {}
         header = None
         for r in recs:
             if r["tool"] != "disasm.range":
@@ -438,6 +441,8 @@ class HeuristicModel:
                 for n in NAME_RE.findall(note):
                     if insn.startswith("call") and not through_table:
                         calls.setdefault(n, (r["ev_id"], quote, addr))
+                if re.match(r"^call (?:0x[0-9a-f]+|\d+)$", insn) and not NAME_RE.search(note):
+                    unnamed.setdefault(insn.split()[-1], (r["ev_id"], quote, addr))  # a stub, an ifunc PLT slot
                 for alg, api in APIHASH_RE.findall(note):
                     hashes.setdefault(api, (r["ev_id"], quote, addr, alg))
                 for st in STACK_RE.findall(note):  # built in the frame, not referenced from data (Q3)
@@ -489,7 +494,9 @@ class HeuristicModel:
                 out.append(_claim(f"{disp} makes a virtual call through vtable slot {slot} at {va}; the vtables "
                                   f"in this binary put {listed} in that slot, so it probably calls one of them.",
                                   "hypothesis", [_cite(vev, vq, va)], "medium"))
-            if not calls:
+            for target, (uev, uq, ua) in list(unnamed.items())[:4]:
+                out.append(_claim(f"{disp} calls code at {target} at {ua}.", "relation", [_cite(uev, uq, ua)]))
+            if not calls and not unnamed:  # "no direct calls" must agree with rule 7 (review R4)
                 out.append(_claim(f"{disp} makes no direct calls in [{lo}, {hi}).", "behavior",
                                   [_cite(ev, hline)], "medium"))
             for api, (hev, q, a, alg) in list(hashes.items())[:8]:
@@ -501,8 +508,9 @@ class HeuristicModel:
                                   f"(the last store is at {a}), so the text is not in the file's strings.", "data",
                                   [_cite(sev, q, a), _cite(sev, f'{{stack string "{st}"}}')]))
             for lit, (lev, q, a) in list(lits.items())[:6]:
+                # a short or blank string is too short a quote to find its line: the line cite shows it (R4)
                 out.append(_claim(f'{disp} references the string "{lit}" at {a}.', "data",
-                                  [_cite(lev, q, a), _cite(lev, f'"{lit}"')]))
+                                  [_cite(lev, q, a)] + ([_cite(lev, f'"{lit}"')] if len(lit.strip()) >= 10 else [])))
             for r in recs:
                 if r["tool"] == "xrefs.to":
                     for line in r["text"].splitlines()[1:4]:  # callers state their own calls; a few suffice
@@ -547,7 +555,7 @@ class HeuristicModel:
                                          f"{m[4]}).", "identity", [_cite(r["ev_id"], line)], "medium"))
         out += _guard(self._branches, disp, recs)  # after calls and strings, so a cap never drops the call graph
         out += _guard(self._fields, disp, recs, arg_regs=self._arg_regs)
-        out += _guard(self._anti, disp, recs, GO_STD.match(header[3] or "") is not None)
+        out += _guard(self._anti, disp, recs, GO_STD.match(header[3] or "") is not None, self._windows)
         out += _guard(self._keys, disp, recs)
         out += _guard(self._decrypted, disp, recs)
         return out
@@ -578,6 +586,8 @@ class HeuristicModel:
     def _keys(disp, recs):
         """Key-material candidates: cite the bytes and the instruction that loads them."""
         out = []
+        sig = next(((d["ev_id"], ln) for d in recs if d["tool"] == "sig.match"
+                    for ln in d["text"].splitlines()[1:] if "crypto" in ln.lower() or "<sig:" in ln), None)
         for r in recs:
             if r["tool"] != "crypto.keys":
                 continue
@@ -589,20 +599,25 @@ class HeuristicModel:
                              for ln in d["text"].splitlines() if ln.startswith(m[3] + ":")), None)
                 if load is None:
                     continue
-                out.append(_claim(f"{disp} loads data at {m[1]} in {m[2]} at {m[3]} (entropy {m[4]} bits per byte "
-                                  "over 32 bytes); next to the cipher constants it uses, this is a key material "
-                                  "candidate or ciphertext, in file byte order.", "hypothesis",
-                                  [_cite(r["ev_id"], line), _cite(load[0], load[1].split("  ;")[0], m[3])],
-                                  "low"))
+                cites = [_cite(r["ev_id"], line), _cite(load[0], load[1].split("  ;")[0], m[3])]
+                if sig:  # the constants that make it a cipher are cited, not only named (rule 8, review A3)
+                    out.append(_claim(f"{disp} loads data at {m[1]} in {m[2]} at {m[3]} (entropy {m[4]} bits per byte "
+                                      "over 32 bytes); next to the cipher constants it uses, this is a key material "
+                                      "candidate or ciphertext, in file byte order.", "hypothesis",
+                                      cites + [_cite(*sig)], "low"))
+                else:  # gathered for an RC4-like loop shape, which no record states: no cipher word
+                    out.append(_claim(f"{disp} loads data at {m[1]} in {m[2]} at {m[3]} (entropy {m[4]} bits per byte "
+                                      "over 32 bytes); this is a key material candidate, in file byte order.",
+                                      "hypothesis", cites, "low"))
         return out
 
     @staticmethod
-    def _anti(disp, recs, toolchain: bool = False):
+    def _anti(disp, recs, toolchain: bool = False, windows: bool = True):
         """Environment checks (timing, locale, VM, debugger) and decode loops with a breakpoint suggestion.
         In the Go runtime and standard library, two clock reads are the runtime keeping time: still
         stated (a name can be forged), but not called a timing check."""
         out = []
-        for cat, text, cites in anti.checks(recs):
+        for cat, text, cites in anti.checks(recs, windows=windows):
             if toolchain and cat in ("timing", "timing_api"):
                 out.append(_claim(f"{disp} {text}; in the Go standard library this is ordinary timekeeping.",
                                   "hypothesis", [_cite(ev, q, a) for ev, q, a in cites], "low"))

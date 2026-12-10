@@ -1,6 +1,7 @@
 """Hostile input, slow models, and gaming the coverage rule."""
 
 import json
+import os
 import random
 import time
 
@@ -17,6 +18,15 @@ from maid.tools import Tools
 from pe_builder import build as build_pe
 
 
+def fuzz_seed(label: str) -> int:
+    """1234 in CI, so a failure repeats. MAID_FUZZ_SEED=random (the nightly job) draws a new seed and
+    prints it, so a failure found there can be repeated with MAID_FUZZ_SEED=<that number> (review T5)."""
+    want = os.environ.get("MAID_FUZZ_SEED", "1234")
+    seed = random.SystemRandom().randrange(1 << 32) if want == "random" else int(want)
+    print(f"fuzz seed for {label}: MAID_FUZZ_SEED={seed}")
+    return seed
+
+
 def _seeds(elf_pair):
     return {"elf": open(elf_pair[1], "rb").read(), "pe": build_pe(), "macho": build_macho()}
 
@@ -25,7 +35,7 @@ def _seeds(elf_pair):
 def test_fuzzed_files_fail_cleanly(elf_pair, tmp_path, fmt):
     """Mutated and truncated files either load or raise UnsupportedBinary: nothing else, no hang."""
     seed = _seeds(elf_pair)[fmt]
-    rng = random.Random(1234)
+    rng = random.Random(fuzz_seed(fmt))
     p = tmp_path / "f"
     store_db = connect(str(tmp_path / "f.db"))
     loaded = 0
@@ -161,7 +171,7 @@ def test_fuzzed_files_run_the_whole_pipeline(elf_pair, tmp_path, fmt):
     from maid.report import collect, markdown
 
     seed = _seeds(elf_pair)[fmt]
-    rng = random.Random(4321)
+    rng = random.Random(fuzz_seed(fmt + "-pipeline") if os.environ.get("MAID_FUZZ_SEED") else 4321)
     ran = 0
     for n in range(25):
         data = bytearray(seed)

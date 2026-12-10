@@ -249,6 +249,11 @@ class Board:
             ).fetchone()
         return _row(row)
 
+    def fail_review(self, task_id: int, reviewer: str, note: str) -> None:
+        """Block a task whose review keeps raising: no reviewer can decide it (review R1)."""
+        self._move(task_id, REVIEW, BLOCKED, reviewer, "reviewer=?", (reviewer,),
+                   {"reviewer": None, "lease_until": None}, note[:2000])
+
     def approve(self, task_id: int, reviewer: str) -> None:
         self._move(task_id, REVIEW, DONE, reviewer, "reviewer=?", (reviewer,), {"lease_until": None})
 

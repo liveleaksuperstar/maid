@@ -139,7 +139,7 @@ def test_graders_agreement_and_kappa():
 def test_cli_actions(tmp_path, capsys):
     assert main(["accuracy", "score", SIZE_4B]) == 0
     out = capsys.readouterr().out
-    assert "39/45 (87%)" in out and "95% interval" in out
+    assert "39/45 (87%" in out and "95% interval" in out  # fix/fable-review adds the interval in the same brackets
     assert main(["accuracy", "score", SIZE_4B, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["intervals"]["kept_true"] == 39
     assert main(["accuracy", "plan"]) == 0 and "Graded kept claims needed" in capsys.readouterr().out

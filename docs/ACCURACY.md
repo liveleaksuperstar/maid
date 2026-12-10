@@ -111,7 +111,7 @@ a judge replay for 4, a new run and graded sample for all of them.
 
 ## Iteration 2 (after PR 27's measurements)
 
-The PR 27 run kept 44 of 50 claims true (88%), but the 4B judge now struck more true claims than
+The PR 27 run kept 44 of 50 claims true (88%; 43 of 50 after the regrade in footnote 1), but the 4B judge now struck more true claims than
 false ones (28 of 72 true, 22 of 28 false). Reading the 28 true claims it struck:
 
 - **The judge misread code the notes did not cover**: `lea eax, [rdi+rsi]` "computes an address,
@@ -165,7 +165,7 @@ claims a single 4B answer catches are often the ones a second answer lets go.
 
 Full run with `--judge-votes 2` (993.5 s, 43 of 43 functions, 93 model claims accepted, quote
 validity 0.912), all 93 accepted claims graded (`bench/accuracy/combo-4b-20261208-iter2.jsonl`):
-50 of 61 kept claims true (82%), 17 of 28 false struck, 15 of 65 true struck. Against the PR 27
+50 of 61 kept claims true (82%; 49 of 61 after the regrade in footnote 1), 17 of 28 false struck, 15 of 65 true struck. Against the PR 27
 run (44 of 50, 88%; 28 of 72 true struck) it keeps more true claims and drops fewer, but its kept
 truth rate is lower.
 
@@ -377,6 +377,20 @@ Every number above is about combo, whose sources are the test fixtures that the 
 prompts were written against. `bench/heldout/` holds four programs nothing was tuned on (a hash
 table store, a run-length coder, a loader-like beacon, a postfix calculator), with a build script
 and the rules for keeping them held out. No model run on them exists yet.
+## Iteration 5: blind role questions and a calibrated keep threshold
+
+Details in [CALIBRATION.md](CALIBRATION.md).
+
+1. Blind role questions (default on): a role claim is checked by asking whether the code it is about,
+   or anything it calls, does that job at all, answered from the binary without the claim. A "no"
+   over a closed call reach strikes it. On all three banks it contradicted 8 claims, all false; the
+   replay strikes one more false claim on the baseline bank and no true one (36/44 kept true, 82%).
+2. A combined claim score and a keep threshold calibrated on held-out functions (`--calibration`,
+   off by default). In functions mode at an 80% target, 80% of held-out functions had no false claim
+   kept (review alone: 70%), keeping 237 of review's 332 claims; at 90%, 91% clean and a third of the
+   claims kept. The score's AUROC is 0.66: not yet strong enough to certify "kept claims at least 90%
+   true" (claims mode), which needs about 160 kept calibration claims or a stronger score.
+3. Reason first, then JSON (`--reason-first`, off): needs a new run and a graded sample.
 
 ## Log
 
@@ -401,5 +415,8 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-09 | replay on the PR 27 bank: symbolic checks (validator rerun, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 44/47 (94%) | 3 | 72/100 (72%) | 25/28 | 28/72 |
 | 2026-12-09 | size run at 2fccb41, graded blind to model (interval 75 to 97%) | qwen3.5-4b Q4_K_M | combo (42 functions) | 39/45 (87%) | 6 | 70/100 (70%) | 24/30 | 31/70 |
 | 2026-12-09 | size run at 2fccb41, graded blind to model (interval 87 to 100%) | qwen3.5-9b | combo (42 functions) | 64/68 (94%) | 4 | 89/100 (89%) | 7/11 | 25/89 |
+| 2026-12-09 | replay on the baseline bank: blind role questions (validator, symbolic, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/44 (82%) | 8 | 60/100 (60%) | 32/40 | 24/60 |
+| 2026-12-09 | held-out functions, 8 splits pooled: calibrated keep, functions mode 80% (review alone: 278/332) | qwen3.5-4b Q4_K_M | combo (42 functions) | 201/237 (85%) | 36 | - | - | - |
+| 2026-12-09 | held-out functions, 8 splits pooled: calibrated keep, functions mode 90% | qwen3.5-4b Q4_K_M | combo (42 functions) | 96/109 (88%) | 13 | - | - | - |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.

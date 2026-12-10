@@ -20,7 +20,7 @@ class Claimant(HeuristicModel):
         out = super().act(messages, schema, ctx)
         if ctx.kinds != ("identity", "behavior", "data", "relation", "hypothesis") and ctx.task["kind"] == "func":
             src = [c for c in out["claims"] if c["cites"]][:1]
-            word = "hash" if ctx.task["lo"] % 2 == 0 else "parser"
+            word = "hash" if ctx.task["id"] % 2 == 0 else "parser"  # by task, not address: clang aligns every function to 16
             out["claims"] = [dict(c, claim=f"{ctx.task['payload']['name']} is a {word} routine.", kind="behavior",
                                   confidence="high") for c in src]
         return out

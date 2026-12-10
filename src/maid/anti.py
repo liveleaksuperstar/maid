@@ -91,7 +91,7 @@ def _imm_before(insns, k, regs=("ecx", "edi", "rcx", "rdi")):
     return None, None
 
 
-def checks(recs: list[dict]) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
+def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
     """(category, sentence, [(ev, quote, addr)]) for each check found, one per category.
 
     Each rule asks for the shape of a check, not the mere use of an API: two clock reads, a long sleep,
@@ -139,7 +139,7 @@ def checks(recs: list[dict]) -> list[tuple[str, str, list[tuple[str, str, str]]]
             found["vm"] = (f"talks to the VMware backdoor port with in at {addr}", [cite])
         if re.search(r"\bint 0x2d\b", insn) and "debugger" not in found:
             found["debugger"] = (f"executes int 0x2d at {addr}, which a debugger swallows", [cite])
-        if re.search(r"(fs:\[0x30\]|gs:\[0x60\])", insn) and "peb" not in found:
+        if windows and re.search(r"(fs:\[0x30\]|gs:\[0x60\])", insn) and "peb" not in found:
             found["peb"] = (f"reads the process environment block at {addr} (its BeingDebugged flag and heap "
                             "flags reveal a debugger)", [cite])
         if '"' in note and "vmstr" not in found:
