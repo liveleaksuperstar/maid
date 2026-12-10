@@ -57,14 +57,16 @@ fi
 [ -e "$OUT/rules-cxx.done" ] && counts "$OUT/cxx"
 
 if curl -sf -m 5 "$ENDPOINT/models" > /dev/null; then
-  M=(--model openai --endpoint "$ENDPOINT" --model-name "$MODEL")
-  [ -e "$OUT/build-long.done" ] && step model-long sh -c "rm -rf '$OUT/m-long' && maid run '$OUT/long_probe' --out '$OUT/m-long' --quiet ${M[*]}"
+  # each model run is capped (MODEL_TIMEOUT seconds, default 1200) so one binary never holds the GPU
+  # for hours; a capped run still counts: summary.txt shows how far it got
+  M=(--model openai --endpoint "$ENDPOINT" --model-name "$MODEL" --timeout "${MODEL_TIMEOUT:-1200}")
+  [ -e "$OUT/build-long.done" ] && step model-long sh -c "rm -rf '$OUT/m-long' && { maid run '$OUT/long_probe' --out '$OUT/m-long' --quiet ${M[*]}; [ -e '$OUT/m-long/maid.db' ]; }"
   [ -e "$OUT/model-long.done" ] && counts "$OUT/m-long"
   if [ "$RUST" = 1 ]; then
-    step model-rust sh -c "rm -rf '$OUT/m-rust' && maid run '$OUT/rust_probe.strip' --out '$OUT/m-rust' --quiet ${M[*]}"
+    step model-rust sh -c "rm -rf '$OUT/m-rust' && { maid run '$OUT/rust_probe.strip' --out '$OUT/m-rust' --quiet ${M[*]}; [ -e '$OUT/m-rust/maid.db' ]; }"
     [ -e "$OUT/model-rust.done" ] && counts "$OUT/m-rust"
   fi
-  step model-ls sh -c "rm -rf '$OUT/m-ls' && maid run /bin/ls --out '$OUT/m-ls' --quiet ${M[*]}"
+  step model-ls sh -c "rm -rf '$OUT/m-ls' && { maid run /bin/ls --out '$OUT/m-ls' --quiet ${M[*]}; [ -e '$OUT/m-ls/maid.db' ]; }"
   [ -e "$OUT/model-ls.done" ] && counts "$OUT/m-ls"
 else
   note "no model server at $ENDPOINT: model steps skipped (start one with maid serve, then run again)"
