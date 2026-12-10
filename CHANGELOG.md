@@ -9,12 +9,46 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- Blind role questions in review (`--blind`, default on): a claim that code prints, uses the
+  network, encrypts, checks for a debugger, compares a password or runs a command is checked
+  against the binary without the claim in view, and struck when nothing in its call reach does it.
+- A calibrated keep threshold (`maid accuracy calibrate`, `--calibration`, `--keep-target`,
+  `--keep-mode`, `--keep-confidence`): one score per claim from the gate's signals, and a threshold
+  with a stated guarantee on held-out graded claims (docs/CALIBRATION.md).
+- `--reason-first`: the author reasons in plain text before writing each JSON step.
+
+- `--author-votes N`: self-consistency voting for the writer. Each claim batch is asked for N - 1
+  more times at a higher temperature; a behaviour, identity or hypothesis claim is kept only if at
+  least half the answers make it. Default 1.
+- `integrations/ghidra/maid_decompile.py`: runs Ghidra headless and writes the `--decompiled`
+  export, with clear exit codes when Ghidra or Java is missing or Ghidra fails.
+- `bench/selfplay/selfplay.py --runs NAME` for A/B arms, `run --decompile`, and a "role claims" line
+  in `grade`.
+
 - `maid serve --engine mlx`: maid's own MLX server for Apple Silicon (`python -m maidmlx`,
   `pip install 'maid[mlx]'`), with JSON-schema constrained output through llguidance, under the
   same memory budget and cap as llama-server.
 
+- `maid accuracy score` prints a Wilson interval and a function-resampled interval beside the
+  kept truth rate, the share of true claims the gate kept, the share of functions whose kept claims
+  are all true, and the rate by kind, task and claim length. New actions: `compare` (two gates on
+  the same claims, or two runs), `signals` (AUROC and risk against coverage of any per-claim
+  score), `split` (calibration and test halves that share no function or text), `graders`
+  (agreement of two gradings), `plan` (graded claims a target needs).
+- Two graded runs on today's code: the 4B (39 of 45 kept claims true) and the 9B (64 of 68).
+- `bench/probe/`: activation dump and linear truth-probe fit for the 4B (needs torch on the GPU
+  machine; not yet run). `bench/heldout/`: four programs nothing in maid was tuned on.
+- `MAID_MAX_CLAIM_WORDS=N` (an experiment, off by default): a model claim of more than N words is
+  sent back once to be cut to one fact.
+
 ### Changed
 
+- Validator rule 8 uses a fixed list of 27 roles, each with the evidence it needs (purpose.py). The
+  evidence must be on a quoted line, in the cited code of the function the role is about, or in a
+  verified record. The rule now applies to identity and relation claims too, and refuses purpose
+  phrases outside the list and words of intent. The writer's prompt lists the same roles.
+  It replaces the second review's rule 8 (A3) and keeps its grounds for the capability families.
+- A function's decompiled C, when imported, is shown first and pinned with its disassembly.
 - Every model reply is checked against the JSON schema it was asked for (schemacheck.py); one
   that breaks it is a bad reply, as one that does not parse already was. Servers that accept
   `response_format` and ignore it (mlx_lm.server, Ollama's MLX engine) no longer slip

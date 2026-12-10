@@ -8,17 +8,19 @@ Rejected claims go back to the model once with the validator's errors, then are 
 from __future__ import annotations
 
 import json
+import os
 
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .authority import UNTRUSTED_NOTE, fence, injection
+from . import purpose, vote
 from .evidence import EvidenceStore
 from .llm import ModelError, ModelUnavailable
 from .names import ALGORITHMS
 from .tools import TOOL_SPECS, ToolError, Tools
-from .validator import CONFIDENCE, KINDS, Validator, norm
+from .validator import CONFIDENCE, KINDS, Validator, Verdict, norm
 
 SYSTEM = (
     "You are a careful reverse-engineering analyst working on one small task.\n"
@@ -58,6 +60,7 @@ MAX_CLAIMS = 8  # per step; the interpretive step lowers it (ctx.max_claims)
 MODEL_CITES = 4  # cites per model claim in the schema (the validator allows up to MAX_CITES for the rules)
 PROMPT_BUDGET_CHARS = 16000  # roughly 4K tokens of working set, per the design doc
 MAX_STEPS = 6
+PURPOSE_TASKS = ("func", "module", "special", "flow", "rollup", "library")  # tasks that may give code a role
 MAX_REPEATS = 2  # tool calls that bring nothing new before tools are closed for the task
 
 
@@ -159,6 +162,9 @@ def build_messages(ctx: TaskContext) -> list[dict]:
         parts.append(f"The mechanical facts are already proven below. Add only {', '.join(ctx.kinds)} claims, "
                      f"at most {ctx.max_claims}: what the code does as a whole and why. If there is nothing "
                      "to add, reply with an empty claim batch and next done.")
+    if ctx.task.get("kind") in PURPOSE_TASKS and ("behavior" in ctx.kinds or "hypothesis" in ctx.kinds):
+        parts.append("ROLES. To give code a purpose, use one of these roles and cite what it needs; otherwise say "
+                     "what the code does, not what it is for:\n" + purpose.prompt_list())
     if ctx.notes and ctx.notes_cited:
         parts.append("The rules.proven record below lists what is ALREADY PROVEN (calls, references, layout). "
                      "Do not repeat it; build on it, and quote its lines when you rely on them.")
@@ -173,6 +179,11 @@ def build_messages(ctx: TaskContext) -> list[dict]:
                      'claim with "confirms": ID or "refutes": ID that cites evidence the hypothesis did not:\n'
                      + fence("hypotheses", "\n".join(f"H{i}: {t}" for i, t in ctx.hypotheses)))
     shown, left_out = shown_evidence(ctx)
+    if any(ctx.store.get(ev)["tool"] == "func.decompile" for ev, _ in shown):
+        parts.append("The func.decompile record is the decompiler's C for this function. Read it for what the "
+                     "code does: loops, branches, arguments, return value. Its names (FUN_, param_1, local_10, "
+                     "DAT_) are the decompiler's, and it can render strings and constants wrongly: cite the "
+                     "disassembly or data line for every address, number and string you state.")
     parts.append("EVIDENCE:\n" + "\n\n".join(fence(ev, p) for ev, p in shown))
     if left_out:  # say what is missing, so the model neither guesses at it nor cites it (M1)
         parts.append(f"NOT SHOWN, to fit the prompt: {len(left_out)} record(s) ({', '.join(left_out[:6])}"
@@ -191,7 +202,8 @@ def build_messages(ctx: TaskContext) -> list[dict]:
 
 
 PIN_SHARE = 0.6  # of the budget, at most, for the task's own pages; the rest goes to the newest records
-PIN_TOOLS = ("disasm.range", "rules.proven")
+PIN_TOOLS = ("func.decompile", "disasm.range", "rules.proven")
+DECOMPILE_PIN_CHARS = 5000  # the pseudo-C's share of the pinned budget: a long function keeps room for its disassembly
 
 
 def _pinned(ctx: TaskContext) -> list[str]:
@@ -206,7 +218,9 @@ def _pinned(ctx: TaskContext) -> list[str]:
         if rec["tool"] == "rules.proven" or (lo is not None and rec["lo"] is not None
                                              and rec["lo"] < hi and rec["hi"] > lo):
             out.append(ev)
-    return out
+    # the function's pseudo-C first, when the user imported one: a small model reads C better than
+    # assembly, and the disassembly pages after it still carry the addresses claims cite (rule 5d)
+    return sorted(out, key=lambda ev: ctx.store.get(ev)["tool"] != "func.decompile")
 
 
 def shown_evidence(ctx: TaskContext, budget: int = PROMPT_BUDGET_CHARS) -> tuple[list[tuple[str, str]], list[str]]:
@@ -217,7 +231,8 @@ def shown_evidence(ctx: TaskContext, budget: int = PROMPT_BUDGET_CHARS) -> tuple
     pinned = _pinned(ctx)
     pin_budget = int(budget * PIN_SHARE)
     for ev in pinned:
-        p = ctx.store.preview(ev, limit=min(4000, max(pin_budget, 0)))
+        cap = DECOMPILE_PIN_CHARS if ctx.store.get(ev)["tool"] == "func.decompile" else 4000
+        p = ctx.store.preview(ev, limit=min(cap, max(pin_budget, 0)))
         if len(p) > pin_budget and previews:
             break
         previews[ev] = p
@@ -290,17 +305,33 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         claims = out.get("claims") or []
         if getattr(model, "name", "") != "heuristic":  # the cap is for models; rules may write more
             claims = claims[:ctx.max_claims]
+        agreed: dict[int, str] = {}
+        n = vote.votes_of(model)
+        if n > 1 and claims and getattr(model, "name", "") != "heuristic":  # self-consistency (vote.py)
+            shown_ids = [ev for ev, _ in shown_evidence(ctx)[0]]
+            claims, outvoted, agreed = vote.consensus(
+                model, build_messages(ctx), batch_schema(shown_ids, ctx.kinds, ctx.max_claims,
+                                                         [h for h, _ in ctx.hypotheses]), ctx, claims, n)
+            res.dropped += outvoted
         for claim in claims:
             gate = _gate(ctx, claim, getattr(model, "name", "") == "heuristic")
             if gate:  # outside what this step may say: dropped without a repair round
                 res.dropped.append({"claim": claim, "errors": [gate]})
                 continue
+            claim_in = claim
             claim, moved = _repoint(ctx, claim)
             v = validator.check(claim)
             if v.ok and moved:
                 v.notes.extend(moved)
+            long = None if getattr(model, "name", "") == "heuristic" else too_long(claim)
+            if v.ok and long:  # an experiment, off unless MAID_MAX_CLAIM_WORDS is set (docs/ACCURACY.md)
+                v = Verdict(False, v.claim, [long])
+            if v.ok and id(claim_in) in agreed:
+                v.notes.append("self-consistency: made in " + agreed[id(claim_in)])
             if not v.ok:
                 v = _repair(ctx, model, validator, claim, v.errors)
+                if v.ok and long and too_long(v.claim):
+                    v = Verdict(False, v.claim, [too_long(v.claim)])
             if v.ok:
                 res.accepted.append(v.claim | ({"validator_notes": v.notes} if v.notes else {}))
                 ctx.notes.append(v.claim["claim"])
@@ -392,6 +423,22 @@ def _repoint(ctx: TaskContext, claim: Any) -> tuple[Any, list[str]]:
             cites.append(c | {"ev": new})
             moved.append(f"cite {i} moved from {c['ev']} to {new}, where the quote is")
     return (claim | {"cites": cites}, moved) if moved else (claim, [])
+
+
+def too_long(claim: dict) -> str | None:
+    """With MAID_MAX_CLAIM_WORDS=N set, a model claim of more than N words is sent back once to be cut
+    to one fact. Off by default. Why: in every graded run long claims are the false ones (of the
+    4B's claims of 26 words or more, 27 of 44 were true; under 18 words, 14 of 16), and a claim is
+    false when any part of it is. Only the model's claims: the rules write long, exact ones."""
+    try:
+        limit = int(os.environ.get("MAID_MAX_CLAIM_WORDS", "0"))
+    except ValueError:
+        return None
+    text = claim.get("claim") if isinstance(claim, dict) else None
+    if limit <= 0 or not isinstance(text, str) or len(text.split()) <= limit:
+        return None
+    return (f"the claim has {len(text.split())} words; state one fact in at most {limit} words, the one the quote "
+            f"shows most directly, and leave the rest for another claim")
 
 
 def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, errors: list[str]):

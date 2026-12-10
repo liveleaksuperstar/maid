@@ -89,8 +89,9 @@ def _func_gather(tools: Tools, t: dict) -> list[str]:
         notes = bottomup.ranked(tools.store, _notes_of(tools, read), 2 * MODULE_NOTES)
         return notes + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _cfg(tools, t)
     ev = tools.disasm_range(t["lo"], t["hi"])
-    return (ev + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _keys(tools, t) + _cfg(tools, t)
-            + _decompiled(tools, t) + _emulate(tools, t, ev))
+    # the pseudo-C, when imported, comes first: the prompt shows records in this order (agent.PIN_TOOLS)
+    return (_decompiled(tools, t) + ev + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _keys(tools, t)
+            + _cfg(tools, t) + _emulate(tools, t, ev))
 
 
 def _chunk_gather(tools: Tools, t: dict) -> list[str]:
@@ -194,7 +195,7 @@ KINDS: dict[str, KindSpec] = {
     "func": KindSpec(
         lambda t: (f"Explain function {_by_addr(t)}{_demangled(t)} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
                    "calls, which strings and data it uses, who calls it, and what it most likely does. If the "
-                   "evidence suggests a purpose, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
+                   "evidence suggests a purpose from the ROLES list, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
                    "line: it already states each condition." + _parts(t)),
         _func_gather,
         ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match", "crypto.keys",

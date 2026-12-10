@@ -81,6 +81,21 @@ def record(kind: str, messages: list[dict], schema: dict, reply: Any, meta: dict
         pass
 
 
+# Reason first, then JSON (docs/CALIBRATION.md): JSON-constrained decoding from the first token costs a
+# small model accuracy on reasoning (Tam et al., arXiv 2408.02442: 75.1 in text, 48.9 under a schema,
+# "nearly identical" to text when it answers freely and converts afterwards). The first call answers in
+# words with no schema; the second turns those words into the step's JSON, under the schema as before,
+# so every evidence ID and quote is still checked. Closed choices (kind, the tool) stay in the schema.
+REASON_ASK = ("Before the JSON, think in plain text (no JSON, at most 200 words): what the code does as a "
+              "whole; for each conclusion, the evidence ID and the exact line that shows it; what the "
+              "evidence does not show; and whether a tool call (which one, with which arguments) would "
+              "answer an open question better than a claim.")
+REASON_CONVERT = ("Now write your step as JSON matching the schema: the one tool call your notes asked for, "
+                  "or the claims your notes support. Copy every quote exactly from EVIDENCE, not from your "
+                  "notes. Leave out anything your notes marked as not shown.")
+REASON_TOKENS = 450
+REASON_CHARS = 2400
+
 JUDGE_EVIDENCE_CHARS = 16000  # all of a task's cited lines in one call; maid serves 16K tokens of context
 CHARS_PER_TOKEN = 2.0  # disassembly and hex tokenize poorly (a guess on the safe side; prose is nearer 4)
 MIN_JUDGE_CHARS = 2000
@@ -145,6 +160,7 @@ class OpenAICompatModel:
         temperature: float = 0.2,
         max_tokens: int = 2048,  # four claims with quoted cites can pass 1024 (three cut-off replies on stb_image)
         seed: int = 1,  # sent with every request and recorded in the pin, so a run can be repeated (M2.4)
+        reason_first: bool = False,  # think in plain text, then convert to the JSON step (REASON_FIRST)
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -153,6 +169,7 @@ class OpenAICompatModel:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.seed = seed
+        self.reason_first = reason_first
         self.retry_delays = RETRY_DELAYS
         self.usage = Usage()
         self.session = requests.Session()
@@ -189,16 +206,17 @@ class OpenAICompatModel:
         return n if isinstance(n, int) and not isinstance(n, bool) and 0 < n <= 64 else None
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
-              kind: str = "act", meta: dict | None = None, purpose: str = "author") -> dict:
+              kind: str = "act", meta: dict | None = None, purpose: str = "author", seed: int | None = None,
+              temperature: float | None = None) -> dict:
         body = {
             "model": self.model,
             "messages": messages,
-            "temperature": self.temperature,
+            "temperature": self.temperature if temperature is None else temperature,
             "max_tokens": max_tokens or self.max_tokens,
             "response_format": {"type": "json_schema", "json_schema": {"name": "step", "strict": True,
                                                                         "schema": schema}},
             "chat_template_kwargs": {"enable_thinking": False},
-            "seed": self.seed,
+            "seed": self.seed if seed is None else seed,
             "cache_prompt": True,  # llama-server reuses the KV cache for the prompt's unchanged prefix (M2.3)
         }
         try:
@@ -211,7 +229,7 @@ class OpenAICompatModel:
                 budget = body["max_tokens"]
                 if retry:  # a cut-off reply is never valid JSON: ask once more with twice the room
                     return self._chat(messages, schema, max_tokens=2 * budget, retry=False, kind=kind, meta=meta,
-                                      purpose=purpose)
+                                      purpose=purpose, seed=seed, temperature=temperature)
                 raise ModelError(f"model reply cut off at {budget} tokens")
             out = json.loads(choice["message"]["content"])
         except (requests.RequestException, KeyError, IndexError, ValueError) as e:
@@ -221,7 +239,9 @@ class OpenAICompatModel:
         problem = schemacheck.check(out, schema)
         if problem:  # a server that ignores response_format (mlx_lm.server, Ollama's MLX engine) gets here
             raise ModelError(f"model reply breaks the schema: {problem[:200]}")
-        record(kind, messages, schema, out, {"model": self.model, "seed": self.seed, **(meta or {})})
+        record(kind, messages, schema, out, {"model": self.model, "seed": self.seed if seed is None else seed,
+                                             **({"temperature": temperature} if temperature is not None else {}),
+                                             **(meta or {})})
         return out
 
     def _count(self, purpose: str, reply: Any, seconds: float) -> None:
@@ -254,13 +274,48 @@ class OpenAICompatModel:
             time.sleep(delay)
         raise ModelUnavailable(f"model server {self.base_url} unavailable: {last}")
 
-    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None, seed: int | None = None,
+            temperature: float | None = None) -> dict:
+        """One writer step. seed and temperature override the model's own for this call only
+        (self-consistency samples, vote.py); the defaults keep a run repeatable."""
         task = getattr(ctx, "task", None)
         kind = task.get("kind") if isinstance(task, dict) else None
         # summaries over other tasks' notes are the decomposition's own cost: counted apart
-        return self._chat(messages, schema, purpose="summary" if kind in SUMMARY_KINDS else "author",
-                          meta={"task": task.get("id"), "attempt": task.get("attempts")}
-                          if isinstance(task, dict) else None)
+        if seed is not None:  # a self-consistency sample (vote.py): straight to JSON, its own seed and temperature
+            return self._chat(messages, schema, purpose="vote", seed=seed, temperature=temperature,
+                              meta={"task": task.get("id"), "attempt": task.get("attempts")}
+                              if isinstance(task, dict) else None)
+        purpose = "summary" if kind in SUMMARY_KINDS else "author"
+        meta = {"task": task.get("id"), "attempt": task.get("attempts")} if isinstance(task, dict) else None
+        if self.reason_first and len(messages) == 2:  # a step, not a repair round (that carries its claim)
+            notes = self._reason(messages, purpose, meta)
+            if notes:
+                return self._chat(messages + [{"role": "assistant", "content": notes},
+                                              {"role": "user", "content": REASON_CONVERT}],
+                                  schema, kind="act-convert", purpose=purpose, meta=meta)
+        return self._chat(messages, schema, purpose=purpose, meta=meta)
+
+    def _reason(self, messages: list[dict], purpose: str, meta: dict | None) -> str:
+        """The free-text half of reason-first: the same prompt, no schema, a bounded answer. Empty when the
+        reply is unusable, and the step falls back to JSON from the first token."""
+        msgs = messages + [{"role": "user", "content": REASON_ASK}]
+        body = {"model": self.model, "messages": msgs, "temperature": self.temperature,
+                "max_tokens": REASON_TOKENS, "chat_template_kwargs": {"enable_thinking": False},
+                "seed": self.seed, "cache_prompt": True}
+        try:
+            t0 = time.monotonic()
+            reply = self._post(body).json()
+            self._count(purpose + "-reason", reply, time.monotonic() - t0)
+            text = reply["choices"][0]["message"]["content"]
+        except ModelUnavailable:
+            raise
+        except (requests.RequestException, KeyError, IndexError, TypeError, ValueError, ModelError):
+            return ""
+        if not isinstance(text, str) or not text.strip():
+            return ""
+        text = text.strip()[:REASON_CHARS]
+        record("act-reason", msgs, {}, text, {"model": self.model, "seed": self.seed, **(meta or {})})
+        return text
 
     def critique(self, messages: list[dict], schema: dict) -> dict:
         """One critic step (critic.py): a challenge or a verdict, as JSON."""
@@ -364,7 +419,7 @@ class FallbackModel:
         why = [m.reachable() for m in self.models if hasattr(m, "reachable")]
         return None if not why or any(w is None for w in why) else "; ".join(why)
 
-    def _call(self, method: str, *args):
+    def _call(self, method: str, *args, **kw):
         err: ModelUnavailable | None = None
         now = time.time()
         with self.lock:  # other workers' threads write `down` under the lock (P3)
@@ -372,7 +427,7 @@ class FallbackModel:
         order = [k for k in range(len(self.models)) if down.get(k, 0) <= now] or list(range(len(self.models)))
         for k in order:
             try:
-                out = getattr(self.models[k], method)(*args)
+                out = getattr(self.models[k], method)(*args, **kw)
             except ModelUnavailable as e:
                 with self.lock:
                     self.down[k] = time.time() + self.cooldown
@@ -384,8 +439,8 @@ class FallbackModel:
             return out
         raise err or ModelUnavailable("no model answered")
 
-    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
-        return self._call("act", messages, schema, ctx)
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None, **sampling) -> dict:
+        return self._call("act", messages, schema, ctx, **sampling)
 
     def judge(self, claim: dict, evidence: list[str]) -> bool | None:
         return self._call("judge", claim, evidence)

@@ -38,9 +38,11 @@ def _check_endpoints(args) -> None:
 
 
 def _votes(model, args):
-    """The judge's vote count travels with the model that judges (verify.judge_claims reads it)."""
+    """The judge's vote count travels with the model that judges (verify.judge_claims reads it), and the
+    writer's self-consistency sample count with the model that writes (vote.py, agent.run_agent)."""
     if model is not None:
         model.judge_votes = max(1, getattr(args, "judge_votes", 1) or 1)
+        model.author_votes = max(1, min(9, getattr(args, "author_votes", 1) or 1))
     return model
 
 
@@ -52,11 +54,13 @@ def _author_model(args):
     _check_endpoints(args)
     if args.model == "heuristic":
         return HeuristicModel()
-    primary = OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"))
+    reason = bool(getattr(args, "reason_first", False))
+    primary = OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"), reason_first=reason)
     if not getattr(args, "fallback_endpoint", None):
         return primary
     fallback = OpenAICompatModel(args.fallback_endpoint, args.fallback_model_name or args.model_name,
-                                 os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"))
+                                 os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"),
+                                 reason_first=reason)
     return FallbackModel([primary, fallback])
 
 
@@ -108,7 +112,8 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "symbolic", "judge_votes", "judge_endpoint",
+_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "symbolic", "judge_votes", "author_votes",
+              "judge_endpoint",
               "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
 
@@ -132,6 +137,8 @@ def _procs(args, db: str) -> list[list[str]]:
             argv += ["--" + k.replace("_", "-"), str(v)]
     if args.strict:
         argv.append("--strict")
+    if getattr(args, "reason_first", False):
+        argv.append("--reason-first")
     return [argv + ["--name", f"function-p{i + 1}"] for i in range(n)]
 
 
@@ -210,6 +217,16 @@ def cmd_run(args) -> int:
     except ValueError as e:
         print(f"maid: {e}", file=sys.stderr)
         return 2
+    keep = {"blind": getattr(args, "blind", "on") != "off"}
+    if getattr(args, "calibration", None):
+        try:
+            gate = _keep_gate(args)
+        except (OSError, ValueError) as e:
+            print(f"maid: --calibration: {e}", file=sys.stderr)
+            return 2
+        keep.update(calibration=gate.cal, target=gate.target, confidence=gate.confidence, mode=gate.mode)
+        if not args.quiet:
+            print(f"keep gate: {gate.statement()}")
     emulate = "off"
     if getattr(args, "emulate", False):
         from .authority import Refused, require_user
@@ -228,6 +245,7 @@ def cmd_run(args) -> int:
     with tx(coord.con):
         set_meta(coord.con, "agents", "single" if single else "multi")
         set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
+        set_meta(coord.con, "keep_gate", json.dumps(keep))  # review reads it (worker.keep_gate), --procs too
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -615,7 +633,20 @@ def cmd_accuracy(args) -> int:
         print(f"{len(rows)} claims to {args.out}; {len(rows) - todo} graded from the bank, {todo} to grade "
               f"(set \"true\" to true or false, and \"why\" for a false one)", file=sys.stderr)
         return 0
-    rows = accuracy.load(args.file)
+    if args.action == "plan":
+        from . import accstats
+
+        p = accstats.plan(args.from_rate, args.to_rate, args.conf, args.power, args.design_effect)
+        print(json.dumps(p, indent=2) if args.json else accstats.plan_markdown(p))
+        return 0
+    if args.action == "calibrate":
+        return _calibrate(args)
+    if not args.file:
+        print(f"maid accuracy {args.action}: a graded FILE is required", file=sys.stderr)
+        return 2
+    rows = accuracy.load(args.file[0])
+    if args.action in ("compare", "graders", "signals", "split"):
+        return _accuracy_stats(args, rows)
     field = "kept"
     if args.action == "replay":
         if not args.db:
@@ -628,7 +659,13 @@ def cmd_accuracy(args) -> int:
             from .claimcheck import Checker
 
             checker = Checker(open_binary(args.binary))
-        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive", checker)
+        blind = None
+        if args.binary and args.blind != "off":
+            from .blindcheck import BlindChecker
+
+            blind = BlindChecker(open_binary(args.binary))
+        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive", checker, blind,
+                               _keep_gate(args))
         field = "replay_kept"
         if args.out:
             accuracy.save(args.out, rows)
@@ -638,14 +675,157 @@ def cmd_accuracy(args) -> int:
                       f"#{r.get('n')}: {r['claim']['claim'][:90]}  [{(r.get('replay_why') or '')[:100]}]",
                       file=sys.stderr)
     s = accuracy.score(rows, field)
+    from . import accstats
+
+    stats = accstats.summary(rows, field, args.conf, seed=args.seed)
     if args.json:
-        print(json.dumps(s, indent=2))
+        print(json.dumps({**s, "intervals": stats}, indent=2))
     else:
-        print(accuracy.markdown(s, args.label or ""))
+        print(accuracy.markdown(s, args.label or "") + accstats.markdown(stats))
+    if args.action == "replay" and not args.json:
+        c = accstats.compare_paired(rows, "kept", "replay_kept", args.conf, seed=args.seed)
+        print(_paired_text(c, "the recorded gate", "today's gate"))
     if args.log:
         accuracy.append_log(args.log, accuracy.log_row(s, args.label or args.action, args.log_model or "?",
                                                        args.log_binary or "?"))
         print(f"row added to {args.log}", file=sys.stderr)
+    return 0
+
+
+def _paired_text(c: dict, a: str, b: str) -> str:
+    def iv(x):
+        return "-" if x is None else f"{100 * x[0]:+.0f} to {100 * x[1]:+.0f} points"
+
+    def pts(x):
+        return "-" if x is None else f"{100 * x:+.1f} points"
+    return (f"{b} against {a}, on the same {c['claims']} graded claims:\n"
+            f"- changes for the better: {c['good']} ({c['false_now_struck']} false now struck, {c['true_now_kept']} true "
+            f"now kept); for the worse: {c['bad']} ({c['true_now_struck']} true now struck, {c['false_now_kept']} false "
+            f"now kept); sign test p = {c['sign_p']}\n"
+            f"- kept truth rate {pts(c['kept_true_rate_diff'])} (interval {iv(c['kept_true_rate_diff_interval'])}); "
+            f"share of true claims kept {pts(c['true_kept_diff'])} (interval {iv(c['true_kept_diff_interval'])})\n")
+
+
+def _accuracy_stats(args, rows: list[dict]) -> int:
+    """compare, graders, signals and split: the uncertainty side of `maid accuracy` (accstats.py)."""
+    from . import accstats, accuracy
+
+    if args.action == "split":
+        if not args.out:
+            print("maid accuracy split: --out PREFIX is required (writes PREFIX.cal.jsonl and PREFIX.test.jsonl)",
+                  file=sys.stderr)
+            return 2
+        rows, clash = accstats.dedupe(rows)
+        cal, test = accstats.split(rows, args.test_share, args.seed, args.by)
+        accuracy.save(args.out + ".cal.jsonl", cal)
+        accuracy.save(args.out + ".test.jsonl", test)
+        print(f"{len(cal)} claims to {args.out}.cal.jsonl, {len(test)} to {args.out}.test.jsonl "
+              f"(split by {args.by}; {len(clash)} repeated claims with conflicting grades)", file=sys.stderr)
+        return 0
+    if args.action == "signals":
+        names = args.signal or ["gate", "shortness", "confidence"] + \
+            (["replay_gate"] if any("replay_kept" in r for r in rows) else []) + \
+            (["score"] if any("score" in r for r in rows) else [])
+        res = {n: accstats.signal(rows, accstats.signal_getter(n), args.conf, seed=args.seed) for n in names}
+        print(json.dumps(res, indent=2) if args.json else accstats.signals_markdown(res))
+        return 0
+    if args.action == "graders":
+        if not args.other:
+            print("maid accuracy graders: --other FILE (the second grading of the same claims) is required", file=sys.stderr)
+            return 2
+        g = accstats.graders(rows, accuracy.load(args.other))
+        if args.json:
+            print(json.dumps(g, indent=2))
+        elif not g["both_graded"]:
+            print("no claim is graded in both files")
+        else:
+            print(f"graded by both: {g['both_graded']}; agree on {g['agree']} ({100 * g['agreement']:.0f}%, "
+                  f"interval {100 * g['agreement_wilson'][0]:.0f} to {100 * g['agreement_wilson'][1]:.0f}%); "
+                  f"Cohen's kappa {g['kappa']}\n"
+                  f"both true {g['both_true']}, both false {g['both_false']}, only FILE true {g['a_true_b_false']}, "
+                  f"only --other true {g['a_false_b_true']}")
+            for d in g["disagree"]:
+                print(f"- {d['claim'][:110]}\n    FILE: {d['a']} {(d['a_why'] or '')[:90]}\n    other: {d['b']} {(d['b_why'] or '')[:90]}")
+        return 0
+    # compare
+    if args.other:
+        other = accuracy.load(args.other)
+        fa, fb = args.field or "kept", args.other_field or args.field or "kept"
+        c = accstats.compare_runs(rows, other, fa, fb, args.conf, seed=args.seed)
+        if args.json:
+            print(json.dumps(c, indent=2))
+        else:
+            iv = c["interval"]
+            print(f"kept truth rate: FILE {c['kept_true_rate_a']}, --other {c['kept_true_rate_b']}, difference "
+                  f"{c['diff']}" + ("" if iv is None else f" (interval {iv[0]:+.3f} to {iv[1]:+.3f}; --other is ahead in "
+                                    f"{100 * c['share_of_draws_b_better']:.0f}% of resamples)") +
+                  "\nThe two files hold different claims, so this is the unpaired comparison: it needs a few hundred "
+                  "graded claims per run to see a 5-point gap (`maid accuracy plan`).")
+        return 0
+    fa, fb = args.field or "kept", args.other_field or "replay_kept"
+    if not any(fb in r for r in rows):
+        print(f"maid accuracy compare: no row has \"{fb}\"; give a replay's --out file, or --other FILE for two runs",
+              file=sys.stderr)
+        return 2
+    c = accstats.compare_paired(rows, fa, fb, args.conf, seed=args.seed)
+    print(json.dumps(c, indent=2) if args.json else _paired_text(c, f'"{fa}"', f'"{fb}"'))
+    return 0
+
+
+def _keep_gate(args):
+    """The calibrated keep gate (calibrate.KeepGate) from --calibration, or None."""
+    if not getattr(args, "calibration", None):
+        return None
+    from .calibrate import KeepGate, load
+
+    return KeepGate(load(args.calibration), getattr(args, "keep_target", None),
+                    getattr(args, "keep_confidence", None), getattr(args, "keep_mode", None))
+
+
+def _calibrate(args) -> int:
+    """Fit the combined claim score and its keep threshold on replayed banks (calibrate.py)."""
+    from . import accuracy, calibrate
+
+    if not args.file or not args.out:
+        print("maid accuracy calibrate: replayed banks (FILE ...) and --out are required", file=sys.stderr)
+        return 2
+    rows = [r for path in args.file for r in accuracy.load(path)]
+    if not any("signals" in r for r in rows):
+        print("maid accuracy calibrate: no row has signals; replay the banks first "
+              "(maid accuracy replay BANK --db DB --binary BIN --out replayed.jsonl)", file=sys.stderr)
+        return 2
+    target, conf = args.keep_target or 0.9, args.keep_confidence or 0.9
+    try:
+        parts = tuple(float(x) for x in (args.split or "40,30,30").split(","))
+        assert len(parts) == 3 and parts[0] > 0 and parts[1] > 0 and min(parts) >= 0
+    except (ValueError, AssertionError):
+        print("maid accuracy calibrate: --split takes three shares, fit,calibration,test (e.g. 40,30,30)",
+              file=sys.stderr)
+        return 2
+    cal = calibrate.build(rows, target, conf, sources=[os.path.basename(p) for p in args.file], parts=parts,
+                          mode=args.keep_mode or "claims")
+    with open(args.out, "w") as f:
+        json.dump(cal, f, indent=1)
+    t = cal["test"]
+    pairs = [(s, ok) for s, ok in cal["calibration"]]
+    print(json.dumps({k: cal[k] for k in ("sizes", "threshold", "test")}, indent=2) if args.json else "\n".join([
+        f"{cal['sizes']['claims']} distinct graded claims about {cal['sizes']['functions']} functions: fit "
+        f"{cal['sizes']['fit']}, calibration {cal['sizes']['calibration']}, test {cal['sizes']['test']} (split by function)",
+        calibrate.KeepGate(cal).statement()
+        + ("" if cal["threshold"] is not None or cal["mode"] != "claims" else
+           f" About {calibrate.needed(target, conf)} kept calibration claims would certify it, if they are "
+           f"{1 - (1 - target) / 2:.0%} true."),
+        "no test split (--split gave it no share): measure on a split first" if not cal["sizes"]["test"] else
+        (f"test: score AUROC {t['auroc']}; at the threshold kept {t['kept_true']}/{t['kept']} true, "
+         f"functions with no false claim kept {t['functions_clean']}; "
+         if cal["threshold"] is not None else f"test: score AUROC {t['auroc']}; ")
+        + f"review alone kept {t['gate_kept_true']}/{t['gate_kept']}, functions clean {t['gate_functions_clean']}",
+        *(["grid (test): " + ", ".join(f"{r['t']}: {r['kept_true']}/{r['kept']}" for r in cal["test_table"])]
+          if cal["sizes"]["test"] else []),
+        "grid (calibration): " + ", ".join(f"{r['t']}: {r['kept'] - r['false']}/{r['kept']}"
+                                           + ("*" if r["certified"] else "")
+                                           for r in calibrate.table(pairs, target, conf)),
+        f"written to {args.out} (* = certified)"]))
     return 0
 
 
@@ -907,6 +1087,10 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--judge-votes", type=int, default=int(os.environ.get("MAID_JUDGE_VOTES", "1")),
                         help="ask the judge this many times (claims in another order) and strike a claim only "
                              "when every answer disputes it (default 1, or $MAID_JUDGE_VOTES)")
+        sp.add_argument("--author-votes", type=int, default=int(os.environ.get("MAID_AUTHOR_VOTES", "1")),
+                        help="self-consistency: ask the writer this many times for each claim batch and keep a "
+                             "behaviour, identity or hypothesis claim only when at least half the answers make "
+                             "it (1 to 9; default 1, or $MAID_AUTHOR_VOTES; 3 costs about 3x the writer's time)")
         sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
                         help="OpenAI-compatible endpoint of a second model that judges claims")
         sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))
@@ -921,6 +1105,19 @@ def main(argv: list[str] | None = None) -> int:
                         help="start even when the model server does not answer yet (tasks wait --model-wait)")
         sp.add_argument("--retry-blocked", action="store_true", help="with --resume: give blocked tasks another try")
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
+        sp.add_argument("--blind", choices=["on", "off"], default="on",
+                        help="answer blind questions for each role claim (does this code print, use the network, "
+                             "run a command...?) from the binary alone, and strike a claim the answer contradicts")
+        sp.add_argument("--calibration", help="a calibration file (maid accuracy calibrate): keep only model claims "
+                                              "whose combined score certifies --keep-target (docs/CALIBRATION.md)")
+        sp.add_argument("--keep-target", type=float, help="truth floor for kept claims, e.g. 0.9 (default: the file's)")
+        sp.add_argument("--keep-mode", choices=["claims", "functions"],
+                        help="claims: kept claims meet --keep-target with --keep-confidence; functions: that share of "
+                             "functions has no false claim kept (conformal). Default: the file's")
+        sp.add_argument("--keep-confidence", type=float, help="confidence for that floor, e.g. 0.9 (default: the file's)")
+        sp.add_argument("--reason-first", action="store_true",
+                        help="the author reasons in plain text, then a second call turns that into the JSON step "
+                             "(docs/CALIBRATION.md; one more call per step)")
         sp.add_argument("--decompiled", help="decompiler export (JSON from integrations/ghidra/"
                                              "maid_export_decompiled.py) to use as evidence")
 
@@ -1043,10 +1240,15 @@ def main(argv: list[str] | None = None) -> int:
     jb.set_defaults(fn=cmd_judgebench)
 
     ac = sub.add_parser("accuracy", help="truth rate of kept claims: sample to grade, score, replay the gate")
-    ac.add_argument("action", choices=["sheet", "score", "replay"],
-                    help="sheet: draw claims to grade from --db; score: rates of a graded FILE; replay: re-run "
-                         "today's validator (and, with --model openai, today's judge) on a graded FILE")
-    ac.add_argument("file", nargs="?", help="graded claims, JSON lines (score, replay)")
+    ac.add_argument("action", choices=["sheet", "score", "replay", "compare", "signals", "split", "graders", "plan",
+                                       "calibrate"],
+                    help="sheet: draw claims to grade from --db; score: rates of a graded FILE, with intervals; replay: "
+                         "re-run today's validator (and, with --model openai, today's judge) on a graded FILE; compare: "
+                         "two gates on one FILE (a replay's --out), or two runs (FILE and --other); signals: how well "
+                         "each per-claim score separates true from false; split: calibration and test halves that "
+                         "share no function; graders: agreement of two gradings; plan: graded claims a target needs; "
+                         "calibrate: fit the claim score and keep threshold on replayed FILEs (docs/CALIBRATION.md)")
+    ac.add_argument("file", nargs="*", help="graded claims, JSON lines (score, replay: one; calibrate: several)")
     ac.add_argument("--db", help="the run's maid.db (sheet, replay)")
     ac.add_argument("--out", help="sheet: where to write the claims to grade; replay: the rows with the new verdicts")
     ac.add_argument("--size", type=int, default=100)
@@ -1058,6 +1260,22 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("--log-model", help="model for the log row, e.g. qwen3.5-4b Q4_K_M")
     ac.add_argument("--log-binary", help="binary for the log row, e.g. combo (42 functions)")
     ac.add_argument("--json", action="store_true", help="print the scores as JSON")
+    ac.add_argument("--conf", type=float, default=0.95, help="confidence level of every interval (default 0.95)")
+    ac.add_argument("--other", help="compare, graders: the second graded file")
+    ac.add_argument("--field", help="compare: the kept field of FILE (default kept)")
+    ac.add_argument("--other-field", help="compare: the second kept field (default replay_kept, or --field with --other)")
+    ac.add_argument("--signal", action="append",
+                    help="signals: a score to measure, higher meaning more likely true: gate, replay_gate, shortness, "
+                         "confidence, or a number stored on each row such as score or signals.probe (repeatable)")
+    ac.add_argument("--by", choices=["function", "program"], default="function", help="split: what stays together")
+    ac.add_argument("--test-share", type=float, default=0.5, help="split: share of functions (or programs) held out")
+    ac.add_argument("--from-rate", type=float, default=0.85, help="plan: the rate to tell apart from --to-rate")
+    ac.add_argument("--to-rate", type=float, default=0.90)
+    ac.add_argument("--power", type=float, default=0.8, help="plan: chance of seeing the gap when it is real")
+    ac.add_argument("--design-effect", type=float, default=1.4,
+                    help="plan: how much claims about one function move together (measured 1.2 to 1.6 on the banks)")
+    ac.add_argument("--split", help="calibrate: shares of functions for fit,calibration,test (default 40,30,30; "
+                                    "40,60,0 for a file to ship, once the test numbers are known)")
     model_opts(ac)
     ac.set_defaults(fn=cmd_accuracy)
 

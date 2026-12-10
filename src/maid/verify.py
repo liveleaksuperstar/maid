@@ -45,11 +45,14 @@ def covered(ranges: list[tuple[int, int]], lo: int, hi: int) -> bool:
 
 def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Validator,
            judge: Any = None, judge_mode: str = "all",
-           checker: Any = None) -> tuple[bool, list[str], list[dict], list[dict]]:
+           checker: Any = None, blind: Any = None, gate: Any = None) -> tuple[bool, list[str], list[dict], list[dict]]:
     attempt = task["attempts"]
     posted = latest(thread, "claim", attempt)
     claims = [b["claim"] for b in posted]
     by_rules = {b["claim"]["claim"] for b in posted if b.get("by") == "rules"}
+    if gate is not None:  # the writer's vote share (vote.py) is a score input; re-validation drops the notes
+        from .calibrate import agreement_of
+        agree = {b["claim"]["claim"]: a for b in posted if (a := agreement_of(b["claim"])) is not None}
     reasons: list[str] = []
     if not claims:
         reasons.append("no validated claims for this attempt")
@@ -66,6 +69,12 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         disputed += refuted
         if refuted and not checked:
             reasons.append("a symbolic check refuted every claim")
+    if blind is not None and not reasons:
+        checked, contradicted = blind_questions(task, checked, by_rules, store, blind)
+        disputed += contradicted
+        if contradicted and not checked:
+            reasons.append("a blind question contradicted every claim")
+    judged: dict[int, bool | None] = {}  # id(claim) -> the judge's verdict, for the calibrated score
     if judge is not None and judge_mode != "off" and not reasons:
         kept, ask = [], []
         for c in checked:
@@ -79,16 +88,29 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         proven = [e for b in latest(thread, "evidence", attempt) for e in b["ev"]
                   if (rec := store.get(e)) and rec["tool"] == "rules.proven"]
         verdicts, reasons_by = judge_claims(store, judge, ask, proven)
-        disputed = [dict(c, judge_reason=r, judge_line=ln) if (r or ln) else c
-                    for c, v, (r, ln) in zip(ask, verdicts, reasons_by) if v is False]
-        gone = {id(c) for c, v in zip(ask, verdicts) if v is False}
+        judged = {id(c): v for c, v in zip(ask, verdicts)}
+        struck_by_judge = {id(c): dict(c, judge_reason=r, judge_line=ln) if (r or ln) else c
+                           for c, v, (r, ln) in zip(ask, verdicts, reasons_by) if v is False}
+        gone = set(struck_by_judge)
+        by_judge = [struck_by_judge[id(c)] for c in ask if id(c) in gone]
         # no verdict is not approval (review A2): the claim stays, marked unjudged with the reason, and
         # status.py grades it no higher than an unread one; the report counts and marks it
-        unjudged = {id(c): r for c, v, (r, _) in zip(ask, verdicts, reasons_by) if v is None}
-        checked = [dict(c, judge="unjudged", judge_reason=unjudged[id(c)] or "no verdict") if id(c) in unjudged
-                   else c for c in checked if id(c) not in gone]  # keep the claims' order
+        unjudged = {c["claim"]: r for c, v, (r, _) in zip(ask, verdicts, reasons_by) if v is None}
+        if gate is not None:  # the calibrated score decides, the judge's verdict is one of its inputs
+            checked, by_judge = calibrated(checked, struck_by_judge, judged, by_rules, store, gate, agree)
+        else:
+            checked = [c for c in checked if id(c) not in gone]  # keep the claims' order
+        checked = [dict(c, judge="unjudged", judge_reason=unjudged[c["claim"]] or "no verdict")
+                   if c["claim"] in unjudged else c for c in checked]
+        disputed += by_judge
         if not checked:
-            reasons.append("the entailment check disputed every claim")
+            reasons.append("the entailment check disputed every claim" if gate is None else
+                           "no claim passed the entailment check and the calibrated keep threshold")
+    elif gate is not None and not reasons:
+        checked, low = calibrated(checked, {}, judged, by_rules, store, gate, agree)
+        disputed += low
+        if low and not checked:
+            reasons.append("every claim scored under the calibrated keep threshold")
     # The model must say what a function does. The rules may know only where it is: a function they
     # can say nothing more about passes on its layout facts, as "accounted for" (review R4)
     if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked) and any(
@@ -156,6 +178,66 @@ def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: Evidence
         else:
             kept.append(dict(c, check=chk))
     return kept, refuted
+
+
+def blind_questions(task: dict, claims: list[dict], by_rules: set[str], store: EvidenceStore,
+                    blind: Any) -> tuple[list[dict], list[dict]]:
+    """Answer each role claim's blind questions (blindcheck.py) from the binary alone. Returns (kept,
+    contradicted). An answered claim carries `blind` = {"result", "ev"}; a contradicted one is struck
+    with the answer as its reason ("by": "blind"). A question that fails to run leaves the claim as it was."""
+    from .blindcheck import check, record
+
+    kept, out = [], []
+    for c in claims:
+        if c["claim"] in by_rules:
+            kept.append(c)
+            continue
+        try:
+            res = check(blind, c, task)
+        except Exception:  # a bug in the questions must not cost the run a task
+            kept.append(c)
+            continue
+        if not res.answers:
+            kept.append(c)
+            continue
+        ev = record(store, task, c, res)
+        c = dict(c, blind={"result": res.result, "ev": ev})
+        if res.result == "contradicted":
+            why = "; ".join(a.line() for a in res.answers if a.answer == "no")
+            out.append(dict(c, judge_reason=f"contradicted by a blind question: {why}"[:600], judge_line=ev,
+                            struck_by="blind"))
+        else:
+            kept.append(c)
+    return kept, out
+
+
+def calibrated(checked: list[dict], struck_by_judge: dict[int, dict], judged: dict[int, bool | None],
+               by_rules: set[str], store: EvidenceStore, gate: Any,
+               agree: dict[str, float] | None = None) -> tuple[list[dict], list[dict]]:
+    """The calibrated keep decision (calibrate.KeepGate) over the model's claims that reached the judge
+    step, the judge's disputes included (struck_by_judge: id(claim) -> the disputed claim): a claim is
+    kept when its combined score passes the threshold, which is what the calibration measured. Rules'
+    claims are code-derived and never judged. agree: claim text -> the writer's vote share.
+    Returns (kept in their order, struck)."""
+    from .calibrate import signals
+
+    kept, struck = [], []
+    for c in checked:
+        if c["claim"] in by_rules:
+            kept.append(c)
+            continue
+        sig = signals(c, store, judged.get(id(c)), (c.get("check") or {}).get("result", ""),
+                      (c.get("blind") or {}).get("result", ""), (agree or {}).get(c["claim"], c.get("agreement")))
+        ok, s = gate.keeps(c, sig)
+        if ok:
+            kept.append(dict(c, keep_score=round(s, 4)))
+        elif id(c) in struck_by_judge:
+            struck.append(dict(struck_by_judge[id(c)], keep_score=round(s, 4)))
+        else:
+            struck.append(dict(c, keep_score=round(s, 4), struck_by="calibration",
+                               judge_reason=f"score {s:.2f} is under the calibrated keep threshold {gate.threshold} "
+                                            f"({gate.mode} mode, target {gate.target:.0%})"))
+    return kept, struck
 
 
 def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],

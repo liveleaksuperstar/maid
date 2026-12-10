@@ -227,10 +227,250 @@ without citing its code, which the rule asks the writer to do. Most role claims 
 note that already gives the role, so a replay cannot show the rule's main effect: a writer told
 to cite the grounds, and turned back when it does not. That needs a new run.
 
+## How sure the numbers are (2026-12-09)
+
+Until now this file compared rates like 43/50 and 49/61 as if they were exact. They are not.
+`maid accuracy score` now prints, next to every rate:
+
+- the Wilson interval, which treats claims as independent, and an interval from resampling whole
+  functions, which does not. Claims about one function are right or wrong together (in the three
+  older banks one function has 2 of 9 claims true and another 9 of 9), so the second is the
+  honest one. The design effect on kept claims is 1.1 to 1.4: 100 kept claims tell about as much
+  as 70 to 90 independent ones.
+- the share of true claims the gate kept, not only the share of kept claims that are true.
+- the share of functions whose kept claims are all true. The per-claim rate rises when the writer
+  splits one claim into three; this one does not.
+- the kept truth rate by claim kind, task kind and claim length.
+
+The rest of the toolbox (all in `accstats.py`, pure Python, seeded):
+
+```
+maid accuracy compare replayed.jsonl            # two gates on the same graded claims (paired)
+maid accuracy compare run-a.jsonl --other run-b.jsonl   # two runs (unpaired)
+maid accuracy signals bank.jsonl [--signal score --signal signals.probe]
+maid accuracy split bank.jsonl --out half [--by program]   # calibration/test, no shared function or text
+maid accuracy graders mine.jsonl --other theirs.jsonl      # agreement and Cohen's kappa
+maid accuracy plan --from-rate 0.85 --to-rate 0.90         # graded claims a target needs
+```
+
+What the plan says: to show one run is above 85% when it is really at 90% takes about 400 graded
+kept claims; to show a run at 90% beats a run at 85% takes about 960 kept claims per run. A run on
+combo yields 45 to 70. So two runs on combo can never rank two versions 5 points apart, and every
+"improved from A to B" in the log above this section is within noise except the baseline against
+the rest. A gate change is different: replayed on the same graded claims it is a paired
+comparison, and `compare` reports how many claims changed for the better and for the worse with a
+sign test. Rule 7 on the baseline bank, for example: 6 false claims newly struck against 1 true
+one, kept truth +9 points (interval +1 to +17).
+
+Rule for this log from here on: a number is quoted with its interval; a change is called an
+improvement only when the paired interval excludes zero, or the unpaired one does on runs big
+enough for it.
+
+## 4B against 9B on today's code (2026-12-09, main 2fccb41)
+
+The first graded full runs since iteration 2. Same command and defaults for both models, each
+judging its own claims; 100 claims sampled from each, all 200 graded by Claude (Fable) against
+the sources and the disassembly of `combo.full`, shuffled together with the model hidden.
+Banks: `bench/accuracy/combo-4b-20261209-size.jsonl`, `combo-9b-20261209-size.jsonl` and their
+run databases.
+
+| | kept true | interval (functions resampled) | all claims true | true claims kept | false claims struck | functions all true |
+|---|---|---|---|---|---|---|
+| 4B | 39/45 (87%) | 75 to 97% | 70/100 | 39/70 (56%) | 24/30 | 27/32 |
+| 9B | 64/68 (94%) | 87 to 100% | 89/100 | 64/89 (72%) | 7/11 | 37/40 |
+
+- **The 4B's 87% cannot be told from iteration 2's 80%.** 49/61 lies inside the interval.
+- **The gate throws away 44% of the 4B's true claims** (31 of 70) to get there, and keeps 45
+  claims in 100. All the work since the baseline moved precision; this is the first time the
+  other side is in the table with an interval, and it is the larger loss.
+- **The 9B is better at writing, not at judging.** 89 of its 100 raw claims are true against 70.
+  On kept claims its lead is 7 points with an interval of -4 to +21: not shown. It also writes
+  shorter claims (10 of 100 have 26 words or more; the 4B has 44).
+- 18 of the 200 grades were judgement calls (marked `"borderline": true`). Graded strictly the
+  rates are 35/45 (78%) and 62/68 (91%); graded leniently 39/45 and 65/68.
+- **Second grader.** Claude (Opus) graded the first 50 lines of the 4B sheet with the verdicts
+  removed (53 claims matched by text): the two gradings agree on 47 (89%, interval 77 to 95%),
+  Cohen's kappa 0.77. In 5 of the 6 disagreements the second grader is the stricter one, all on
+  role or naming claims (FNV-1 for FNV-1a, "alignment padding" for an early-return `ret`,
+  "initialization" for exit-time code, an invented "status flag"); in the sixth it accepts "input
+  passed in rsi", which this bank marks false by precedent. So the grades here lean lenient on
+  purpose claims, and about one grade in nine depends on who grades. A rate from one grader
+  carries that on top of its sampling interval.
+
+Where the 4B's kept false claims came from: an invented role twice ("timing gate enforcing a
+minimum duration", "sum of non-zero values"), an off-by-one range, a reversed return value with a
+wrong unit, argv[1] placed in the wrong register (twice). Where its struck true claims went: the
+judge's own misreadings (`lea eax, [rdi+rsi]` "is an address, not a sum" despite the note; the
+jump-table case counted from the wrong entry; FNV-1a "is FNV-1") and "the evidence confirms X,
+but does not explicitly state Y" for a Y that is a fair summary.
+
+### The judge is about as good as counting words
+
+`maid accuracy signals` ranks claims by a score and reports the AUROC: the chance that a true
+claim scores above a false one (0.5 is a coin, 1.0 is perfect). On the four hand-graded 4B runs
+(370 distinct claims):
+
+| score | AUROC | interval |
+|---|---|---|
+| gate (kept by judge and critic) | 0.65 | 0.60 to 0.70 |
+| shortness (fewer words is better) | 0.62 | 0.53 to 0.70 |
+| the writer's stated confidence | 0.53 | 0.48 to 0.58 |
+| gate and shortness together | 0.70 | 0.63 to 0.77 |
+
+A claim the judge struck is true 96 times in 181 (53%, interval 46 to 60%): its strike is close
+to a coin flip on a population that is 66% true. The judge costs a model call per task; the word
+count costs nothing and carries about the same information. The length effect was first seen on
+the three older banks and then held on the two new runs, which were graded afterwards (4B: 14 of
+16 claims under 18 words true, 27 of 44 of 26 words or more; 9B: 36 of 39 and 7 of 10).
+Splitting the judge's written reasons into "says the claim is wrong" and "says the evidence does
+not state it" does not help either: the claims behind both kinds of reason are true about half
+the time (35 of 62 and 11 of 26 on four runs). The self-play bank agrees on the gate (0.67 on 330
+auto-graded claims of 20 programs); its 0.75 for shortness is inflated, because the grader marks
+a claim true only when few words are left unchecked, which favours short claims.
+
+What follows from this:
+
+1. A keep threshold calibrated on the current signals can only trade coverage for precision
+   along a curve this flat: keeping the top 40% of claims by gate and shortness gives about 82%.
+   It makes the promise honest; it does not make it 90%. A stronger signal is needed first.
+2. The writer matters more than the gate. Raw truth is 70% for the 4B and 89% for the 9B, and
+   no gate measured here adds 19 points.
+3. Any new signal (a probe, blind questions, agreement across samples) should be put through
+   `maid accuracy signals` on a split by function or program before it is wired into review. One
+   that does not beat 0.70 is not worth a model call.
+
+### Experiment: a word limit on model claims
+
+`MAID_MAX_CLAIM_WORDS=N` sends a model claim of more than N words back once to be cut to one
+fact (the rules' claims are exempt; off by default). As a strike on the graded 4B run, N = 30
+would keep 34/38 instead of 39/45: no measurable change, as expected of a filter on 45 claims.
+The point is the live effect, where the writer rewrites instead of losing the claim, and that
+needs a run: the same command with and without `MAID_MAX_CLAIM_WORDS=25`, graded with the model
+and the setting hidden. Report the per-function rate as well, since shorter claims raise the
+per-claim rate by themselves.
+
+## Truth probe (bench/probe): built, not yet run on the model
+
+The research pass ranks a linear probe on the 4B's hidden states as the most promising new
+signal (0.83 to 0.95 AUROC in the literature, 0.89 for Qwen3-4B on trivia questions). Those
+numbers are for short factual answers, and the papers report that such probes transfer poorly
+between datasets. Whether a probe reads truth for claims about disassembly is unknown, and the
+bar it has to clear is known: 0.70.
+
+- `bench/probe/dump.py` rebuilds, for each graded claim, the request review sends the judge for
+  that claim alone, runs one forward pass of the checkpoint (4-bit, no generation) and stores the
+  last token's hidden state at every second layer.
+- `bench/probe/fit.py` fits a ridge logistic probe per layer with numpy, picks the layer inside
+  each training fold, and reports AUROC three ways: on a held-out source (train on self-play,
+  test on the hand-graded combo runs), by program, by function. It writes each claim's
+  out-of-fold score as `signals.probe`, so `maid accuracy signals` compares probe, judge and
+  word count on the same rows.
+
+Tested here with a stand-in for the model (planted direction found, noise reported as chance);
+the torch path has not run. About 800 graded claims exist (five hand-graded runs and the
+self-play bank), which is few for a 2,560-dimension state: expect a wide interval, and treat a
+by-function AUROC well above the by-program one as overfitting to combo.
+
+## Held-out bench (bench/heldout)
+
+Every number above is about combo, whose sources are the test fixtures that the rules, notes and
+prompts were written against. `bench/heldout/` holds four programs nothing was tuned on (a hash
+table store, a run-length coder, a loader-like beacon, a postfix calculator), with a build script
+and the rules for keeping them held out. No model run on them exists yet.
+## Iteration 5: blind role questions and a calibrated keep threshold
+
+Details in [CALIBRATION.md](CALIBRATION.md).
+
+1. Blind role questions (default on): a role claim is checked by asking whether the code it is about,
+   or anything it calls, does that job at all, answered from the binary without the claim. A "no"
+   over a closed call reach strikes it. On all three banks it contradicted 8 claims, all false; the
+   replay strikes one more false claim on the baseline bank and no true one (36/44 kept true, 82%).
+2. A combined claim score and a keep threshold calibrated on held-out functions (`--calibration`,
+   off by default). In functions mode at an 80% target, 80% of held-out functions had no false claim
+   kept (review alone: 70%), keeping 237 of review's 332 claims; at 90%, 91% clean and a third of the
+   claims kept. The score's AUROC is 0.66: not yet strong enough to certify "kept claims at least 90%
+   true" (claims mode), which needs about 160 kept calibration claims or a stronger score.
+3. Reason first, then JSON (`--reason-first`, off): needs a new run and a graded sample.
+
+## Iteration 6: a fixed list of roles, voting, and pseudo-C
+
+Purpose claims are still the largest group of false claims a reader is left with. Three changes
+aim at them (Heather approved them on 2026-12-09); only the first can be measured without a GPU.
+
+1. **A fixed list of roles** (`src/maid/purpose.py`, validator rule 8). A claim may give code a
+   role only from a list of 27 (printer, network, exfiltration, cipher, hash, check, password,
+   dispatcher, wrapper, launcher, anti-debug, anti-vm, anti-analysis, timing, file, injection,
+   loader, keylogger, screen-capture, persistence, credential-theft, allocator, copy, lookup,
+   parser, driver), each with the evidence it needs. The evidence must be on a line the claim
+   quotes, in the cited code of the function the role is about (the claim's first-named function
+   or the last one named before the role word, so "calls sub_1290 (VM check)" rests on sub_1290's
+   code), or in a record that states a verified conclusion (a signature match, a proven fact, a
+   verified note). A word elsewhere in a long record no longer counts for a role about another
+   function, and `xor eax, eax` is not cipher work. Cipher, hash and parser roles also need a
+   loop in that code unless a signature names the algorithm. A purpose phrase whose head names
+   no listed role ("a conditional logging or status check mechanism" passes only for its roles;
+   "a bootstrap telemetry mechanism" is refused) and words of intent ("defensive programming",
+   "malicious", "ransomware") are refused. Rule 8 now covers identity, relation and hypothesis
+   claims too, not only behaviour and hypothesis. Role words inside names (`runtime.parsedebugvars`,
+   `internal/godebug.lookup`) and quoted strings are not roles. The same list, with what each
+   role needs, is in the writer's prompt for function, module, flow and rollup tasks.
+2. **Self-consistency voting** (`src/maid/vote.py`, `--author-votes N`). A claim batch is asked
+   for N - 1 more times at temperature 0.7 with other seeds; an interpretive claim goes on only if
+   at least half the batches make it. Writer side: needs a run.
+3. **Pseudo-C first** (`--decompiled`, made by `integrations/ghidra/maid_decompile.py`). The
+   function's decompiled C is pinned ahead of its disassembly (5,000 characters at most) with a
+   note that C is for reading and disassembly for citing; rule 5d still downgrades a claim that
+   cites the C alone for an address or string. Writer side: needs a run.
+
+Replay without a model (validator with symbolic checks, blind role questions, recorded judge) on
+top of the second review's fixes, calibrated keep and the accuracy-measurement work. "Before" is
+the review's rule 8 (role words with grounds on the cited lines, review A3); "after" is the role
+list, which replaces it and takes over A3's grounds (the capability families' APIs and artefacts,
+keyboard, screen, persistence, injection and credential-store grounds, and xor that is not
+`xor r, r`).
+
+| bank | kept true, before | kept true, after | false kept | false struck | true struck |
+|---|---|---|---|---|---|
+| baseline (4B) | 36/43 (84%) | 36/44 (82%) | 7 to 8 | 33/40 to 32/40 | 24/60 both |
+| PR 27 (4B) | 42/46 (91%) | 42/45 (93%) | 4 to 3 | 25/29 to 26/29 | 29/71 both |
+| iteration 2 (4B) | 47/56 (84%) | 48/54 (89%) | 9 to 6 | 20/29 to 23/29 | 17/64 to 16/64 |
+| size run (4B, 2026-12-09) | 38/44 (86%) | 39/44 (89%) | 6 to 5 | 24/30 to 25/30 | 32/70 to 31/70 |
+| size run (9B, 2026-12-09) | 63/67 (94%) | 63/67 (94%) | 4 both | 7/11 both | 26/89 both |
+| all five | 226/256 (88.3%) | 228/254 (89.8%) | 30 to 26 | 109/139 to 113/139 | 128/354 to 126/354 |
+
+Caught: "a multi-stage validation or challenge sequence" for main (it calls eleven fixtures and
+sums their results), "defensive programming" for a compiler canary, "the password verification
+fails" for a module claim with no compare cited, "orchestrates ... sub_14ac to validate" for a
+list walk, and "validates the integrity of a data structure" for code that calls two helpers and
+prints. Lost: "a conditional logging or status check mechanism" for sub_157b, which does print (the
+review's rule 8 struck it only because the cited line was not the puts call).
+
+The two size-run banks were graded after the role list was first written, so they were a held-out
+check at first, and the first version failed it: on the 9B bank it struck 9 more true claims and
+caught nothing ("integrity checking" for a binary with hash signatures, "dispatcher" for a
+function that calls three checks in a row, "wrapper" and "S-box lookup" resting on verified notes,
+a hash role read against the caller named in "is called by sub_17a1"). I then fixed those cases
+(integrity checking is a hash role; a dispatcher may rest on two or more named calls; a wrapper on
+notes that name one callee; a lookup on an S-box; a signature or note that names the algorithm
+grounds the cipher, hash and lookup roles; a caller named after "called by" is not the subject;
+"challenge" and "guard" are no longer role words; validating the stack canary is not a check
+role). So the size banks are no longer held out either: every number above is in-sample, and the
+next graded run is the first honest measure.
+
+The held-out checks were on what the rules write: rules-only runs on 20
+builds of ten fixture programs (gcc -O0 and -O2), `ls`, `sort` and `base64`, and the test suite's
+Go, PE and Mach-O programs. The role list rejects none of the rules' own claims there (the first
+version rejected Go runtime names such as `runtime.parsedebugvars` as parser roles and the junk
+rule's "stalls analysis" as a timing role; both fixed). The two writer-side changes and the role
+list's effect on what the writer says need a GPU run and a newly graded sample (see the GPU runs
+in docs/DECISIONS.md, "Purpose claims").
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
 of the report would be misled by; "true struck" is what the gate threw away.
+
+Rows from 2026-12-09 on name the interval in the change column (functions resampled, 95%).
 
 | date | change | model | binary | kept true | false kept | all true | false struck | true struck |
 |---|---|---|---|---|---|---|---|---|
@@ -246,5 +486,17 @@ of the report would be misled by; "true struck" is what the gate threw away.
 | 2026-12-08 | iter 2 full run (PR 30), judge votes 2 | qwen3.5-4b Q4_K_M | combo (42 functions) | 49/61 (80%) ¹ | 12 | 64/93 (69%) | 17/29 | 15/64 |
 | 2026-12-09 | replay on the baseline bank: symbolic checks (validator rerun, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/47 (77%) | 11 | 60/100 (60%) | 29/40 | 24/60 |
 | 2026-12-09 | replay on the PR 27 bank: symbolic checks (validator rerun, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 44/47 (94%) | 3 | 72/100 (72%) | 25/28 | 28/72 |
+| 2026-12-09 | size run at 2fccb41, graded blind to model (interval 75 to 97%) | qwen3.5-4b Q4_K_M | combo (42 functions) | 39/45 (87%) | 6 | 70/100 (70%) | 24/30 | 31/70 |
+| 2026-12-09 | size run at 2fccb41, graded blind to model (interval 87 to 100%) | qwen3.5-9b | combo (42 functions) | 64/68 (94%) | 4 | 89/100 (89%) | 7/11 | 25/89 |
+| 2026-12-09 | replay on the baseline bank: blind role questions (validator, symbolic, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/44 (82%) | 8 | 60/100 (60%) | 32/40 | 24/60 |
+| 2026-12-09 | held-out functions, 8 splits pooled: calibrated keep, functions mode 80% (review alone: 278/332) | qwen3.5-4b Q4_K_M | combo (42 functions) | 201/237 (85%) | 36 | - | - | - |
+| 2026-12-09 | held-out functions, 8 splits pooled: calibrated keep, functions mode 90% | qwen3.5-4b Q4_K_M | combo (42 functions) | 96/109 (88%) | 13 | - | - | - |
+| 2026-12-09 | size run at 2fccb41, graded blind to model (interval 75 to 97%) | qwen3.5-4b Q4_K_M | combo (42 functions) | 39/45 (87%) | 6 | 70/100 (70%) | 24/30 | 31/70 |
+| 2026-12-09 | size run at 2fccb41, graded blind to model (interval 87 to 100%) | qwen3.5-9b | combo (42 functions) | 64/68 (94%) | 4 | 89/100 (89%) | 7/11 | 25/89 |
+| 2026-12-10 | replay on the baseline bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/44 (82%) | 8 | 60/100 (60%) | 32/40 | 24/60 |
+| 2026-12-10 | replay on the PR 27 bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 42/45 (93%) | 3 | 71/100 (71%) | 26/29 | 29/71 |
+| 2026-12-10 | replay on the iteration 2 bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 48/54 (89%) | 6 | 64/93 (69%) | 23/29 | 16/64 |
+| 2026-12-10 | replay on the 4B size bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 39/44 (89%) | 5 | 70/100 (70%) | 25/30 | 31/70 |
+| 2026-12-10 | replay on the 9B size bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-9b | combo (42 functions) | 63/67 (94%) | 4 | 89/100 (89%) | 7/11 | 26/89 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.
