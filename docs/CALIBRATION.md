@@ -157,16 +157,25 @@ recorded with `--record-dir`, and the model pin says `reason_first`.
 
 The judge is unchanged: it already writes its reason before its verdict inside the schema.
 
-**Not measured yet.** This changes what the author writes, so it needs a new 4B run and a graded
-sample (ACCURACY.md, "How it is measured"). The PC run to do:
+**Measured once (2026-12-10, PC, one run per arm).** Two 4B evals on combo.strip from this branch,
+with every accepted model claim graded blind by the accuracy-measurement thread:
 
-```
-maid eval bench/accuracy/combo.strip bench/accuracy/combo.full --out run-reason --model openai \
-    --endpoint http://127.0.0.1:8081/v1 --reason-first
-maid accuracy sheet --db run-reason/maid.db --out run-reason/claims.jsonl --size 200 \
-    --known bench/accuracy/combo-4b-20261208.jsonl --known bench/accuracy/combo-4b-20261208-pr27.jsonl \
-    --known bench/accuracy/combo-4b-20261208-iter2.jsonl
-```
+| arm | time | model claims | true as written | kept true | false kept | false struck | true struck |
+|---|---|---|---|---|---|---|---|
+| control | 872 s | 118 | 83/118 (70%) | 57/64 (89%) | 7 | 28/35 | 26/83 |
+| `--reason-first` | 1158 s | 87 | 76/87 (87%) | 48/55 (87%) | 7 | 4/11 | 28/76 |
 
-and the same run without `--reason-first` as the control, since main has moved since iteration 2.
-Expect each author step to take about 1.5 to 2 times as long (the notes are up to 450 tokens).
+- Kept truth is the same within its interval (89% and 87%), so the report is not better.
+- What the writer produced did change: 11 false claims instead of 35, with 87% true as written
+  against 70% (Fisher p = 0.004; function-clustered bootstrap 95% intervals 79-94% against 60-81%).
+  The earlier full runs wrote 60-71% true. Still, one run per arm cannot rule out run-to-run writer
+  variance, which the accuracy-measurement thread warns about.
+- The gain is lost at the judge. On the reason-first claims the judge struck true and false claims
+  at the same rate (28 of 76 and 4 of 11), so it removed about as many true claims as the writer had
+  stopped getting wrong.
+- Decision: `--reason-first` stays off by default. It costs 1.3x the time and did not raise kept
+  truth. The writer-side signal is worth one more seed pair (both arms, `--model-seed 2`) before
+  dropping it. If that holds up, the judge is the stage to fix, and so is a gate that keeps more
+  claims when the writer is this accurate.
+The commands for another pair are the same with `--model-seed 2` (and a new `--out`).
+
