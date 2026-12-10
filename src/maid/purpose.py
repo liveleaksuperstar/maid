@@ -42,7 +42,7 @@ def _rx(s: str) -> re.Pattern:
 _PRINT = (r"\b(?:printf|puts|putchar|fprintf|fputs|fputc|fwrite|write|WriteFile|WriteConsole\w*|OutputDebugString\w*|"
           r"syslog|vprintf|vfprintf|dprintf|__printf_chk|__fprintf_chk|__vfprintf_chk|perror|MessageBox\w*|wprintf)\b")
 _NET = (r"\b(?:socket|connect|bind|listen|accept|send|sendto|recv|recvfrom|WSA\w+|Internet\w+|Http\w+|WinHttp\w+|"
-        r"URLDownload\w+|getaddrinfo|gethostbyname|curl_\w+)\b")
+        r"URLDownload\w+|getaddrinfo|gethostbyname|curl_\w+|https?)\b")
 _EXEC = (r"\b(?:system|popen|exec[lv]\w*|execve|posix_spawn\w*|fork|vfork|CreateProcess\w*|WinExec|"
          r"ShellExecute\w*)\b")
 _FILE = (r"\b(?:fopen\w*|open|openat|creat|read|pread\w*|fread|fgets|getline|fwrite|fputs|CreateFile\w*|ReadFile|"
@@ -57,14 +57,17 @@ _VM = (r"\bcpuid\b|hypervisor|\bvirtuali[sz]\w*|\bVM\b|\{[^}]*virtual machine[^}
 _TIME = (r"\b(?:rdtsc|clock_gettime|clock|time|gettimeofday|GetTickCount\w*|QueryPerformanceCounter|GetSystemTime\w*|"
          r"sleep|usleep|nanosleep|Sleep\w*|alarm|timer_\w+|SetTimer)\b")
 _INJECT = (r"\b(?:OpenProcess|VirtualAllocEx|WriteProcessMemory|CreateRemoteThread\w*|NtCreateThreadEx|QueueUserAPC|"
-           r"SetThreadContext|NtUnmapViewOfSection|process_vm_writev)\b")
+           r"SetThreadContext|NtUnmapViewOfSection|ZwUnmapViewOfSection|NtWriteVirtualMemory|process_vm_writev|ptrace)\b")
 _LOAD = (r"\b(?:VirtualAlloc\w*|VirtualProtect\w*|mprotect|mmap|dlopen|dlsym|LoadLibrary\w*|GetProcAddress|"
          r"LdrLoadDll|NtAllocateVirtualMemory)\b")
-_KEYS = r"\b(?:GetAsyncKeyState|GetKeyState|SetWindowsHookEx\w*|GetKeyboardState|XQueryKeymap|RegisterRawInputDevices)\b"
-_SCREEN = r"\b(?:BitBlt|GetDC|GetWindowDC|CreateCompatibleBitmap|XGetImage|PrintWindow)\b"
+_KEYS = (r"\b(?:GetAsyncKeyState|GetKeyState|SetWindowsHookEx\w*|WH_KEYBOARD\w*|GetKeyboardState|XQueryKeymap|"
+         r"RegisterRawInputDevices|GetRawInputData)\b|/dev/input")
+_SCREEN = r"\b(?:BitBlt|GetDC|GetWindowDC|CreateCompatibleBitmap|XGetImage|PrintWindow|CGDisplayCreateImage\w*)\b"
 _PERSIST = (r"\b(?:CreateService\w*|OpenSCManager\w*|StartService\w*|ChangeServiceConfig\w*|RegSetValue\w*|"
-            r"RegCreateKey\w*|crontab|schtasks|CurrentVersion\\\\?Run|systemd|\.bashrc|LaunchAgents)\b")
-_CRED = r"\b(?:CredEnumerate\w*|CryptUnprotectData|LsaRetrievePrivateData|Login Data|logins\.json|key[34]\.db|wallet)\b"
+            r"RegCreateKey\w*|crontab|schtasks|CurrentVersion\\\\?Run|systemd|systemctl|\.bashrc|LaunchAgents|"
+            r"LaunchDaemons|rc\.local)\b|\.service\b|/etc/init")
+_CRED = (r"\b(?:CredEnumerate\w*|CryptUnprotectData|LsaRetrievePrivateData|SamIConnect|MiniDumpWriteDump|lsass|"
+         r"sqlite3_\w+|Login Data|Web Data|Local State|Cookies|cookies\.sqlite|logins\.json|key[34]\.db|keychain|wallet)\b")
 _ALLOC = r"\b(?:malloc|calloc|realloc|free|HeapAlloc|HeapFree|VirtualAlloc|operator new|_Znwm|_Znam|_ZdlPv)\b"
 _COPY = r"\b(?:memcpy|memmove|strcpy|strncpy|strcat|strncat|stpcpy|wcscpy|lstrcpy\w*|rep movs\w*)\b"
 _CMP = (r"\b(?:cmp|test|ucomis[sd]|comis[sd])\b|" + _STRCMP + r"|\bif \(|\bwhen [^,;]*(?:==|!=|<=?|>=?|\bis (?:zero|non-?zero|"
@@ -79,7 +82,7 @@ _HASH_OP = (r"\bimul\b|\bmul\b|\bshl\b|\bshr\b|\bxor (?!(\w+), \1\b)|\brol\b|\br
             r"\b0x1505\b|\b5381\b|\b0x811c9dc5\b|\b0x1000193\b|\b0x01000193\b|\b0xedb88320\b|\b65599\b|\b0x1003f\b|"
             r"<sig:|\b(?:CRC32|CRC-32|Adler-?32|djb2|sdbm|FNV\w*|MD5|SHA\w*|MurmurHash\w*|xxHash\w*|SipHash)\b|"
             r"\b(?:MD5|SHA\d*)_\w+|\*\s*(?:0x21|33|0x1f|31|65599|0x1003f)\b|<<\s*\d|\^=|\w\s*\^\s*[\w(]")
-_LOOKUP = r"\w\[\w+\]|\[[^\]]*\*\s*[1248][^\]]*\]|\[[^\]]*\+\s*r[a-z0-9]+\s*\]|\[rip[^\]]*\]|\btable\b|movs?x?d? \w+, (?:byte|word|dword) ptr \["
+_LOOKUP = r"\bs-?box\b|\w\[\w+\]|\[[^\]]*\*\s*[1248][^\]]*\]|\[[^\]]*\+\s*r[a-z0-9]+\s*\]|\[rip[^\]]*\]|\btable\b|movs?x?d? \w+, (?:byte|word|dword) ptr \["
 _PARSE = _CMP + r"|\bmovzx\b|\b(?:strtol|strtoul|atoi|atol|sscanf|strtok\w*|strchr|strstr|strrchr|isdigit|isspace|isalpha)\b"
 
 
@@ -109,21 +112,21 @@ ROLES: tuple[Role, ...] = (
                           "rotate or S-box line inside a loop", loop=True),
     Role("hash", _rx(r"\b(?:hash(?:es|ing)|(?:computes?|calculates?|implements?|performs?) (?:an? |the |its )?(?:[\w-]+ ){0,2}"
                      r"(?:hash|checksum|digest|CRC)|(?:hash|checksum|digest) (?:function|routine|algorithm|computation|"
-                     r"calculation)|checksums?|fingerprint\w*)\b"),
+                     r"calculation)|checksums?|fingerprint\w*|integrity check\w*)\b"),
          _rx(_HASH_OP), "a hash signature or constant, or a cited multiply, shift or xor line inside a loop",
          loop=True),
-    Role("check", _rx(r"\b(?:validat\w*|verif(?:y|ies|ied|ying|ication|ier)|checker|gatekeeper|guard|sanity[- ]check\w*|"
-                      r"integrity check\w*|status check\w*|challenge\w*)\b"),
+    Role("check", _rx(r"\b(?:validat\w*|verif(?:y|ies|ied|ying|ication|ier)|checker|gatekeeper|sanity[- ]check\w*|"
+                      r"status check\w*)\b"),
          _rx(_CMP), "a cited compare (cmp, test, strcmp) in code whose result picks a branch or the return value"),
     Role("password", _rx(r"\b(?:password|passphrase|passcode|credential\w*|authenticat\w*|log ?in check|"
                          r"licen[cs]e (?:check|key|verification)|serial (?:check|key|number check)|access (?:check|control))\b"),
          _rx(_STRCMP + r'|"[^"]{3,}"|\bcmp\b'), "a cited string comparison (strcmp, memcmp) or the string compared"),
-    Role("dispatcher", _rx(r"\b(?:dispatch\w*|router|routes?|routing|jump[- ]table|handler table|command table|"
+    Role("dispatcher", _rx(r"\b(?:dispatch\w*|(?:command |handler )?selector|selects? (?:which|between)|router|routes?|routing|jump[- ]table|handler table|command table|"
                            r"opcode handler\w*|state machine)\b"),
          _rx(_INDIRECT), "a cited indirect jump or call, or a switch or jump-table line"),
     Role("wrapper", _rx(r"\b(?:wrapper|thin wrapper|trampoline|thunk|forwards? (?:to|its)|"
                         r"passes? (?:it|them|its arguments?) (?:straight |directly )?(?:on )?to)\b"),
-         _rx(r"\bcall\b|\bjmp\b"), "the function's own code: a single call or jump and little else"),
+         _rx(r"\bcalls?\b|\bjmp\b"), "the function's own code: a single call or jump and little else"),
     Role("launcher", _rx(r"\b(?:shell command|command execution|execut(?:es|ing) (?:a |the |shell |external )*(?:commands?|programs?|"
                          r"process(?:es)?|payload|binary)|runs? (?:a |the |shell |external )*(?:commands?|programs?|"
                          r"process(?:es)?|payload)|launch\w*|spawns?|payload executor)\b"),
@@ -142,20 +145,23 @@ ROLES: tuple[Role, ...] = (
                      r"opens? (?:a |the )?file|file (?:access|i/o|io|handling|operations?)|drops? (?:a |the )?file|"
                      r"deletes? (?:a |the )?files?)\b"),
          _rx(_FILE), "a cited file call (open, read, fopen, CreateFile, WriteFile, unlink)"),
-    Role("injection", _rx(r"(?<!command )(?<!sql )(?<!code )(?<!prompt )(?<!format string )\b(?:inject\w*|process hollowing|hollow\w*|writes? into (?:another|other|a remote) process\w*|"
+    Role("injection", _rx(r"(?<!command )(?<!sql )(?<!code )(?<!prompt )(?<!format string )\b(?:inject\w*|process hollowing|hollow\w*|writes? (?:code )?into (?:another|other|a remote|a target) process\w*|"
                           r"remote thread)\b"),
          _rx(_INJECT), "a cited cross-process call (WriteProcessMemory, CreateRemoteThread)"),
     Role("loader", _rx(r"\b(?:unpack\w*|loader|loads? (?:code|a payload|the payload|a library|a module|shellcode)|"
                        r"reflective\w*|shellcode|stager|dropper)\b"),
          _rx(_LOAD + "|" + _CIPHER_OP), "a cited allocation, protection change or library load, or a decode loop"),
-    Role("keylogger", _rx(r"\b(?:key ?logg\w*|keystrokes?|keyboard (?:capture|hook|logging))\b"),
+    Role("keylogger", _rx(r"\b(?:key ?logg\w*|keystrokes?|keyboard (?:capture|hook\w*|logging|input)|captures? (?:the )?keyboard|"
+                          r"records? (?:the )?keys)\b"),
          _rx(_KEYS), "a cited keyboard API call (GetAsyncKeyState, SetWindowsHookEx)"),
-    Role("screen-capture", _rx(r"\b(?:screen ?shots?|screen capture|captures? the screen|screen grab\w*)\b"),
+    Role("screen-capture", _rx(r"\b(?:screen ?shots?|screen[- ]captur\w*|captures? the screen|screen grab\w*)\b"),
          _rx(_SCREEN), "a cited screen API call (BitBlt, GetDC)"),
-    Role("persistence", _rx(r"\b(?:persisten\w*|autostart|auto-start|survives? (?:a )?reboot|run key|startup entry)\b"),
+    Role("persistence", _rx(r"\b(?:persisten\w*|persists?|autostarts?|auto-start\w*|installs? (?:itself|a service|a startup)|"
+                            r"survives? (?:a )?reboots?|run key|startup entry)\b"),
          _rx(_PERSIST), "a cited service, registry Run-key or cron line"),
     Role("credential-theft", _rx(r"\b(?:credential theft|steals? (?:credentials|passwords|cookies|tokens)|"
-                                 r"browser (?:cookies|passwords|credentials)|password stealer|infostealer)\b"),
+                                 r"(?<!stack )cookies?|credential (?:harvest\w*|dump\w*)|browser (?:data|cookies|passwords?|profiles?|credentials)|"
+                                 r"password stealer|infostealer)\b"),
          _rx(_CRED), "a cited credential-store access (CryptUnprotectData, browser login database)"),
     Role("allocator", _rx(r"\b(?:allocat\w* (?:memory|a buffer|the buffer|heap)|memory allocator|frees? (?:the |a )?(?:memory|buffer))\b"),
          _rx(_ALLOC + r"|\bsub rsp\b|\bsub esp\b"), "a cited allocation call (malloc, HeapAlloc) or stack adjustment"),
@@ -307,7 +313,9 @@ def _subject(text: str, at: int, code_recs: list[dict]) -> list[dict]:
     """The cited code of the function a role word is about: the last sub_X named before the word
     ("calls sub_1290 (VM check)" is about sub_1290), or, when the claim names none, the cited code if
     it is all one function. A role is grounded in its own function's code, not a neighbour's."""
-    subs = re.findall(r"\bsub_([0-9a-fA-F]+)\b", text[:at])
+    # a function named as the caller ("is called by sub_17a1") is not the subject
+    subs = re.findall(r"(?<!called by )(?<!invoked by )(?<!called from )(?<!reached from )\bsub_([0-9a-fA-F]+)\b",
+                      text[:at])
     if subs:
         want = {int(subs[0], 16), int(subs[-1], 16)}
         return [r for r in code_recs if r["lo"] is not None and r["hi"] is not None
@@ -331,8 +339,17 @@ def check(claim: dict, recs: list[dict]) -> list[str]:
     concl_words = re.sub(r"\[kind=\w+; cites [^\]]*\]", "", concl)
     code_recs = [r for r in recs if r["tool"] in CODE]
     t = plain(text)
+    named = set(re.findall(r"\bcalls? (sub_\w+|[\w.]+@plt)|<(sub_\w+|[\w.]+@plt)>|\bthen (sub_\w+)", quoted + "\n" + concl))
+    named |= set(re.findall(r"\bcalls? ((?:sub_\w+|[\w.]+@plt)(?:,? (?:and |then )?(?:sub_\w+|[\w.]+@plt))+)", t))
+    named = {n for tup in named for x in (tup if isinstance(tup, tuple) else (tup,)) for n in re.findall(r"sub_\w+|[\w.]+@plt", x)}
+    algs = {a.lower() for a in ALG_RE.findall(t)}
+    alg_known = any(a in concl.lower() for a in algs)  # a signature or verified note names the algorithm
     errors = []
     for role, words in said(text):
+        if alg_known and role.id in ("cipher", "hash", "lookup"):
+            continue
+        if role.id == "check" and re.match(r"\s+(?:\w+\s+){0,3}(?:stack )?(?:canary|stack[- ]protector|cookie)", t[t.find(words) + len(words):]):
+            continue  # validating the stack canary is compiler-inserted, not the program's own check
         if role.id == "wrapper" and re.search(r"\bcalls? (?:a|an) (?:\w+ )?" + re.escape(words), t):
             continue  # an unnamed callee called a wrapper: its own code is not cited, and nothing rests on it
         if role.words.search(concl_words):
@@ -343,14 +360,14 @@ def check(claim: dict, recs: list[dict]) -> list[str]:
         ok = bool(role.ground and role.ground.search(ground))
         if role.id == "dispatcher" and not ok:  # a branch that picks which function runs
             picks = re.search(r"\bgoes to\b[^;\n]*\bcalls\b", concl + "\n" + quoted)
-            ok = bool(picks) or (bool(re.search(_BRANCH, own)) and _calls(subj) >= 2)
+            ok = bool(picks) or (bool(re.search(_BRANCH, own)) and _calls(subj) >= 2) or len(named) >= 2
         if ok and role.loop and not role.ground.search(concl):
             ok = bool(re.search(r"<sig:", quoted + own)) or _has_loop(subj or code_recs)
         if ok and role.min_calls:
-            named = set(re.findall(r"\bcalls? (sub_\w+|[\w.]+@plt)|<(sub_\w+|[\w.]+@plt)>", quoted + "\n" + concl))
             ok = max(_calls(subj), len({ln for ln in lines if _CALL_LINE.search(ln)}), len(named)) >= role.min_calls
         if ok and role.id == "wrapper":
-            ok = _wrapper_ok(subj or code_recs)
+            # its own code, or, with none cited, verified notes that name one callee
+            ok = _wrapper_ok(subj or code_recs) if (subj or code_recs) else len(named) == 1
         if ok and role.id == "check":  # a compare whose result is used: a branch, setcc or cmov
             ok = bool(re.search(_BRANCH, own + "\n" + quoted + "\n" + concl))
         if not ok:

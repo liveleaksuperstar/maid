@@ -422,25 +422,42 @@ aim at them (Heather approved them on 2026-12-09); only the first can be measure
    note that C is for reading and disassembly for citing; rule 5d still downgrades a claim that
    cites the C alone for an address or string. Writer side: needs a run.
 
-Replay without a model (validator with symbolic checks, recorded judge), at main 2fccb41 and with
-the role list:
+Replay without a model (validator with symbolic checks, blind role questions, recorded judge) on
+top of the second review's fixes, calibrated keep and the accuracy-measurement work. "Before" is
+the review's rule 8 (role words with grounds on the cited lines, review A3); "after" is the role
+list, which replaces it and takes over A3's grounds (the capability families' APIs and artefacts,
+keyboard, screen, persistence, injection and credential-store grounds, and xor that is not
+`xor r, r`).
 
 | bank | kept true, before | kept true, after | false kept | false struck | true struck |
 |---|---|---|---|---|---|
-| baseline | 36/45 (80%) | 35/44 (80%) | 9 to 9 | 31/40 both | 24/60 to 25/60 |
-| PR 27 | 42/46 (91%) | 41/44 (93%) | 4 to 3 | 25/29 to 26/29 | 29/71 to 30/71 |
-| iteration 2 | 48/57 (84%) | 48/54 (89%) | 9 to 6 | 20/29 to 23/29 | 16/64 both |
-| all three | 126/148 (85.1%) | 124/142 (87.3%) | 22 to 18 | 76/98 to 80/98 | 69/195 to 71/195 |
+| baseline (4B) | 36/43 (84%) | 36/44 (82%) | 7 to 8 | 33/40 to 32/40 | 24/60 both |
+| PR 27 (4B) | 42/46 (91%) | 42/45 (93%) | 4 to 3 | 25/29 to 26/29 | 29/71 both |
+| iteration 2 (4B) | 47/56 (84%) | 48/54 (89%) | 9 to 6 | 20/29 to 23/29 | 17/64 to 16/64 |
+| size run (4B, 2026-12-09) | 38/44 (86%) | 39/44 (89%) | 6 to 5 | 24/30 to 25/30 | 32/70 to 31/70 |
+| size run (9B, 2026-12-09) | 63/67 (94%) | 63/67 (94%) | 4 both | 7/11 both | 26/89 both |
+| all five | 226/256 (88.3%) | 228/254 (89.8%) | 30 to 26 | 109/139 to 113/139 | 128/354 to 126/354 |
 
 Caught: "a multi-stage validation or challenge sequence" for main (it calls eleven fixtures and
 sums their results), "defensive programming" for a compiler canary, "the password verification
-fails" for a module claim with no compare cited, and "orchestrates ... sub_14ac to validate" for a
-list walk. Lost: "used as a guard or initialization step" (cites only an xref), and "acts as a
-dispatcher calling the specific hash implementations" (three calls in a row, which the list calls
-a driver).
+fails" for a module claim with no compare cited, "orchestrates ... sub_14ac to validate" for a
+list walk, and "validates the integrity of a data structure" for code that calls two helpers and
+prints. Lost: "a conditional logging or status check mechanism" for sub_157b, which does print (the
+review's rule 8 struck it only because the cited line was not the puts call).
 
-These banks are in-sample: I read their false claims before writing the list, so the replay
-overstates the gain. The held-out checks were on what the rules write: rules-only runs on 20
+The two size-run banks were graded after the role list was first written, so they were a held-out
+check at first, and the first version failed it: on the 9B bank it struck 9 more true claims and
+caught nothing ("integrity checking" for a binary with hash signatures, "dispatcher" for a
+function that calls three checks in a row, "wrapper" and "S-box lookup" resting on verified notes,
+a hash role read against the caller named in "is called by sub_17a1"). I then fixed those cases
+(integrity checking is a hash role; a dispatcher may rest on two or more named calls; a wrapper on
+notes that name one callee; a lookup on an S-box; a signature or note that names the algorithm
+grounds the cipher, hash and lookup roles; a caller named after "called by" is not the subject;
+"challenge" and "guard" are no longer role words; validating the stack canary is not a check
+role). So the size banks are no longer held out either: every number above is in-sample, and the
+next graded run is the first honest measure.
+
+The held-out checks were on what the rules write: rules-only runs on 20
 builds of ten fixture programs (gcc -O0 and -O2), `ls`, `sort` and `base64`, and the test suite's
 Go, PE and Mach-O programs. The role list rejects none of the rules' own claims there (the first
 version rejected Go runtime names such as `runtime.parsedebugvars` as parser roles and the junk
@@ -476,8 +493,10 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-09 | held-out functions, 8 splits pooled: calibrated keep, functions mode 90% | qwen3.5-4b Q4_K_M | combo (42 functions) | 96/109 (88%) | 13 | - | - | - |
 | 2026-12-09 | size run at 2fccb41, graded blind to model (interval 75 to 97%) | qwen3.5-4b Q4_K_M | combo (42 functions) | 39/45 (87%) | 6 | 70/100 (70%) | 24/30 | 31/70 |
 | 2026-12-09 | size run at 2fccb41, graded blind to model (interval 87 to 100%) | qwen3.5-9b | combo (42 functions) | 64/68 (94%) | 4 | 89/100 (89%) | 7/11 | 25/89 |
-| 2026-12-09 | replay on the baseline bank: role list (rule 8 v2; validator, symbolic checks, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 35/44 (80%) | 9 | 60/100 (60%) | 31/40 | 25/60 |
-| 2026-12-09 | replay on the PR 27 bank: role list (rule 8 v2; validator, symbolic checks, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 41/44 (93%) | 3 | 71/100 (71%) | 26/29 | 30/71 |
-| 2026-12-09 | replay on the iteration 2 bank: role list (rule 8 v2; validator, symbolic checks, recorded judge) | qwen3.5-4b Q4_K_M | combo (42 functions) | 48/54 (89%) | 6 | 64/93 (69%) | 23/29 | 16/64 |
+| 2026-12-10 | replay on the baseline bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 36/44 (82%) | 8 | 60/100 (60%) | 32/40 | 24/60 |
+| 2026-12-10 | replay on the PR 27 bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 42/45 (93%) | 3 | 71/100 (71%) | 26/29 | 29/71 |
+| 2026-12-10 | replay on the iteration 2 bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 48/54 (89%) | 6 | 64/93 (69%) | 23/29 | 16/64 |
+| 2026-12-10 | replay on the 4B size bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 39/44 (89%) | 5 | 70/100 (70%) | 25/30 | 31/70 |
+| 2026-12-10 | replay on the 9B size bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-9b | combo (42 functions) | 63/67 (94%) | 4 | 89/100 (89%) | 7/11 | 26/89 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.

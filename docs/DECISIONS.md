@@ -1209,9 +1209,22 @@ validator.py at the same time; the role list lives in its own module so the two 
    5,000 characters so a long function keeps room for the lines claims cite; the prompt says the C
    is for reading and the disassembly for citing, and rule 5d is unchanged. Interpreters still get
    no pseudo-C (decision 55). Tested with Ghidra 11.0.3 on OpenJDK 21.
-5. **Measured so far: the gate only, in-sample.** Bank replays: false claims kept 22 to 18 over
-   the three hand-graded banks, true claims struck 69 to 71 (ACCURACY.md, iteration 6). I read
-   those banks' false claims before writing the list, so this overstates the gain.
+5. **The role list replaces the review's rule 8 (A3).** After the rebase both existed; the review's
+   version grounded roles on the cited lines plus four after them, mine on the cited code of the
+   role's own function plus a loop. Replayed on the five graded banks with every other gate on,
+   mine keeps 228/254 true (89.8%) against 226/256 (88.3%): 4 fewer false claims kept, 2 fewer true
+   claims struck. Its grounds (the capability families' APIs and artefacts, the extra keyboard,
+   screen, persistence, injection and credential words) moved into purpose.py and the old table,
+   `_grounds`, `_ground_lines` and `_loops` were deleted. Rule 4c (decimal values) and A4 (identity
+   on two views of one function) stay in validator.py, untouched. A4's test claim changed from "the
+   CRC32 checksum routine" to a name with no role, since rule 8 now asks a checksum role for a hash
+   ground.
+6. **Measured so far: the gate only, in-sample.** ACCURACY.md, iteration 6. The two 2026-12-09
+   size-run banks were a held-out check until the first version failed it (9 more true claims
+   struck on the 9B bank, nothing caught); I fixed those cases, so every bank is now in-sample.
+   Vote agreement could not go through `maid accuracy signals` (the AUROC 0.70 bar for a review
+   signal): no graded run has votes yet. Voting stays a writer-side filter, off by default, and is
+   not a review signal; the A/B below gives the first agreement data.
    `bench/selfplay/selfplay.py` takes `--runs NAME` (one folder per arm of an A/B run) and
    `run --decompile`, and `grade` prints a "role claims" line, for the held-out measurement below.
 

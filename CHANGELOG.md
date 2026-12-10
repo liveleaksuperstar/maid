@@ -47,8 +47,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   evidence must be on a quoted line, in the cited code of the function the role is about, or in a
   verified record. The rule now applies to identity and relation claims too, and refuses purpose
   phrases outside the list and words of intent. The writer's prompt lists the same roles.
+  It replaces the second review's rule 8 (A3) and keeps its grounds for the capability families.
 - A function's decompiled C, when imported, is shown first and pinned with its disassembly.
-
 - Every model reply is checked against the JSON schema it was asked for (schemacheck.py); one
   that breaks it is a bad reply, as one that does not parse already was. Servers that accept
   `response_format` and ignore it (mlx_lm.server, Ollama's MLX engine) no longer slip
