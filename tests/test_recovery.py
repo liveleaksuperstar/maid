@@ -11,7 +11,7 @@ from maid.binary import Binary
 from maid.board import Board
 from maid.cli import main as cli
 from maid.coordinator import Coordinator
-from maid.db import connect
+from maid.db import connect, get_meta
 from maid.llm import FallbackModel, ModelUnavailable, OpenAICompatModel
 
 DONE = {"claims": [], "next": "done"}
@@ -66,6 +66,10 @@ def test_server_gone_for_good_finishes_degraded(elf_pair, tmp_path):
     degraded = c.con.execute("SELECT COUNT(*) FROM thread WHERE body LIKE '%\"degraded\"%'").fetchone()[0]
     assert degraded > 0
     assert m.calls < 40  # degraded: the model is probed now and then, not retried for every task
+    # the run records that the model never answered, so `maid run` can exit 3 instead of 0 (a 9B
+    # held-out job once "completed" three programs with no server and gave zero claims)
+    assert c.outage.answers == 0 and c.outage.rules_only > 0
+    assert get_meta(c.con, "model_answers") == "0" and int(get_meta(c.con, "rules_only_tasks")) > 0
 
 
 def test_crashing_worker_gives_its_task_back(elf_pair, tmp_path):
@@ -266,3 +270,14 @@ def test_a_worker_refuses_a_board_for_another_file(elf_pair, tmp_path):
     out = tmp_path / "out"
     assert cli(["run", elf_pair[1], "--out", str(out), "--quiet", "--timeout", "120"]) == 0
     assert cli(["worker", "--db", str(out / "maid.db"), "--binary", elf_pair[0], "--role", "function"]) == 2
+
+
+def test_run_whose_model_never_answered_exits_3(elf_pair, tmp_path, capsys):
+    with socket.socket() as s:  # a port nothing listens on
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    rc = cli(["run", elf_pair[1], "--out", str(tmp_path / "o"), "--quiet", "--model", "openai",
+              "--endpoint", f"http://127.0.0.1:{port}/v1", "--skip-model-check", "--model-wait", "0.5",
+              "--timeout", "120"])
+    assert rc == 3
+    assert "model never answered" in capsys.readouterr().err
