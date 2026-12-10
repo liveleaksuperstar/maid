@@ -40,9 +40,11 @@ distinguishable from a claim's word count (0.62). Run against a single agent wit
 code-only review, the multi-agent gate raised kept truth from 67\% to 82\% at about 2.5 times
 the tokens per true claim. Deterministic symbolic checks were
 narrower but exact where they applied: they refuted 18 of 95 false claims and none of 198 true
-ones. The study is small: one binary whose sources informed the rules, language-model
-graders, and no held-out result yet. We present it as a measurement method with
-preliminary findings, and state plainly what would confirm or overturn them.
+ones. On four held-out programs the 4B's raw truth fell to 59/106 (56\%) while kept truth
+was 40/49 (82\%, 69--92\%). Letting the writer reason in plain text before emitting JSON
+raised raw truth by 15 points over two seeds. The study is small and its graders are language
+models. We present it as a measurement method with preliminary findings, and state plainly
+what would confirm or overturn them.
 \end{abstract}
 
 \section{Introduction}
@@ -75,7 +77,7 @@ LLM judge and an adversarial critic. It runs on Qwen3.5 4B or 9B with an 8\,GB G
 against source of kept \emph{and} struck claims, intervals that resample whole functions,
 paired replay of gate changes on already-graded claims, and a sample-size plan.
 \item \textbf{Findings} (\S\ref{sec:results}): citation validity far exceeds truth; the
-small-model judge is a weak and costly filter; writer model size moved raw truth by 19 points
+small-model judge is a weak and costly filter; raw truth drops on held-out programs; writer model size moved raw truth by 19 points
 where no gate change we measured did; and narrow deterministic checks had no false strikes.
 \item \textbf{An account of what is not yet known} (\S\ref{sec:limits}, \S\ref{sec:future}),
 including the experiments that would confirm or overturn each finding.
@@ -316,6 +318,46 @@ an interval of $-4$ to $+21$, which is not established\src{BANK}. The 9B also wr
 claims: 10 of 100 had 26 words or more, against 44 for the 4B\src{ACC}. No gate change we
 measured moved kept truth by 19 points. This comparison rests on one run per model.
 
+\subsection{Held-out programs}
+\label{sec:heldout}
+
+Everything above concerns \texttt{combo}, whose sources shaped the rules and prompts. Four
+small programs that nothing was tuned on (a hash-table store, a run-length coder, a
+loader-like beacon and a postfix calculator; 58 functions in total\src{HO}) were run once
+with the 4B at the same settings, and every sampled claim was graded
+(Table~\ref{tab:heldout}).
+
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Program & Raw truth & Kept truth & True struck \\
+\midrule
+beacon  & 15/30 & 8/10  & 7/15 \\
+kvstore & 12/21 & 8/11  & 4/12 \\
+rle     & 13/22 & 11/12 & 2/13 \\
+tok     & 19/33 & 13/16 & 6/19 \\
+\midrule
+All four & 59/106 (56\%) & 40/49 (82\%) & 19/59 \\
+\quad 95\% interval & 45--67\% & 69--92\% & \\
+\texttt{combo} & 70/100 & 39/45 (87\%) & 31/70 \\
+\bottomrule
+\end{tabular}
+\caption{Qwen3.5-4B on four held-out programs, one run each, all sampled claims
+graded; last row is \texttt{combo} with the same model\src{HO,BANK}. Intervals resample functions across the four programs.}
+\label{tab:heldout}
+\end{table}
+
+Raw truth fell from 70\% to 56\%: on code it was not tuned for, the writer was wrong
+nearly as often as right. Kept truth fell less, from 87\% to 82\%, a difference well inside
+the intervals. The gate did more of the work here than on \texttt{combo}: it struck 38 of 47
+false claims and 19 of 59 true ones\src{HO}. Two readings are open. The in-sample concern is
+real for what the writer produces, since notes and prompts written against \texttt{combo}'s
+sources help less elsewhere. And the gate's value depends on how wrong the writer is: with
+more false claims to remove, the same filter removes more of them. Fewer functions reached
+\emph{interpreted} on these programs (22 of 58), so the report also says less\src{HO}.
+The 9B has not been run on the held-out programs.
+
 \subsection{Deterministic checks: narrow, no false strikes}
 \label{sec:replay}
 
@@ -411,15 +453,38 @@ and that is a choice the tool should expose and not make silently.
 
 \textbf{Reasoning before JSON.} Schema-constrained output is reported to hurt small-model
 reasoning~\cite{tam}, so we let the 4B author reason in plain text and convert to JSON in a
-second call, against a control run of the same commit. Kept truth did not move: 57/64 (89\%,
-interval 81--96\%) for the control and 48/55 (87\%, 78--96\%) with reasoning first, a
-difference of $-2$ points with an interval of $-14$ to $+10$\src{RF}. Two other things did
-change. The reasoning-first author had fewer claims accepted (87 against 118), and more of
-them were true before any gate: 76/87 (87\%) against 83/118 (70\%), a gap of 17 points
-(interval $+4$ to $+29$, resampling functions)\src{RF}. The run took 1.33 times as long
-(1,158\,s against 872\,s)\src{RF}. With one run per arm this is a lead, not a result: the
-writer appears to say less and be right more often, and the gate then has little left to add
-(it struck 4 of 11 false claims and 28 of 76 true ones)\src{RF}.
+second call, against control runs of the same commit, with two seeds per arm
+(Table~\ref{tab:rf}).
+
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & Control & Reason first \\
+\midrule
+Raw truth, seed 1 & 83/118 & 76/87 \\
+Raw truth, seed 2 & 64/85  & 66/75 \\
+Raw truth, pooled & 147/203 (72\%) & 142/162 (88\%) \\
+Kept truth, seed 1 & 57/64 & 48/55 \\
+Kept truth, seed 2 & 40/49 & 45/47 \\
+Kept truth, pooled & 97/113 (86\%) & 93/102 (91\%) \\
+True struck, pooled & 50/147 & 49/142 \\
+Wall time, seed 1 & 872\,s & 1,158\,s \\
+\bottomrule
+\end{tabular}
+\caption{Free-text reasoning before JSON against control, Qwen3.5-4B on \texttt{combo}, two
+seeds per arm\src{RF}.}
+\label{tab:rf}
+\end{table}
+
+Raw truth rose by 15 points (interval $+6$ to $+24$, resampling functions), and the gap
+appeared in both seeds\src{RF}. The reasoning-first writer also had fewer claims accepted
+(162 against 203): it says less and is right more often. Kept truth rose by 5 points with an
+interval of $-3$ to $+14$, which is not established\src{RF}. The cost was 1.33 times the
+wall time. This is the second writer-side change, after model size, to move raw truth by an
+amount the data can see, and no gate-side change has done so. A separate experiment that
+sent claims of more than 25 words back to be shortened kept 59/70 true (84\%), no gain over
+the pooled control\src{RF}.
 
 \textbf{A truth probe.} Hidden-state probes predict correctness well on short factual
 answers~\cite{orgad,sep,entropy}. We fitted a ridge logistic probe on the 4B's hidden state
@@ -457,9 +522,11 @@ is, we think, the most reusable part of this work.
 \section{Limitations and Threats to Validity}
 \label{sec:limits}
 
-\textbf{One binary, in-sample.} All truth rates concern a 42-function program built from the
+\textbf{Mostly one binary, in-sample.} Most truth rates concern a 42-function program built from the
 system's own test fixtures. Rules, notes and prompts were written against those sources.
-Rates on unseen code may be much lower. A held-out bench exists (\S\ref{sec:future}) but has no graded run yet.
+The held-out programs (\S\ref{sec:heldout}) show raw truth 14 points lower on unseen code. They
+are themselves small, benign, written by the same model family that wrote the rules, and run
+once with one model, so they bound the concern loosely and do not remove it.
 
 \textbf{Small, benign, one architecture.} \texttt{combo} is not malware, not large, and not
 obfuscated. \maid{} supports x86 only. In an independent review a 4,698-function static C++
@@ -506,14 +573,12 @@ The experiments below are built and documented in the repository but had not pro
 graded result when this report was written. Each is stated with what would count as success.
 
 \begin{itemize}
-\item \textbf{Held-out programs.} Four programs that nothing was tuned on (a hash-table
-store, a run-length coder, a loader-like beacon, a postfix calculator), run with both models
-and graded. A rate near \texttt{combo}'s would ease the in-sample concern; one 15 points lower
-would qualify every number here\src{CRIT}.
+\item \textbf{More held-out code.} The 9B on the held-out programs, and real stripped
+open-source binaries, since four small programs give a rate to within about ten points.
 \item \textbf{Writer-side changes.} A fixed list of roles with required evidence, author
 self-consistency voting, and decompiler pseudo-C as input. These change what is written, so
-each needs a fresh graded run. Reasoning before JSON (\S\ref{sec:more}) needs repeating at a
-size that can confirm its effect on raw truth.
+each needs a fresh graded run. Reasoning before JSON (\S\ref{sec:more}) should be tested on
+held-out code and with the 9B.
 \item \textbf{A stronger probe.} More graded claims from more programs, and probing the tokens
 of a generated answer as the literature does~\cite{orgad}, before the probe is used in the gate.
 \item \textbf{A fine-tuned writer and judge.} QLoRA on self-play mistakes, compared with a
@@ -529,9 +594,10 @@ Requiring citations made a small model's reverse-engineering claims checkable, b
 make them true: three in ten of the 4B's validly cited claims were false. An LLM judge of
 the same size recovered some precision at the price of nearly half the true content, and
 carried little more information than claim length. Checks that compute from the binary were
-exact but narrow, and a larger writer helped most. These findings come from one small
-in-sample binary with machine graders, and should be read as hypotheses with a method for
-testing them.
+exact but narrow. What moved truth most was the writer: a larger model, or the same model
+allowed to reason before it formats. On held-out programs the writer was right only 56\% of
+the time and the gate carried more of the load. These findings come from small programs with
+machine graders, and should be read as hypotheses with a method for testing them.
 
 \section*{Disclosure of AI Assistance}
 \maid{} and this draft were written largely by Claude models (Anthropic) working under the
@@ -587,7 +653,8 @@ were made at commit \texttt{2fccb41}.
 \item[CAL] \path{docs/CALIBRATION.md}.
 \item[AG] \path{docs/paper/data/compare-agents.md}: calls, tokens, time, claims kept. Token totals are the sums of its prompt and completion rows. The model is recorded in \path{docs/paper/data/compare-agents-model.md}, taken from the \texttt{model\_pin} of both run databases.
 \item[AGB] \path{docs/paper/data/compare-agents-single-graded.jsonl} and \path{compare-agents-multi-graded.jsonl}, scored for this report on 2026-12-10 with \texttt{maid accuracy score} and \texttt{compare}.
-\item[RF] \path{docs/paper/data/calib-control-graded.jsonl} and \path{calib-reason-graded.jsonl}, scored for this report with \texttt{maid accuracy score} and \texttt{compare}; the raw-truth interval is a 10,000-draw bootstrap over functions computed for this report; wall time from \path{calib-control-eval.log} and \path{calib-reason-eval.log}.
+\item[RF] \path{docs/paper/data/calib-control-graded.jsonl}, \path{calib-reason-graded.jsonl}, the seed-2 pair \path{calib2-control-graded.jsonl} and \path{calib2-reason-graded.jsonl}, and \path{words25-graded.jsonl}, scored for this report with \texttt{maid accuracy score} and \texttt{compare}; the raw-truth interval is a 10,000-draw bootstrap over functions computed for this report; wall time from \path{calib-control-eval.log} and \path{calib-reason-eval.log}.
+\item[HO] \path{docs/paper/data/heldout-4b-{beacon,kvstore,rle,tok}-graded.jsonl}; counts and intervals computed for this report (10,000-draw bootstrap over functions); function counts and status from the four \path{heldout-4b-*-eval.log} files.
 \item[PR] \path{docs/paper/data/probe-run.json} and \path{probe-run-pca.json}.
 \item[SP] \path{docs/SELFPLAY.md}.
 \item[JT] \path{docs/JUMPTABLES.md}, Measured.

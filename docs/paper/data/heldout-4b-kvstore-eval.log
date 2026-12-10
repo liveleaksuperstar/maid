@@ -1,0 +1,29 @@
+status: complete in 208.7s | functions 14/14 | bytes 1208/1208 | blocked 0
+functions: 0 verified, 6 interpreted, 8 accounted for, 0 unresolved | call sites with a run-time target: 3, candidates only: 0
+report: maid-eval/heldout/4b/kvstore/report.md
+json:   maid-eval/heldout/4b/kvstore/report.json
+story:  maid-eval/heldout/4b/kvstore/story.md
+{
+  "functions_true": 13,
+  "functions_found": 14,
+  "boundary_precision": 0.9286,
+  "boundary_recall": 1.0,
+  "exact_ranges": 1.0,
+  "call_edges_true": 7,
+  "call_edges_found": 7,
+  "call_graph_recall": 1.0,
+  "claims_accepted": 184,
+  "claims_rejected": 5,
+  "claims_dropped": 2,
+  "citation_validity": 0.9735,
+  "model_claims_accepted": 21,
+  "model_claims_rejected": 5,
+  "model_quote_validity": 0.8077,
+  "model_steps": 42,
+  "reworked_tasks": 0,
+  "elapsed_s": null
+}
+
+real	3m28.979s
+user	0m1.162s
+sys	0m0.169s
