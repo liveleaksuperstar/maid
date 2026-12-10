@@ -40,6 +40,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Hosted providers, opt-in (src/maid/hosted.py): --provider anthropic / --provider openai. Imported only
+# when chosen; the core install talks to local servers over requests and needs neither.
+claude = ["anthropic>=2.0"]
+openai = ["openai>=3.0"]
+hosted = ["anthropic>=2.0", "openai>=3.0"]
 # maid serve --engine mlx (Apple Silicon only). Runs as its own process (python -m maidmlx), like
 # llama-server; maid itself never imports these. llguidance's matcher is Rust.
 mlx = [

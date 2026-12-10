@@ -88,6 +88,14 @@ def describe(model) -> dict:
         return out
     from .authority import is_local
     out["endpoint"] = model.base_url
+    if getattr(model, "provider", ""):  # hosted (hosted.py): no sampling settings or server props to pin
+        out["request"] = {"provider": model.provider, "model": model.model, "max_tokens": model.max_tokens,
+                          "effort": model.effort, "thinking": "adaptive" if model.provider == "anthropic" else
+                          "reasoning", "output": "json_schema (adapted, checked by schemacheck)",
+                          "temperature": None, "seed": None}
+        if (getattr(model, "author_votes", 1) or 1) > 1:
+            out["request"]["author_votes"] = model.author_votes
+        return out
     out["request"] = {"model": model.model, "temperature": model.temperature, "max_tokens": model.max_tokens,
                       "seed": getattr(model, "seed", None),
                       "thinking": False, "output": "json_schema",
