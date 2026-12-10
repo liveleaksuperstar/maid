@@ -89,6 +89,22 @@ These apply to `run`, `eval` and `worker`.
 | `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
 | `--skip-model-check` | start even when the model server does not answer; without it `maid run` checks the endpoint once and stops with an error |
 
+## maid login, maid logout
+
+```bash
+maid login anthropic            # paste a key (hidden); saved to ~/.config/maid/credentials.json, mode 0600
+maid login openai --key-stdin   # read it from standard input
+maid login anthropic --console  # sign in to a Claude Console account with Anthropic's `ant auth login`
+maid login --status             # which key or sign-in maid would use (keys shown as ...last4)
+maid logout openai
+```
+
+The environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`) always wins over a saved key; if one is set,
+`maid login` offers to save it. `--no-check` skips asking the provider whether it accepts the key.
+A credentials file other users can read is refused. Claude subscription (Free, Pro, Max) sign-in is
+not offered: Anthropic does not allow third-party tools to use it.
+
+
 Environment: `MAID_API_KEY`, `MAID_JUDGE_API_KEY` and `MAID_FALLBACK_API_KEY` are sent as
 bearer tokens; `MAID_JUDGE_ENDPOINT`, `MAID_JUDGE_MODEL`, `MAID_FALLBACK_ENDPOINT` and
 `MAID_FALLBACK_MODEL` set the matching options.

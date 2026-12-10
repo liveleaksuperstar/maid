@@ -50,7 +50,7 @@ def resolve_providers(args) -> None:
     judge named by --judge-endpoint is a local server, and one named only by --judge-model-name runs
     on the author's provider."""
     from .hosted import HOSTED, default_endpoint
-    if not hasattr(args, "provider"):
+    if not hasattr(args, "judge_provider"):  # a command without model options (login has its own provider)
         return
     hosted = args.provider in HOSTED
     if args.model is None:
@@ -1090,6 +1090,66 @@ def _run_for_diff(path: str, out: str, args) -> str | None:
     return db if rc in (0, 1) and os.path.exists(db) else None
 
 
+def cmd_login(args) -> int:
+    """Save an API key for a hosted provider, sign in with the provider's own tool, or show status."""
+    import getpass
+    import shutil
+    import subprocess
+
+    from . import credentials
+    from .credentials import ENV
+    if args.status or not args.provider:
+        for prov, env in ENV.items():
+            key, where = credentials.api_key(prov)
+            line = f"{prov}: " + (f"API key {credentials.mask(key)} from {where}" if key else "no API key")
+            if prov == "anthropic" and not key:
+                line += "; Console sign-in: " + ("run `ant auth status`" if shutil.which("ant") else "ant CLI not installed")
+            print(line)
+        print(f"saved keys: {credentials.path()} (0600; the environment always wins)")
+        return 0
+    prov, env = args.provider, ENV[args.provider]
+    if args.console:
+        if prov != "anthropic":
+            print("maid login: --console is for anthropic (a Claude Console sign-in)", file=sys.stderr)
+            return 2
+        if not shutil.which("ant"):
+            print("maid login: install Anthropic's CLI first (https://platform.claude.com/docs/en/manage-claude/"
+                  "authentication), then run `maid login anthropic --console` again. maid never sees the token: "
+                  "the Anthropic SDK finds it by itself.", file=sys.stderr)
+            return 2
+        return subprocess.call(["ant", "auth", "login"])
+    if os.environ.get(env) and not args.key_stdin:
+        ans = input(f"${env} is set in this shell. Save it for maid in {credentials.path()}? [y/N] ")
+        if ans.strip().lower() not in ("y", "yes"):
+            print("not saved; maid uses $" + env + " while it is set")
+            return 0
+        key = os.environ[env]
+    elif args.key_stdin:
+        key = sys.stdin.readline().strip()
+    else:
+        key = getpass.getpass(f"{prov} API key (input hidden): ").strip()
+    if not key:
+        print("maid login: no key given; nothing saved", file=sys.stderr)
+        return 2
+    credentials.set_entry(prov, "api_key", key)
+    print(f"saved {prov} key {credentials.mask(key)} to {credentials.path()}")
+    if not args.no_check:
+        from .hosted import make_model
+        why = make_model(prov).reachable()
+        print(f"check: {why}" if why else f"check: {prov} accepts the key")
+        return 1 if why else 0
+    return 0
+
+
+def cmd_logout(args) -> int:
+    from . import credentials
+    had = credentials.forget(args.provider)
+    print(f"{'removed' if had else 'nothing saved for'} {args.provider} in {credentials.path()}")
+    if args.provider == "anthropic":
+        print("a Console sign-in made with `ant auth login` stays until `ant auth logout`")
+    return 0
+
+
 def cmd_diff(args) -> int:
     from .diff import write as write_diff
 
@@ -1442,6 +1502,17 @@ def main(argv: list[str] | None = None) -> int:
     from .sandbox.cli import add_parser as add_sandbox
     add_sandbox(sub)
 
+    lg = sub.add_parser("login", help="save an API key for a hosted provider, or sign in (keys stay in a 0600 file)")
+    lg.add_argument("provider", nargs="?", choices=["anthropic", "openai"])
+    lg.add_argument("--status", action="store_true", help="show which keys and sign-ins maid would use")
+    lg.add_argument("--console", action="store_true", help="anthropic: sign in to a Claude Console account with "
+                                                           "Anthropic's own CLI (`ant auth login`) instead of a key")
+    lg.add_argument("--key-stdin", action="store_true", help="read the key from standard input (scripts)")
+    lg.add_argument("--no-check", action="store_true", help="save without asking the provider whether it accepts the key")
+    lg.set_defaults(fn=cmd_login)
+    lo = sub.add_parser("logout", help="remove what maid login saved for a provider")
+    lo.add_argument("provider", choices=["anthropic", "openai"])
+    lo.set_defaults(fn=cmd_logout)
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 

@@ -357,6 +357,12 @@ class HostedModel(OpenAICompatModel):
         raise NotImplementedError
 
 
+def saved_key(provider: str) -> str | None:
+    """A key saved by `maid login` (credentials.py), used only when the environment has none."""
+    from . import credentials
+    return credentials.api_key(provider)[0]
+
+
 def _n(v) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
 
@@ -368,7 +374,7 @@ class AnthropicModel(HostedModel):
 
     def _make_client(self):
         sdk = self._sdk()
-        key = os.environ.get(self.key_env)
+        key = os.environ.get(self.key_env) or saved_key(self.provider)
         kw: dict = {"max_retries": SDK_RETRIES, "timeout": self.timeout}
         if key:
             kw["api_key"] = key
@@ -409,9 +415,10 @@ class OpenAIModel(HostedModel):
 
     def _make_client(self):
         sdk = self._sdk()
-        key = os.environ.get(self.key_env)
+        key = os.environ.get(self.key_env) or saved_key(self.provider)
         if not key:
-            raise ModelUnavailable(f"--provider openai needs {self.key_env} in the environment")
+            raise ModelUnavailable(f"--provider openai needs {self.key_env} in the environment, or a key "
+                                   "saved with `maid login openai`")
         kw: dict = {"api_key": key, "max_retries": SDK_RETRIES, "timeout": self.timeout}
         if self._custom_base:
             kw["base_url"] = self.base_url
