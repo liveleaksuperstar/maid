@@ -167,7 +167,8 @@ def test_replay_writes_signals_and_calibrate_builds_a_file(tmp_path):
     out = accuracy.replay(rows, connect(os.path.join(BANK, "combo-4b-20261208.db")), None, None,
                           blind=blindcheck.BlindChecker(open_binary(COMBO)))
     sig = [r for r in out if "signals" in r]
-    assert len(sig) > 80 and all(set(r["signals"]) >= {"judge", "check", "blind", "cite_tools"} for r in sig)
+    # claims the validator strikes (rule 8 among them) never reach the signals
+    assert len(sig) > 70 and all(set(r["signals"]) >= {"judge", "check", "blind", "cite_tools"} for r in sig)
     assert any(r.get("replay_why", "").startswith("blind:") for r in out)
     p = tmp_path / "rp.jsonl"
     accuracy.save(str(p), out)

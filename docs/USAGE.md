@@ -54,7 +54,7 @@ The exit status is 0 when the run is `complete`, 1 when it is `stalled` or
 | `--resume` | continue an existing board: checks it belongs to the same binary, takes back every task and review a killed run held, keeps all done work |
 | `--retry-blocked` | with `--resume`: give blocked tasks a fresh set of attempts |
 | `--emulate` | also interpret each decode loop in maid's confined Python model of x86 (`decode.emulate`, see [TOOLS.md](TOOLS.md)) to see what it writes. A user-only action (`emulate-code`): maid asks for a code on this terminal, or uses a `maid grant emulate-code`. It holds for this invocation only; `--resume` without it runs without emulation |
-| `--decompiled FILE` | a decompiler export (integrations/ghidra/maid_export_decompiled.py) used as extra evidence |
+| `--decompiled FILE` | a decompiler export used as extra evidence: function tasks read the function's pseudo-C first, next to its disassembly. Make one with `python3 integrations/ghidra/maid_decompile.py BINARY --out FILE` (needs Ghidra: set `GHIDRA_INSTALL_DIR`; exit 2 when Ghidra or Java is missing, 3 when Ghidra fails, and no file is written then), or from the Ghidra GUI with `maid_export_decompiled.py` |
 | `--lease S` | seconds before a silent worker's task is taken back (default 120) |
 | `--quiet` | only the final status lines |
 | `--agents multi\|single` | `multi` (default): role workers in parallel, an independent judge and the critic. `single`: one agent (role `solo`) does every task, with no judge and no critic, so review is code alone; the baseline `maid compare-agents` measures against. Takes no `--workers`, `--procs` or judge options. Also on `maid eval` |
@@ -270,6 +270,13 @@ another name). `signals` gives the AUROC of each per-claim score and the kept tr
 share of claims kept. `split` writes calibration and test halves that share no function and no
 claim text. `graders` measures two gradings of the same claims against each other. `plan` says how
 many graded claims a target needs.
+
+`--author-votes N` (any command with model options, or `$MAID_AUTHOR_VOTES`; 1 to 9) is
+self-consistency for the writer: each claim batch is asked for N - 1 more times at temperature
+0.7 with other seeds, and a behaviour, identity or hypothesis claim is kept only when at least
+half the batches make it (data and relation claims are not voted on). It costs about N times the
+writer's time on claim steps. Default 1 until a graded run shows the gain (see
+[ACCURACY.md](ACCURACY.md), iteration 5).
 
 `--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
 each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.

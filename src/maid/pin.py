@@ -92,6 +92,10 @@ def describe(model) -> dict:
                       "seed": getattr(model, "seed", None),
                       "thinking": False, "output": "json_schema",
                       **({"reason_first": True} if getattr(model, "reason_first", False) else {})}
+    if (getattr(model, "author_votes", 1) or 1) > 1:  # self-consistency samples: N - 1 more answers per claim batch
+        from .vote import SAMPLE_TEMPERATURE
+        out["request"]["author_votes"] = model.author_votes
+        out["request"]["vote_temperature"] = SAMPLE_TEMPERATURE
     props = model.props() if hasattr(model, "props") else None
     if props:
         gen = props.get("default_generation_settings") or {}

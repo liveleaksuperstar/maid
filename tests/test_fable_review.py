@@ -370,7 +370,8 @@ def test_identity_on_two_views_of_one_function_is_a_hypothesis(probe):
     f = funcs["tally"]
     ev = _disasm(tools, f)
     cf = tools.call("cfg.view", {"addr": hex(f.lo)})[0]
-    v = V.check({"claim": "tally is the CRC32 checksum routine of zlib.", "kind": "identity", "confidence": "high",
+    # a name with no role in it: "the CRC32 checksum routine" would also need a hash ground (rule 8)
+    v = V.check({"claim": "tally is the sum_array routine of zlib.", "kind": "identity", "confidence": "high",
                  "cites": [_cite_line(store, ev, 2), {"ev": cf, "quote": store.get(cf)["text"].splitlines()[1][:40]}]})
     assert v.ok and v.claim["kind"] == "hypothesis"
 
@@ -390,12 +391,13 @@ def test_true_numbers_and_roles_still_pass(probe):
 
 
 def test_xor_zeroing_is_not_cipher_work_but_xor_in_a_loop_is():
-    from maid.validator import Validator as Val
-    rec = lambda t: {"tool": "disasm.range", "text": t, "ev_id": "e"}  # noqa: E731
+    from maid import purpose  # rule 8 lives in purpose.py (the fixed role list)
+    rec = lambda t: {"tool": "disasm.range", "text": t, "ev_id": "e", "lo": 0x10, "hi": 0x20}  # noqa: E731
     zero = "; function f\n0x10: xor eax, eax\n0x12: ret\n0x13: nop\n0x14: nop"
     loop = "; function f\n0x10: xor al, [rdi]\n0x12: inc rdi\n0x13: jne short 0x10\n0x15: ret"
-    assert Val._grounds("f decrypts the buffer.", [rec(zero)], [{"ev": "e", "quote": "xor eax, eax"}])
-    assert not Val._grounds("f decrypts the buffer.", [rec(loop)], [{"ev": "e", "quote": "xor al, [rdi]"}])
+    claim = lambda q: {"claim": "f decrypts the buffer.", "cites": [{"ev": "e", "quote": q}]}  # noqa: E731
+    assert purpose.check(claim("xor eax, eax"), [rec(zero)])
+    assert not purpose.check(claim("xor al, [rdi]"), [rec(loop)])
 
 
 @pytest.mark.parametrize("src", ["sample.c", "anti.c", "crypto.c", "hashes.c", "inject.c", "payloads.c",

@@ -29,9 +29,10 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DECOMPILE = os.path.join(HERE, "..", "..", "integrations", "ghidra", "maid_decompile.py")
 sys.path.insert(0, os.path.join(HERE, "..", "..", "src"))
 
-from maid import accuracy, selfplay  # noqa: E402
+from maid import accuracy, purpose, selfplay  # noqa: E402
 from maid.selfplay_gen import builds, program  # noqa: E402
 
 
@@ -84,15 +85,26 @@ def _builds(corpus: str):
 
 def cmd_run(a) -> int:
     todo = [(p, d, b) for p, d, b in _builds(a.corpus)
-            if not os.path.exists(os.path.join(d, "runs", b["id"], "done.json"))]
+            if not os.path.exists(os.path.join(d, a.runs, b["id"], "done.json"))]
     if a.limit:
         todo = todo[:a.limit]
     print(f"{len(todo)} builds to run", file=sys.stderr)
     for k, (p, d, b) in enumerate(todo, 1):
-        out = os.path.join(d, "runs", b["id"])
+        out = os.path.join(d, a.runs, b["id"])
         os.makedirs(out, exist_ok=True)
+        extra = []
+        if a.decompile:  # Ghidra's pseudo-C for the stripped build (integrations/ghidra/maid_decompile.py)
+            exp = os.path.join(out, "decomp.json")
+            if not os.path.exists(exp):
+                rc = subprocess.run([sys.executable, DECOMPILE, os.path.join(d, b["path"]), "--out", exp]).returncode
+                if rc != 0:
+                    print(f"  no decompiler export (exit {rc}): run without --decompile, or set GHIDRA_INSTALL_DIR",
+                          file=sys.stderr)
+                    return 2
+            extra = ["--decompiled", exp]
         cmd = [sys.executable, "-m", "maid", "eval", os.path.join(d, b["path"]), os.path.join(d, b["full"]),
-               "--out", out, *(["--resume"] if os.path.exists(os.path.join(out, "maid.db")) else []), *a.maid]
+               "--out", out, *(["--resume"] if os.path.exists(os.path.join(out, "maid.db")) else []), *a.maid,
+               *extra]
         t0 = time.time()
         print(f"[{k}/{len(todo)}] {p} {b['id']}", file=sys.stderr, flush=True)
         env = dict(os.environ)
@@ -111,8 +123,8 @@ def cmd_run(a) -> int:
 def cmd_grade(a) -> int:
     bank, per = [], []
     for p, d, b in _builds(a.corpus):
-        db = os.path.join(d, "runs", b["id"], "maid.db")
-        if not os.path.exists(os.path.join(d, "runs", b["id"], "done.json")):
+        db = os.path.join(d, a.runs, b["id"], "maid.db")
+        if not os.path.exists(os.path.join(d, a.runs, b["id"], "done.json")):
             continue
         with open(os.path.join(d, "spec.json")) as f:
             spec = json.load(f)
@@ -123,13 +135,16 @@ def cmd_grade(a) -> int:
         rows = [{"program": p, "build": b["id"], "cc": b["cc"], "opt": b["opt"], "target": b["target"],
                  **r, "true": None, "why": ""} for r in accuracy.bank(con, rules=a.rules)]
         rows = selfplay.grade_rows(rows, truth, a.max_unchecked)
-        accuracy.save(os.path.join(d, "runs", b["id"], "claims.jsonl"), rows)
+        accuracy.save(os.path.join(d, a.runs, b["id"], "claims.jsonl"), rows)
         bank += rows
         s = accuracy.score(rows)
         per.append({"program": p, "build": b["id"], "claims": len(rows), **{k: s[k] for k in (
             "graded", "ungraded", "true", "kept", "kept_true", "kept_false", "false_caught", "true_lost")}})
-    accuracy.save(os.path.join(a.corpus, "bank.jsonl"), bank)
+    tag = "" if a.runs == "runs" else f"-{a.runs}"
+    accuracy.save(os.path.join(a.corpus, f"bank{tag}.jsonl"), bank)
     s = accuracy.score(bank)
+    roles = [r for r in bank if r.get("by") != "rules" and purpose.said(r["claim"]["claim"])]
+    sr = accuracy.score(roles) if roles else None
     by: dict[str, dict] = {}
     for axis in ("cc", "opt", "target"):
         for v in sorted({r[axis] for r in bank}):
@@ -140,15 +155,18 @@ def cmd_grade(a) -> int:
     for r in bank:
         for c in r["auto"]["checks"]:
             checks.setdefault(c["name"], [0, 0])[0 if c["ok"] else 1] += 1
-    summary = {"runs": len(per), "claims": len(bank), "score": s, "by": by,
+    summary = {"runs": len(per), "claims": len(bank), "score": s, "by": by, "role_claims": sr,
                "checks_passed_failed": checks, "runs_detail": per}
-    with open(os.path.join(a.corpus, "summary.json"), "w") as f:
+    with open(os.path.join(a.corpus, f"summary{tag}.json"), "w") as f:
         json.dump(summary, f, indent=1)
     print(accuracy.markdown(s, f"self-play bank: {len(per)} runs, {len(bank)} claims"))
     print("Rates are over the claims the rules could decide; see docs/SELFPLAY.md for how far to trust them.")
     for k, v in by.items():
         print(f"- {k}: {v['graded']}/{v['claims']} decided, kept true {v['kept_true_rate']}, all true {v['true_rate']}")
-    print(f"bank: {os.path.join(a.corpus, 'bank.jsonl')}; summary: {os.path.join(a.corpus, 'summary.json')}",
+    if sr:  # the claims that give code a role (purpose.py): the target of the role list, voting and pseudo-C
+        print(f"- role claims: {sr['graded']}/{len(roles)} decided, kept true {sr['kept_true']}/{sr['kept']} "
+              f"({sr['kept_true_rate']}), false kept {sr['kept_false']}, true struck {sr['true_lost']}")
+    print(f"bank: {os.path.join(a.corpus, f'bank{tag}.jsonl')}; summary: {os.path.join(a.corpus, f'summary{tag}.json')}",
           file=sys.stderr)
     return 0
 
@@ -158,7 +176,7 @@ def cmd_status(a) -> int:
     secs = 0.0
     for _, d, b in _builds(a.corpus):
         total += 1
-        p = os.path.join(d, "runs", b["id"], "done.json")
+        p = os.path.join(d, a.runs, b["id"], "done.json")
         if os.path.exists(p):
             done += 1
             with open(p) as f:
@@ -185,18 +203,23 @@ def main(argv=None) -> int:
     g.add_argument("--sym-share", type=float, default=0.25, help="share of builds maid reads with symbols")
     g.set_defaults(fn=cmd_gen)
     r = sub.add_parser("run")
+    r.add_argument("--runs", default="runs", help="folder name per build for this arm of an A/B run (default runs)")
     r.add_argument("corpus")
     r.add_argument("--limit", type=int)
+    r.add_argument("--decompile", action="store_true",
+                   help="make a Ghidra export per build first and pass it with --decompiled (needs GHIDRA_INSTALL_DIR)")
     r.add_argument("--record", action="store_true",
                    help="keep every model request and reply in runs/<build>/record/ (fine-tuning data)")
     r.set_defaults(fn=cmd_run)
     gr = sub.add_parser("grade")
+    gr.add_argument("--runs", default="runs", help="folder name per build for this arm of an A/B run (default runs)")
     gr.add_argument("corpus")
     gr.add_argument("--max-unchecked", type=int, default=4)
     gr.add_argument("--rules", action="store_true",
                     help="grade the rules' own claims too: they are true, so any marked false is a grader bug")
     gr.set_defaults(fn=cmd_grade)
     st = sub.add_parser("status")
+    st.add_argument("--runs", default="runs", help="folder name per build for this arm of an A/B run (default runs)")
     st.add_argument("corpus")
     st.set_defaults(fn=cmd_status)
     a = ap.parse_args(argv)

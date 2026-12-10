@@ -96,7 +96,7 @@ def test_new_evidence_reopens_a_refuted_claim(elf_pair, tmp_path):
     line = store.get(page)["text"].splitlines()[1]
     other = store.put("strings.find", "1", {"x": 1}, "0x2000: \"config\"", {})
     ctx.add([other])
-    wrong = "`main` copies its configuration before it starts."  # no role, so rule 8 has nothing to ask
+    wrong = "`main` reads its configuration before it starts."  # no role, so rule 8 has nothing to ask
     con = store.con
     ledger.refute(con, task, {"claim": wrong, "cites": [{"ev": page}]}, "disputed", "test")
     ctx.refuted = [wrong]

@@ -1167,6 +1167,78 @@ about 19 points more often than the 4B's, for a run of about 25 minutes instead 
 - Not changed: the judge still defaults to the author's model, and the graded banks and
   ACCURACY.md rows keep the model they were measured with.
 
+## Purpose claims: a role list, voting, pseudo-C (December 2026)
+
+Heather approved three of the coordinator's ideas for purpose claims, now the largest group of
+false claims a reader is left with: a fixed list of roles, self-consistency voting, and decompiled
+C for the writer. The thread "Implement Fable review fixes" owns the review's A3/A4 items in
+validator.py at the same time; the role list lives in its own module so the two meet in one line.
+
+1. **Roles are a closed list (purpose.py).** Rule 8 used six role families, searched the whole
+   cited record for a ground (so `xor eax, eax` anywhere made "decrypts" pass) and skipped identity
+   claims. Now 27 roles, each with the evidence it needs, which the claim must show on a line it
+   quotes, in the cited code of the function the role is about, or in a verified record (signature,
+   proven fact, verified note). "The function the role is about" is the claim's first-named
+   function or the last one named before the role word, a heuristic that reads "sub_A calls sub_B,
+   which launches a command" as about sub_B, and accepts either. Cipher, hash and parser roles need
+   a loop unless a signature names the algorithm. A purpose phrase ("acts as a X mechanism") whose
+   words name no listed role, and words of intent (defensive programming, malicious, ransomware),
+   are refused, so the writer cannot describe its way around the list. Rule 8 applies to every kind
+   but `data`. The prompt shows the same list, built from the same table, so they cannot disagree.
+   Rejected: a `role` enum field in the claim schema. It would make the 4B pick a role for claims
+   that have none, and the text would still need checking.
+2. **Names are not roles.** The first version read `runtime.parsedebugvars` as a parser role and
+   `internal/godebug.lookup` as a lookup, and rejected about 180 of the rules' own claims on the test suite's Go programs; the junk
+   rule's "stalls analysis" read as a timing role. Role words inside backticked names, identifiers
+   (with `_`, `.`, `@`, digits or camelCase) and quoted strings are now blanked first. Every
+   validator rule is run against the rules' own claims before it lands (the review's R4): rules-only
+   runs on 20 fixture builds, `ls`, `sort`, `base64` and the suite's Go, PE and Mach-O programs
+   reject no rule claim that main did not.
+3. **Voting is on the writer, opt-in, and only for interpretive claims (vote.py).** N - 1 extra
+   samples at temperature 0.7 and seed + 1000k (the default 0.2 is too narrow for a vote to see a
+   guess change). Claims match when they give code the same roles about the same functions, or
+   share most words and every number and name. A failed sample counts as an empty batch, so a flaky
+   server makes the vote stricter. Data and relation claims are checked by code already; voting
+   them would multiply cost for nothing. The kept wording is the earliest sample's. Default 1 until
+   a graded run shows the gain, as with `--judge-votes`.
+4. **maid still starts no Ghidra (decision 19).** `integrations/ghidra/maid_decompile.py` is a
+   standalone wrapper the user runs: it finds analyzeHeadless, runs the existing export in a
+   throwaway project with a timeout, checks the export, and exits 2 (no Ghidra or Java) or 3 (Ghidra
+   failed) with nothing written. That is the wrapper exit-code check decision 55 left open. Inside
+   maid, a function's pseudo-C is gathered first and pinned ahead of its disassembly, capped at
+   5,000 characters so a long function keeps room for the lines claims cite; the prompt says the C
+   is for reading and the disassembly for citing, and rule 5d is unchanged. Interpreters still get
+   no pseudo-C (decision 55). Tested with Ghidra 11.0.3 on OpenJDK 21.
+5. **The role list replaces the review's rule 8 (A3).** After the rebase both existed; the review's
+   version grounded roles on the cited lines plus four after them, mine on the cited code of the
+   role's own function plus a loop. Replayed on the five graded banks with every other gate on,
+   mine keeps 228/254 true (89.8%) against 226/256 (88.3%): 4 fewer false claims kept, 2 fewer true
+   claims struck. Its grounds (the capability families' APIs and artefacts, the extra keyboard,
+   screen, persistence, injection and credential words) moved into purpose.py and the old table,
+   `_grounds`, `_ground_lines` and `_loops` were deleted. Rule 4c (decimal values) and A4 (identity
+   on two views of one function) stay in validator.py, untouched. A4's test claim changed from "the
+   CRC32 checksum routine" to a name with no role, since rule 8 now asks a checksum role for a hash
+   ground.
+6. **Measured so far: the gate only, in-sample.** ACCURACY.md, iteration 6. The two 2026-12-09
+   size-run banks were a held-out check until the first version failed it (9 more true claims
+   struck on the 9B bank, nothing caught); I fixed those cases, so every bank is now in-sample.
+   Vote agreement could not go through `maid accuracy signals` (the AUROC 0.70 bar for a review
+   signal): no graded run has votes yet. Voting stays a writer-side filter, off by default, and is
+   not a review signal; the A/B below gives the first agreement data.
+   `bench/selfplay/selfplay.py` takes `--runs NAME` (one folder per arm of an A/B run) and
+   `run --decompile`, and `grade` prints a "role claims" line, for the held-out measurement below.
+
+GPU runs this needs (Heather's PC; nothing here was run on a model):
+
+- **Held-out A/B on self-play programs.** `selfplay.py gen --out ~/sp-purpose --n 15 --builds 1
+  --start 500` (seeds the fine-tune corpus did not use), then `run ~/sp-purpose --runs ARM -- --model
+  openai --endpoint ...` for five arms: `pre` (main before this branch), `roles` (this branch),
+  `votes3` (`--author-votes 3`), `decomp` (`run --decompile`, needs Ghidra and a JDK 17+ on the PC),
+  `both`. Then `grade ~/sp-purpose --runs ARM` for each and compare the "role claims" line and the
+  kept truth rate. About 15 builds x 3 min per arm, the vote arms about 2 to 3 times that.
+- **One hand-graded run on combo** at this branch's head with `--author-votes 3 --decompiled`, a
+  100-claim sheet graded as before, so the log has a full-run row after iteration 2.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

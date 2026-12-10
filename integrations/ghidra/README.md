@@ -38,13 +38,30 @@ become a verdict. Wrong claims come back as "(marked wrong by you)" lines; right
 function to JSON, and `maid run BINARY --decompiled export.json` stores each function's C as a
 `func.decompile` evidence record. Function tasks then see the C next to the disassembly and the
 control-flow view, and a claim may quote it; the validator checks those quotes like any other.
-maid never starts Ghidra itself (no subprocesses in maid), so the decompiler stays optional.
+maid never starts Ghidra itself (no subprocesses in the maid package), so the decompiler stays optional.
+
+```
+python3 integrations/ghidra/maid_decompile.py ./prog --out /tmp/prog.decomp.json
+maid run ./prog --decompiled /tmp/prog.decomp.json
+```
+
+`maid_decompile.py` finds `analyzeHeadless` through `--ghidra DIR`, `$GHIDRA_INSTALL_DIR` or PATH,
+imports the file into a throwaway project, runs the export, and checks the result. It exits 2
+when Ghidra or Java is missing and 3 when Ghidra fails, times out or exports no function, with
+Ghidra's last log lines; it writes the export only on success. It is the only place in maid that
+starts Ghidra, and you run it yourself; it is outside the `maid` package. Tested with Ghidra 11.0.3
+on OpenJDK 21: the hand-graded combo binary takes 18 s and exports all 42 functions. The same
+by hand:
 
 ```
 analyzeHeadless /tmp/ghproj p -import ./prog -scriptPath integrations/ghidra \
     -postScript maid_export_decompiled.py /tmp/prog.decomp.json
-maid run ./prog --decompiled /tmp/prog.decomp.json
 ```
+
+Function tasks read the pseudo-C first: it is pinned ahead of the disassembly (5,000 characters at
+most), with a note that the C is for reading and the disassembly for citing. A small model reads C
+better than assembly; rule 5d still makes a claim that cites the C alone for an address or string
+a hypothesis.
 
 Headless import, for scripting or checking:
 
