@@ -82,6 +82,7 @@ def collect(con: sqlite3.Connection) -> dict:
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256"),
                        "image_base": get_meta(con, "image_base")},
             "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
+            "usage": json.loads(get_meta(con, "usage") or "{}"),
             "coverage": compute(con).as_dict(), "tasks": out, "status": get_meta(con, "status"),
             "stall_reason": get_meta(con, "stall_reason"),
             "ledger": ledger.rows(con), "knowledge": grades.summarize(con, out), "callgraph": summary,
@@ -216,6 +217,10 @@ def _model_lines(data: dict) -> list[str]:
         out.append(f"- **{len(bugs)} claim{'s' if len(bugs) != 1 else ''} by the rules rejected by the validator** "
                    f"(a bug in maid's rules, not in the binary; dropped). First: {_md(r['claim'][:120])!s} "
                    f"({_md('; '.join(r['errors'])[:160])})")
+    from .hosted import cost_line
+    line = cost_line(data.get("usage") or {})
+    if line:
+        out.append(line)
     n = unjudged(data)
     if n:
         out.append(f"- **{n} claim{'s' if n != 1 else ''} unjudged**: the entailment check gave no verdict; "

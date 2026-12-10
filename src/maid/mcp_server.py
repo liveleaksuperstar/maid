@@ -96,8 +96,18 @@ class Server:
         self._tool("maid_dissect",
                    "Start the full multi-agent kanban loop on the binary, in the background; maid_board shows "
                    "progress and the result. A new run never deletes an earlier one. "
-                   "model=heuristic needs no LLM; model=openai uses an OpenAI-compatible endpoint.",
+                   "model=heuristic needs no LLM; model=openai uses an OpenAI-compatible endpoint. "
+                   "provider=anthropic or openai runs the model on that company's servers: the binary's "
+                   "disassembly and strings leave this machine, and the user must allow it first in a terminal "
+                   "(maid grant remote-endpoint --for https://api.anthropic.com or https://api.openai.com/v1).",
                    {**bin_arg, "model": {"enum": ["heuristic", "openai"]},
+                    "provider": {"enum": ["local", "anthropic", "openai"],
+                                 "description": "where the model runs (default local); keys come from the "
+                                                "server's environment only"},
+                    "judge_provider": {"enum": ["local", "anthropic", "openai"],
+                                       "description": "run the judge on another provider than the author"},
+                    "effort": {"enum": ["low", "medium", "high", "xhigh", "max"],
+                               "description": "hosted providers: how much the model thinks (default medium)"},
                     "endpoint": {"type": "string"}, "model_name": {"type": "string"},
                     "workers": {"type": "object", "description": 'per-role counts, e.g. {"function": 4}'},
                     "timeout": {"type": "number"},
@@ -238,8 +248,15 @@ class Server:
     def dissect(self, args: dict) -> dict:
         # Endpoints named in the call come from the client's model, which may have read the sample:
         # only this machine is allowed, unless the user granted otherwise (`maid grant remote-endpoint`).
-        for k in ("endpoint", "fallback_endpoint", "judge_endpoint"):
-            url = args.get(k)
+        from .hosted import HOSTED, PROVIDERS, default_endpoint, make_model
+        provider, judge_provider = args.get("provider") or "local", args.get("judge_provider")
+        for p in (provider, judge_provider):
+            if p is not None and p not in PROVIDERS:
+                raise ToolError(f"provider must be one of {', '.join(PROVIDERS)}")
+        hosted_urls = {"provider": default_endpoint(provider) if provider in HOSTED else None,
+                       "judge_provider": default_endpoint(judge_provider) if judge_provider in HOSTED else None}
+        for k, url in [*((k, args.get(k)) for k in ("endpoint", "fallback_endpoint", "judge_endpoint")),
+                       *hosted_urls.items()]:
             if url and not is_local(url):
                 require_user("remote-endpoint", f"MCP dissect {k}={url}", NoTerminal(), for_=url)
         s = self._session(args)
@@ -252,14 +269,19 @@ class Server:
         if not args.get("resume") and os.path.exists(s.db_path):
             # never delete a run: deleting runs or evidence is the user's decision (authority.USER_ONLY)
             s.db_path = _workspace(s.binary.sha256, fresh=True)
-        if args.get("model") == "openai":
-            model = OpenAICompatModel(args.get("endpoint") or os.environ.get("MAID_ENDPOINT",
-                                                                             "http://127.0.0.1:8080/v1"),
-                                      args.get("model_name") or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
-                                      os.environ.get("MAID_API_KEY"))
+        effort = args.get("effort") or "medium"
+        if args.get("model") == "openai" or provider in HOSTED:
+            if provider in HOSTED:
+                model = make_model(provider, args.get("model_name"), hosted_urls["provider"], effort=effort)
+            else:
+                model = OpenAICompatModel(args.get("endpoint") or os.environ.get("MAID_ENDPOINT",
+                                                                                 "http://127.0.0.1:8080/v1"),
+                                          args.get("model_name") or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
+                                          os.environ.get("MAID_API_KEY"))
             if args.get("fallback_endpoint"):
                 model = FallbackModel([model, OpenAICompatModel(
-                    args["fallback_endpoint"], args.get("fallback_model_name") or args.get("model_name")
+                    args["fallback_endpoint"], args.get("fallback_model_name")
+                    or (args.get("model_name") if provider not in HOSTED else None)
                     or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                     os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"))])
         else:
@@ -267,13 +289,18 @@ class Server:
         if args.get("resume") and os.path.exists(s.db_path):
             Board(s.con).recover(retry_blocked=bool(args.get("retry_blocked")))
         judge_model = None
-        if args.get("judge_endpoint") or args.get("judge_model_name"):
+        if judge_provider in HOSTED:
+            judge_model = make_model(judge_provider, args.get("judge_model_name"), hosted_urls["judge_provider"],
+                                     effort=effort)
+        elif args.get("judge_endpoint") or args.get("judge_model_name"):
             judge_model = OpenAICompatModel(
                 args.get("judge_endpoint") or args.get("endpoint") or os.environ.get("MAID_ENDPOINT",
                                                                                    "http://127.0.0.1:8080/v1"),
-                args.get("judge_model_name") or args.get("model_name") or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
+                args.get("judge_model_name") or (args.get("model_name") if provider not in HOSTED else None)
+                or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                 os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
-        strict = args.get("judge") or ("interpretive" if args.get("model") == "openai" else "off")
+        strict = args.get("judge") or ("interpretive" if args.get("model") == "openai" or provider in HOSTED
+                                       else "off")
         run = {"started": time.time(), "result": None, "error": None}
         db_path = s.db_path
         # Create the schema and switch to WAL here, before the run's thread and maid_board both open

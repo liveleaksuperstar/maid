@@ -1291,6 +1291,54 @@ GPU runs this needs (Heather's PC; nothing here was run on a model):
 - **One hand-graded run on combo** at this branch's head with `--author-votes 3 --decompiled`, a
   100-claim sheet graded as before, so the log has a full-run row after iteration 2.
 
+## Hosted providers: Claude and OpenAI beside the local models (December 2026)
+
+Heather asked for a setting to use Claude or OpenAI as the model. Local small models stay the
+default (the project's premise); hosted ones are opt-in, and also give the paper a frontier-model
+baseline on the same evidence and checks.
+
+1. **One flag, `--provider local|anthropic|openai`, plus `--judge-provider` and `--synth-provider`.**
+   A hosted provider fills in `--model openai`, its endpoint and its default model, so `maid run X
+   --provider anthropic` is the whole command. The judge's provider is separate, so a local 9B can
+   write and Claude judge, or the reverse. Without `--judge-provider`, a judge named by
+   `--judge-endpoint` is local and one named only by `--judge-model-name` runs on the author's
+   provider. `$MAID_PROVIDER`, `$MAID_JUDGE_PROVIDER` and `$MAID_EFFORT` set defaults.
+2. **Official SDKs as optional extras, imported only when chosen** (`maid[claude]`, `maid[openai]`).
+   Plain HTTP would have kept the dependency list shorter, but the SDKs carry each provider's retry
+   policy (Retry-After, 529 overload), credential lookup (`ant auth login` profiles) and API
+   changes. The core install still needs neither; the memory-safety rule covers core dependencies
+   and the SDKs' native parts (pydantic-core, jiter) are Rust.
+3. **Current flagship defaults: claude-opus-5-5 and gpt-6.2-astra** (checked 2026-12-10). OpenAI
+   goes through the Responses API with `store: false`.
+4. **Same guarantees.** Structured outputs on both providers, then schemacheck on every reply as
+   for local servers. Providers do not enforce `maxLength`, `maxItems`, `pattern` or numeric bounds,
+   so `hosted.adapt_schema` removes them from the request and states them in the description;
+   schemacheck still enforces them, so nothing is loosened, a violation is a bad reply. OpenAI
+   strict mode needs every property required: optional ones become nullable and nulls are dropped
+   before the check. A root that is not an object (tool call or claims) is wrapped and unwrapped.
+5. **Failures map onto what maid already does.** 408/409/429/5xx/529, connection errors and
+   401/402/403 become ModelUnavailable after the SDK's own retries (4): the task is given back,
+   `--fallback-endpoint` (a local model) answers, `--model-wait` bounds the wait. A key or model
+   problem is caught before the run by `reachable()` (one `models.retrieve` call). A 400 or a
+   refusal is a bad reply (ModelError). For Claude models that take it, the server-side refusal
+   fallback is on; usage counts refusals and fallback answers so a baseline says who answered.
+6. **No temperature or seed.** Claude Opus 5.5 rejects sampling parameters and cannot turn thinking
+   off; `--effort` (default medium) sets how much it thinks, and thinking gets 16,000 tokens of
+   room above maid's own caps. Hosted runs are not repeatable bit for bit; `--reason-first` is
+   skipped (the model reasons first anyway).
+7. **Data leaves the machine, so it asks.** Every hosted endpoint goes through the existing
+   `remote-endpoint` grant, after a printed warning naming the provider. The MCP server never
+   prompts, so it needs a grant made beforehand. Keys come from the environment only and never
+   reach records, usage, the pin or the report (a test checks this). `--procs` stays local-only.
+8. **Cost accounting.** Usage per purpose now also keeps cached tokens, refusals, fallbacks and
+   an estimated cost from `hosted.PRICES` (list prices on 2026-12-10); the report has a "Hosted
+   model use" line. Unknown models are counted in tokens.
+
+Not done: no live call was made (no keys in this environment); the request shapes are checked
+against the installed SDKs (anthropic 2.19, openai 3.66) over an in-memory transport. A first real
+run should be small (one function, `--provider anthropic`) to confirm the schema adaptation is
+accepted by both APIs before a whole-binary baseline.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

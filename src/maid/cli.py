@@ -32,9 +32,38 @@ def _allow_remote(flag: str, url: str | None) -> None:
 
 def _check_endpoints(args) -> None:
     """Evidence leaves this machine only with the user's confirmation."""
+    from .hosted import HOSTED, egress_warning
+    if args.model != "heuristic" and getattr(args, "provider", "local") in HOSTED:
+        print(egress_warning(args.provider, "the model that writes claims"), file=sys.stderr)
     for k in ("endpoint", "fallback_endpoint", "judge_endpoint", "synth_endpoint"):
         if k != "endpoint" or args.model != "heuristic":
             _allow_remote(k.replace("_", "-"), getattr(args, k, None))
+
+
+def resolve_providers(args) -> None:
+    """Fill in what --provider implies, once, after parsing: the model kind, its name and endpoint.
+
+    --provider local (the default) keeps maid as it was: --model heuristic unless asked, the
+    OpenAI-compatible server at --endpoint ($MAID_ENDPOINT). A hosted provider implies a language
+    model (--model openai, meaning "a model", not the company), the provider's endpoint and its default
+    model unless --model-name names another. The judge's provider is --judge-provider; without it a
+    judge named by --judge-endpoint is a local server, and one named only by --judge-model-name runs
+    on the author's provider."""
+    from .hosted import HOSTED, default_endpoint
+    if not hasattr(args, "provider"):
+        return
+    hosted = args.provider in HOSTED
+    if args.model is None:
+        args.model = "openai" if hosted else "heuristic"
+    if hosted:
+        args.endpoint = args.endpoint or default_endpoint(args.provider)  # model_name None: the provider's default
+    else:
+        args.endpoint = args.endpoint or os.environ.get("MAID_ENDPOINT", "http://127.0.0.1:8080/v1")
+        args.model_name = args.model_name or os.environ.get("MAID_MODEL", DEFAULT_MODEL)
+    if args.judge_provider is None and (args.judge_model_name or args.judge_endpoint):
+        args.judge_provider = "local" if args.judge_endpoint else args.provider
+    if args.judge_provider in HOSTED and not args.judge_endpoint:
+        args.judge_endpoint = default_endpoint(args.judge_provider)
 
 
 def _votes(model, args):
@@ -54,11 +83,16 @@ def _author_model(args):
     _check_endpoints(args)
     if args.model == "heuristic":
         return HeuristicModel()
+    from .hosted import make_model
     reason = bool(getattr(args, "reason_first", False))
-    primary = OpenAICompatModel(args.endpoint, args.model_name, os.environ.get("MAID_API_KEY"), reason_first=reason)
+    provider = getattr(args, "provider", "local")
+    primary = make_model(provider, args.model_name, args.endpoint, api_key=os.environ.get("MAID_API_KEY"),
+                         reason_first=reason, effort=getattr(args, "effort", None) or "medium")
     if not getattr(args, "fallback_endpoint", None):
         return primary
-    fallback = OpenAICompatModel(args.fallback_endpoint, args.fallback_model_name or args.model_name,
+    # the fallback is a local server (e.g. the 9B while a hosted provider is out or rate-limited)
+    fallback = OpenAICompatModel(args.fallback_endpoint, args.fallback_model_name or
+                                 (args.model_name if provider == "local" else DEFAULT_MODEL),
                                  os.environ.get("MAID_FALLBACK_API_KEY") or os.environ.get("MAID_API_KEY"),
                                  reason_first=reason)
     return FallbackModel([primary, fallback])
@@ -71,25 +105,39 @@ def _unreachable(model) -> str | None:
 
 def _judge_model(args):
     """A second model for verification, when one is named; otherwise the author judges."""
-    if not getattr(args, "judge_endpoint", None) and not getattr(args, "judge_model_name", None):
+    if not getattr(args, "judge_endpoint", None) and not getattr(args, "judge_model_name", None) \
+            and not getattr(args, "judge_provider", None):
         return None
+    from .hosted import HOSTED, egress_warning, make_model
+    jp = getattr(args, "judge_provider", None) or getattr(args, "provider", "local")
+    if jp in HOSTED and (jp != getattr(args, "provider", "local") or args.model == "heuristic"):
+        print(egress_warning(jp, "the judge"), file=sys.stderr)
     # the judge reads the claims and their evidence: its endpoint needs the same consent as any other,
     # including the primary endpoint when only --judge-model-name is given (judgebench, heuristic author)
     _allow_remote("judge-endpoint" if args.judge_endpoint else "endpoint", args.judge_endpoint or args.endpoint)
-    return _votes(OpenAICompatModel(args.judge_endpoint or args.endpoint, args.judge_model_name or args.model_name,
-                                    os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY")), args)
+    same = jp == getattr(args, "provider", "local")
+    name = args.judge_model_name or (args.model_name if same else None)
+    return _votes(make_model(jp, name, args.judge_endpoint or args.endpoint,
+                             api_key=os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"),
+                             effort=getattr(args, "effort", None) or "medium"), args)
 
 
 def _synth_model(args):
     """The optional big-model pass for the rollup: off unless named, and the user must allow it."""
+    from .hosted import default_endpoint
+    if getattr(args, "synth_provider", None) and args.synth_provider != "local" and not args.synth_endpoint:
+        args.synth_endpoint = default_endpoint(args.synth_provider)
     if not getattr(args, "synth_endpoint", None):
         return None
     from .authority import require_user
     require_user("big-model-pass", f"--synth-endpoint {args.synth_endpoint} --synth-model-name "
                                    f"{args.synth_model_name or args.model_name}")
-    return OpenAICompatModel(args.synth_endpoint, args.synth_model_name or args.model_name,
-                             os.environ.get("MAID_SYNTH_API_KEY") or os.environ.get("MAID_API_KEY"),
-                             max_tokens=4096)
+    from .hosted import make_model
+    sp = getattr(args, "synth_provider", None) or "local"
+    return make_model(sp, args.synth_model_name or (args.model_name if sp == getattr(args, "provider", "local")
+                                                    else None),
+                      args.synth_endpoint, api_key=os.environ.get("MAID_SYNTH_API_KEY") or os.environ.get("MAID_API_KEY"),
+                      max_tokens=4096, effort=getattr(args, "effort", None) or "medium")
 
 
 def _judge(args) -> str:
@@ -112,7 +160,7 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "endpoint", "model_name", "judge", "critic", "symbolic", "judge_votes", "author_votes",
+_PROC_OPTS = ("model", "provider", "endpoint", "model_name", "judge", "critic", "symbolic", "judge_votes", "author_votes",
               "judge_endpoint",
               "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
@@ -125,6 +173,10 @@ def _procs(args, db: str) -> list[list[str]]:
         return []
     from .authority import is_local
 
+    from .hosted import HOSTED
+    if getattr(args, "provider", "local") in HOSTED or getattr(args, "judge_provider", None) in HOSTED:
+        raise ValueError("--procs works with local model servers only (a hosted provider needs no extra "
+                         "processes: raise --workers instead)")
     urls = (args.judge_endpoint, args.fallback_endpoint) + ((args.endpoint,) if args.model != "heuristic" else ())
     for url in urls:  # a judge or fallback is used even when the author is the rules
         if url and not is_local(url):  # a child cannot ask the terminal for the grant
@@ -193,7 +245,7 @@ def cmd_run(args) -> int:
             return 2
         from .roles import SINGLE_AGENT
         workers, args.judge, args.critic = dict(SINGLE_AGENT), "off", "off"
-        args.judge_endpoint = args.judge_model_name = None
+        args.judge_endpoint = args.judge_model_name = args.judge_provider = None
     slots = model.slots() if not args.workers and not single and hasattr(model, "slots") else None
     if slots:  # more model workers than server slots only queue requests and risk timeouts
         workers = {"function": slots, "verify": max(1, slots // 2)}
@@ -606,8 +658,9 @@ def cmd_judgebench(args) -> int:
     from .db import get_meta
     from .evidence import EvidenceStore
 
-    if args.model == "heuristic":
-        print("maid judgebench: name a model to judge (--model openai --endpoint ...)", file=sys.stderr)
+    if args.model == "heuristic" and not args.judge_provider:
+        print("maid judgebench: name a model to judge (--model openai --endpoint ..., or --provider anthropic)",
+              file=sys.stderr)
         return 2
     con = existing_run(args.db)
     sha = get_meta(con, "sha256")
@@ -1067,11 +1120,32 @@ def main(argv: list[str] | None = None) -> int:
                              "agent does every task with no judge or critic, the baseline for maid compare-agents")
 
     def model_opts(sp):
-        sp.add_argument("--model", choices=["heuristic", "openai"], default="heuristic",
-                        help="heuristic: offline, no LLM. openai: any OpenAI-compatible server (llama-server, "
-                             "maid serve --engine mlx)")
-        sp.add_argument("--endpoint", default=os.environ.get("MAID_ENDPOINT", "http://127.0.0.1:8080/v1"))
-        sp.add_argument("--model-name", default=os.environ.get("MAID_MODEL", DEFAULT_MODEL))
+        sp.add_argument("--model", choices=["heuristic", "openai"], default=None,
+                        help="heuristic: offline, no LLM. openai: a language model, from --provider (a local "
+                             "OpenAI-compatible server such as llama-server or maid serve --engine mlx by "
+                             "default). Default: heuristic with --provider local, a model with a hosted provider")
+        sp.add_argument("--provider", choices=["local", "anthropic", "openai"],
+                        default=os.environ.get("MAID_PROVIDER", "local"),
+                        help="where the model runs: local (default; this machine), anthropic (Claude) or openai "
+                             "(hosted: the binary's disassembly and strings leave this machine, after your "
+                             "confirmation). Keys come from ANTHROPIC_API_KEY / OPENAI_API_KEY only. "
+                             "$MAID_PROVIDER sets the default")
+        sp.add_argument("--endpoint", default=None,
+                        help="the model server's URL (default $MAID_ENDPOINT or http://127.0.0.1:8080/v1; a "
+                             "hosted provider's own API)")
+        sp.add_argument("--model-name", default=None,
+                        help=f"default {DEFAULT_MODEL} (or $MAID_MODEL) locally, claude-opus-5-5 on anthropic, "
+                             "gpt-6.2-astra on openai")
+        sp.add_argument("--judge-provider", choices=["local", "anthropic", "openai"],
+                        default=os.environ.get("MAID_JUDGE_PROVIDER"),
+                        help="run the judge on another provider than the author, e.g. a local author judged by "
+                             "Claude (default: the author's model judges; $MAID_JUDGE_PROVIDER)")
+        sp.add_argument("--synth-provider", choices=["local", "anthropic", "openai"],
+                        help="provider of the big-model pass (--synth-endpoint); needs maid grant big-model-pass")
+        sp.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"],
+                        default=os.environ.get("MAID_EFFORT", "medium"),
+                        help="hosted providers only: how much the model thinks before it answers (default "
+                             "medium, or $MAID_EFFORT; openai takes low, medium or high)")
         sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
         sp.add_argument("--judge", choices=["off", "interpretive", "all"],
                         help="entailment check in review; default: interpretive with a real model, off otherwise")
@@ -1367,6 +1441,7 @@ def main(argv: list[str] | None = None) -> int:
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 
     args = p.parse_args(argv)
+    resolve_providers(args)
     if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
         from .llm import RECORD_ENV
         os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)

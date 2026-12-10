@@ -112,13 +112,17 @@ class Usage:
         self.lock = threading.Lock()
         self.by: dict[str, dict] = {}
 
-    def add(self, purpose: str, prompt: int, completion: int, seconds: float) -> None:
+    def add(self, purpose: str, prompt: int, completion: int, seconds: float, **extra: float) -> None:
+        """extra: counters a hosted provider adds (hosted.py): cached_tokens, refusals, fallbacks,
+        cost_usd, unpriced_calls. A local server's entries keep the four counters only."""
         with self.lock:
             u = self.by.setdefault(purpose, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0})
             u["calls"] += 1
             u["prompt_tokens"] += prompt
             u["completion_tokens"] += completion
             u["seconds"] = round(u["seconds"] + seconds, 3)
+            for k, v in extra.items():
+                u[k] = round(u.get(k, 0) + v, 6) if isinstance(v, float) else u.get(k, 0) + v
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -126,13 +130,20 @@ class Usage:
 
 
 def merge_usage(*parts: dict) -> dict:
-    """Sum usage snapshots: per purpose, every counter added."""
+    """Sum usage snapshots: per purpose, every counter added (hosted providers' extra ones too)."""
     out: dict[str, dict] = {}
     for part in parts:
         for purpose, u in (part or {}).items():
             o = out.setdefault(purpose, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "seconds": 0.0})
-            for k in o:
-                o[k] = round(o[k] + u.get(k, 0), 3) if k == "seconds" else o[k] + u.get(k, 0)
+            for k, v in (u or {}).items():
+                if not isinstance(v, (int, float)) or isinstance(v, bool):
+                    continue
+                if k == "seconds":
+                    o[k] = round(o.get(k, 0) + v, 3)
+                elif isinstance(v, float) or isinstance(o.get(k), float):
+                    o[k] = round(o.get(k, 0) + v, 6)
+                else:
+                    o[k] = o.get(k, 0) + v
     return out
 
 

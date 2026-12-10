@@ -573,6 +573,7 @@ tests/test_memory_safety.py enforces all of this.
 | emufast.py | compiled steps for emulate.py: the common instructions of a decode loop turned once into Python closures, same effects as the plain interpreter |
 | agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
 | llm.py | model backends, retries, fallback |
+| hosted.py | opt-in hosted providers (Claude, OpenAI): schema adaptation, error mapping, cost accounting |
 | validator.py | citation rules |
 | purpose.py | rule 8: the fixed list of roles a claim may give code, the evidence each needs, and the same list for the prompt |
 | vote.py | self-consistency voting for the writer (`--author-votes N`): an interpretive claim stays only if most samples make it |
