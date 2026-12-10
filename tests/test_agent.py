@@ -409,3 +409,40 @@ def test_pinned_pages_past_their_share_use_what_the_budget_has_left(elf_pair, tm
         ctx.add([store.put("rules.proven", "1", {"k": k}, f"fact {k}: " + "y" * 230, {})])
     shown, left = shown_evidence(ctx, budget=1000)
     assert not left and len(shown) == 3
+
+
+def test_abstaining_judge_strikes_only_a_shown_contradiction(monkeypatch):
+    """MAID_JUDGE_ABSTAIN=1: three verdicts; "not shown" is no verdict (kept, unjudged), not a strike."""
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            reply = {"verdicts": [{"reason": f"r{k}", "line": f"0x{k}: nop", "verdict": v}
+                                  for k, v in enumerate(["supported", "contradicted", "not shown"])]}
+            data = json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):
+            pass
+
+    monkeypatch.setenv("MAID_JUDGE_ABSTAIN", "1")
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        m = OpenAICompatModel(f"http://127.0.0.1:{srv.server_port}/v1", "qwen3.5-4b")
+        out = m.judge_explained([{"claim": f"claim {k}"} for k in range(3)], ["evidence"])
+    finally:
+        srv.shutdown()
+    assert [v for v, _, _ in out] == [True, False, None]
+    assert out[2][1] == "abstained: r2"
+    item = seen[0]["response_format"]["json_schema"]["schema"]["properties"]["verdicts"]["items"]
+    assert item["properties"]["verdict"]["enum"] == ["supported", "contradicted", "not shown"]
+    assert "supported" not in item["properties"]
+    system = seen[0]["messages"][0]["content"]
+    assert "not shown" in system and "answer false" not in system

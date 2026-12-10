@@ -468,6 +468,18 @@ rule's "stalls analysis" as a timing role; both fixed). The two writer-side chan
 list's effect on what the writer says need a GPU run and a newly graded sample (see the GPU runs
 in docs/DECISIONS.md, "Purpose claims").
 
+## Iteration 7: an abstaining judge (experimental, off)
+
+Over 370 hand-graded 4B claims the judge's keep or strike separated true from false only weakly
+(AUROC 0.65), and the claims it struck were 53% true: most strikes said the claim "goes beyond the
+evidence", which is as often a true claim the cited lines do not spell out as a false one. With
+`MAID_JUDGE_ABSTAIN=1` the judge answers one of three verdicts instead of a yes or no: supported,
+contradicted (it must point to the line that disagrees), or not shown. Only "contradicted" strikes; a
+"not shown" claim stays, marked unjudged with the reason "abstained: ...", as a claim the judge could
+not answer always has. Computed checks (symbolic, blind role questions, rule 8, the role list) strike
+as before. Measure it with replays on the graded banks (the two arms are paired claim by
+claim) before it becomes a default; the job is accuracy-owner/abstain/job-abstain-replay-9b.sh.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
