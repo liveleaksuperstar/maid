@@ -11,3 +11,4 @@ maid-bench/
 !bench/accuracy/*.db
 bench/heldout/build/
 build/
+bench/diverse/build/
