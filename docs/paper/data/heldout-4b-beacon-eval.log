@@ -1,0 +1,29 @@
+status: complete in 267.9s | functions 14/14 | bytes 1409/1409 | blocked 0
+functions: 0 verified, 4 interpreted, 10 accounted for, 0 unresolved | call sites with a run-time target: 3, candidates only: 0
+report: maid-eval/heldout/4b/beacon/report.md
+json:   maid-eval/heldout/4b/beacon/report.json
+story:  maid-eval/heldout/4b/beacon/story.md
+{
+  "functions_true": 13,
+  "functions_found": 14,
+  "boundary_precision": 0.9286,
+  "boundary_recall": 1.0,
+  "exact_ranges": 1.0,
+  "call_edges_true": 6,
+  "call_edges_found": 6,
+  "call_graph_recall": 1.0,
+  "claims_accepted": 217,
+  "claims_rejected": 6,
+  "claims_dropped": 2,
+  "citation_validity": 0.9731,
+  "model_claims_accepted": 30,
+  "model_claims_rejected": 6,
+  "model_quote_validity": 0.8333,
+  "model_steps": 45,
+  "reworked_tasks": 0,
+  "elapsed_s": null
+}
+
+real	4m28.135s
+user	0m1.410s
+sys	0m0.156s
