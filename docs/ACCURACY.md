@@ -489,6 +489,14 @@ PTRACE_TRACEME, a debugger check), now "process tracing (a debugger check, or re
 another process)"; and the stack canary called anti-analysis or defensive programming (3 kept
 false), now rejected by rule 7.
 
+Automatic grading of real programs (`bench/accuracy/autograde.py`, the key bench/corpus derives from
+the unstripped build) cannot stand in for hand grading on its own. On the two size banks, against
+their hand grades: 9B, it decided 35 of 100 claims and agreed on 33 of 35 (94%), but found none of
+the 11 false claims; 4B, it decided 17 of 100, agreed on 14 of 17, and found none of 30 false. Its
+"true" is right 97% (9B) and 88% (4B) of the time, so it is used to pre-grade: the rest is graded by
+hand, and a slice of its "true" verdicts is re-checked by hand every round. A kept-truth rate from
+auto verdicts alone would be inflated, since the grader confirms and almost never refutes.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
