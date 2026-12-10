@@ -368,7 +368,7 @@ off by default.
 \subsection{One agent against the team}
 
 The cleanest view of what the second opinion buys comes from running the same binary twice
-with one model: once as a single agent whose claims are reviewed by code alone, and once as
+with one model (Qwen3.5-4B, Q4\_K\_M\src{AG}): once as a single agent whose claims are reviewed by code alone, and once as
 the multi-agent default with judge and critic (Table~\ref{tab:agents}). All sampled claims
 were graded blind to the arm.
 
@@ -559,7 +559,7 @@ were made at commit \texttt{2fccb41}.
 \item[SYM] \path{docs/SYMBOLIC.md}, Results. The generated-program total 161/300 is the sum of its four rows.
 \item[OP] \path{docs/paper/data/source-opcode-260.md} with \path{opcode260.py}.
 \item[CAL] \path{docs/CALIBRATION.md}.
-\item[AG] \path{docs/paper/data/compare-agents.md}: calls, tokens, time, claims kept. Token totals are the sums of its prompt and completion rows. The log does not name the model; wall time matches the 4B runs.
+\item[AG] \path{docs/paper/data/compare-agents.md}: calls, tokens, time, claims kept. Token totals are the sums of its prompt and completion rows. The model is recorded in \path{docs/paper/data/compare-agents-model.md}, taken from the \texttt{model\_pin} of both run databases.
 \item[AGB] \path{docs/paper/data/compare-agents-single-graded.jsonl} and \path{compare-agents-multi-graded.jsonl}, scored for this report on 2026-12-10 with \texttt{maid accuracy score} and \texttt{compare}.
 \item[SP] \path{docs/SELFPLAY.md}.
 \item[JT] \path{docs/JUMPTABLES.md}, Measured.
