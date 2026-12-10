@@ -113,6 +113,7 @@ def test_refresh_near_expiry_saves_the_rotated_token(monkeypatch):
 
 
 def test_an_api_key_wins_over_the_sign_in(monkeypatch):
+    monkeypatch.setattr(OpenAIModel, "_sdk", lambda self: NS(OpenAI=lambda **kw: NS(**kw)))  # no SDK needed
     credentials.set_entry("openai", cg.ENTRY, {"client_id": "c", "access_token": "at", "scope": cg.SCOPE,
                                                "expires_at": int(time.time()) + 3000})
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-000000000000")
@@ -190,7 +191,7 @@ def test_logout_revokes_and_keeps_the_host_id(monkeypatch, capsys):
 
 def test_id_token_is_checked_for_signature_audience_and_nonce(monkeypatch):
     jwt = pytest.importorskip("jwt")
-    from cryptography.hazmat.primitives.asymmetric import rsa
+    rsa = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.rsa")
     key, other = (rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in range(2))
     monkeypatch.setattr(cg, "_get_json", lambda url, timeout=30: {"jwks_uri": "https://auth/jwks"})
     monkeypatch.setattr(jwt, "PyJWKClient", lambda uri: NS(
