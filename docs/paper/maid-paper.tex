@@ -40,9 +40,9 @@ distinguishable from a claim's word count (0.62). Run against a single agent wit
 code-only review, the multi-agent gate raised kept truth from 67\% to 82\% at about 2.5 times
 the tokens per true claim. Deterministic symbolic checks were
 narrower but exact where they applied: they refuted 18 of 95 false claims and none of 198 true
-ones. On four held-out programs raw truth fell to 59/106 (56\%) for the 4B and 66/109
-(61\%) for the 9B, and the 9B's advantage disappeared: kept truth was 40/49 (82\%) and 46/64
-(72\%). Letting the 4B reason in plain text before emitting JSON raised raw truth by 15 points
+ones. On four held-out programs raw truth fell to 45/96 (47\%) for the 4B and 66/109
+(61\%) for the 9B, and the two models tied on kept truth, 30/40 (75\%) against 46/64
+(72\%), because the 9B's own judge let more false claims through. Letting the 4B reason in plain text before emitting JSON raised raw truth by 15 points
 over two seeds. The study is small and its graders are language models, checked against one
 human on a 30-claim sample. We present it as a measurement method with preliminary findings,
 and state plainly what would confirm or overturn them.
@@ -79,7 +79,7 @@ against source of kept \emph{and} struck claims, intervals that resample whole f
 paired replay of gate changes on already-graded claims, and a sample-size plan.
 \item \textbf{Findings} (\S\ref{sec:results}): citation validity far exceeds truth; the
 small-model judge is a weak and costly filter; raw truth drops on held-out programs, where
-a larger writer's 19-point lead does not carry over; and narrow deterministic checks had no false strikes.
+the larger model's lead in kept truth disappears; and narrow deterministic checks had no false strikes.
 \item \textbf{An account of what is not yet known} (\S\ref{sec:limits}, \S\ref{sec:future}),
 including the experiments that would confirm or overturn each finding.
 \end{itemize}
@@ -322,7 +322,7 @@ interval on the gap 6 to 32 points)\src{ACC,CRIT}. On kept claims its lead was 7
 an interval of $-4$ to $+21$, which is not established\src{BANK}. The 9B also wrote shorter
 claims: 10 of 100 had 26 words or more, against 44 for the 4B\src{ACC}. No gate change we
 measured moved kept truth by 19 points. This comparison rests on one run per model on
-\texttt{combo}, and \S\ref{sec:heldout} shows that it did not carry over to unseen programs.
+\texttt{combo}; \S\ref{sec:heldout} shows what became of it on unseen programs.
 
 \subsection{Held-out programs}
 \label{sec:heldout}
@@ -330,8 +330,10 @@ measured moved kept truth by 19 points. This comparison rests on one run per mod
 Everything above concerns \texttt{combo}, whose sources shaped the rules and prompts. Four
 small programs that nothing was tuned on (a hash-table store, a run-length coder, a
 loader-like beacon and a postfix calculator; 58 functions in total\src{HO}) were run once
-with each model at the same settings, and every sampled claim was graded
-(Table~\ref{tab:heldout}).
+with each model at the same settings. One grader graded every sampled claim of both models,
+knowing which model wrote it (Table~\ref{tab:heldout}). Triage claims, which state the file
+format, entry point, entropy and imports, are left out of this comparison: the 4B sample
+had ten and the 9B sample none.
 
 \begin{table}[t]
 \centering\small\setlength{\tabcolsep}{3.5pt}
@@ -339,12 +341,12 @@ with each model at the same settings, and every sampled claim was graded
 \toprule
  & Program & Raw truth & Kept truth & True struck \\
 \midrule
-4B & beacon  & 15/30 & 8/10  & 7/15 \\
-   & kvstore & 12/21 & 8/11  & 4/12 \\
-   & rle     & 13/22 & 11/12 & 2/13 \\
-   & tok     & 19/33 & 13/16 & 6/19 \\
-   & all     & 59/106 (56\%) & 40/49 (82\%) & 19/59 \\
-   & interval & 45--67\% & 69--92\% & \\
+4B & beacon  & 12/28 & 7/9  & 5/12 \\
+   & kvstore & 9/19  & 6/9  & 3/9 \\
+   & rle     & 10/20 & 8/10 & 2/10 \\
+   & tok     & 14/29 & 9/12 & 5/14 \\
+   & all     & 45/96 (47\%) & 30/40 (75\%) & 15/45 \\
+   & interval & 36--58\% & 60--88\% & \\
 \midrule
 9B & beacon  & 19/27 & 13/16 & 6/19 \\
    & kvstore & 12/26 & 9/19  & 3/12 \\
@@ -357,35 +359,36 @@ with each model at the same settings, and every sampled claim was graded
 \multicolumn{2}{@{}l}{\texttt{combo}, 9B} & 89/100 & 64/68 (94\%) & 25/89 \\
 \bottomrule
 \end{tabular}
-\caption{Both models on four held-out programs, one run each, all sampled claims graded;
-the last rows repeat Table~\ref{tab:main}\src{HO,HO9,BANK}. Intervals (95\%) resample
-functions across the four programs. The 4B and 9B sheets had different graders.}
+\caption{Both models on four held-out programs, one run each, triage claims excluded, one
+grader for both\src{HO,HO9}. The last rows repeat Table~\ref{tab:main}\src{BANK}. Intervals
+(95\%) resample functions across the four programs.}
 \label{tab:heldout}
 \end{table}
 
-\textbf{The writer is worse on unseen code.} Raw truth fell from 70\% to 56\% for the 4B and
-from 89\% to 61\% for the 9B. On code it was not tuned for, either writer was wrong more
-than a third of the time. The in-sample concern is therefore real for what the writer
-produces: notes and prompts written against \texttt{combo}'s sources help less elsewhere.
+\textbf{The writer is worse on unseen code.} Raw truth fell from 70\% to 47\% for the 4B and
+from 89\% to 61\% for the 9B. On code it was not tuned for, the 4B was wrong more often than
+right. The in-sample concern is therefore real for what the writer produces: notes and
+prompts written against \texttt{combo}'s sources help less elsewhere.
 
-\textbf{The larger model's lead did not carry over.} On \texttt{combo} the 9B led by 19
-points raw and 7 points kept. On the held-out programs its raw lead was 5 points (interval
-$-10$ to $+21$) and its kept truth was 10 points \emph{lower} than the 4B's ($-28$ to
-$+9$)\src{HO,HO9}. Neither difference is established, but the large advantage seen on
-\texttt{combo} is not there. The 9B's own judge was more lenient: it struck 25 of 43 false
-claims where the 4B's struck 38 of 47, so more false claims reached the report (18 against
-9)\src{HO,HO9}. This matches the synthetic judge test in \S5.2, where the 9B disputed fewer
-true claims and also caught far fewer false ones. One caution: the 4B sheets were graded by
-one Claude model and the 9B sheets by another that had been the stricter of the two on a
-shared sample (\S\ref{sec:limits}), so part of the gap may be the grader.
+\textbf{The two models tied on what the report keeps.} The 9B still wrote more true claims,
+by 14 points (interval $-2$ to $+30$), close to its 19-point lead on \texttt{combo}. But
+kept truth was 72\% for the 9B and 75\% for the 4B, a difference of 3 points ($-23$ to
+$+17$)\src{HO,HO9}. The reason is the judge. Each model judges its own claims, and the 9B's
+judge struck 25 of 43 false claims where the 4B's struck 41 of 51\src{HO,HO9}. This matches
+the synthetic judge test in \S5.2, where the 9B disputed fewer true claims and also caught
+far fewer false ones. A better writer paired with a more lenient judge ended in the same
+place, with more claims kept (64 against 40).
 
-\textbf{The gate matters more when the writer is weaker.} For the 4B, kept truth fell only
-from 87\% to 82\%, inside the intervals, because the gate removed most of the additional false
-claims. The kept rate is also helped by easy claims: nine of the 4B's 49 kept claims come
-from triage tasks, which state the file format, entry point, entropy and imports, and all
-nine are true. Without them its kept truth is 31/40 (78\%, interval 63--90\%)\src{HO}. The
-9B sample has no triage claims. Fewer functions reached \emph{interpreted} on these
-programs (22 of 58 for the 4B, 26 for the 9B), so the reports also say less\src{HO,HO9}.
+\textbf{The gate matters more when the writer is weaker.} For the 4B the gate lifted truth
+from 47\% raw to 75\% kept, removing four in five false claims at the cost of a third of the
+true ones. With its ten triage claims counted, nine of them kept and all nine true, the 4B's
+kept truth is 40/49 (82\%, interval 69--92\%) under the first grader\src{HO}. Fewer
+functions reached \emph{interpreted} on these programs (22 of 58 for the 4B, 26 for the 9B),
+so the reports also say less\src{HO,HO9}.
+
+\textbf{Grading.} The 4B claims were first graded by a different Claude model. The two
+graders agreed on 92 of 96 claims ($\kappa$ 0.92), and in all four disagreements the grader
+used here was the stricter\src{HO}. It knew which model wrote each claim.
 
 \subsection{Deterministic checks: narrow, no false strikes}
 \label{sec:replay}
@@ -539,10 +542,11 @@ program's computed values, or its import reach. This agrees with the finding tha
 verification is more independent when the verifier does not see the draft~\cite{cove}, and
 with systems that validate against an oracle~\cite{veritas}.
 
-\textbf{A benchmark the system grew up on flatters it, and flatters the larger model most.}
-On \texttt{combo} the 9B looked like the cheapest improvement available, at about 1.7 times
-the wall time. On held-out programs that advantage was not visible. Had we stopped at
-\texttt{combo} we would have recommended the 9B on evidence that did not generalise. The
+\textbf{A benchmark the system grew up on flatters it.} On \texttt{combo} the 9B looked like
+the cheapest improvement available, at about 1.7 times the wall time. On held-out programs
+it still wrote more true claims, but its report was no more accurate than the 4B's, because
+its judge filtered less. Had we stopped at \texttt{combo} we would have recommended the 9B
+on evidence that did not generalise. A writer and its judge have to be measured as a pair. The
 writer-side change that has so far survived a repeat is reasoning before formatting
 (\S\ref{sec:more}), and it too has only been measured on \texttt{combo}.
 
@@ -556,7 +560,7 @@ is, we think, the most reusable part of this work.
 
 \textbf{Mostly one binary, in-sample.} Most truth rates concern a 42-function program built from the
 system's own test fixtures. Rules, notes and prompts were written against those sources.
-The held-out programs (\S\ref{sec:heldout}) show raw truth 14 to 28 points lower on unseen
+The held-out programs (\S\ref{sec:heldout}) show raw truth 23 to 28 points lower on unseen
 code. They are themselves small, benign, written by the same model family that wrote the
 rules, and run once per model, so they bound the concern loosely and do not remove it.
 
@@ -614,8 +618,8 @@ graded result when this report was written. Each is stated with what would count
 
 \begin{itemize}
 \item \textbf{More held-out code.} Real stripped open-source binaries, and repeated runs on
-the held-out programs with one grader for both models, since four small programs give a
-rate to within about ten points.
+the held-out programs graded blind to model, since four small programs give a rate to
+within about ten points. A 9B writer with a 4B judge is an obvious pairing to try.
 \item \textbf{Writer-side changes.} A fixed list of roles with required evidence, author
 self-consistency voting, and decompiler pseudo-C as input. These change what is written, so
 each needs a fresh graded run. Reasoning before JSON (\S\ref{sec:more}) should be tested on
@@ -637,8 +641,9 @@ make them true: three in ten of the 4B's validly cited claims were false. An LLM
 the same size recovered some precision at the price of nearly half the true content, and
 carried little more information than claim length. Checks that compute from the binary were
 exact but narrow. On the benchmark the system was developed against, a larger writer looked
-like the strongest lever; on held-out programs both writers were right only 56 to 61\% of
-the time and the larger model's lead was gone. Letting the writer reason before it formats
+like the strongest lever; on held-out programs the writers were right only 47 and 61\% of
+the time, and the two models' reports were equally accurate because the larger model's judge
+was more lenient. Letting the writer reason before it formats
 raised raw truth in two seeds and awaits the same held-out test. These findings come from
 small programs with mostly machine graders, and should be read as hypotheses with a method
 for testing them. The clearest of them is methodological: measure on code the system has not
@@ -699,7 +704,7 @@ were made at commit \texttt{2fccb41}.
 \item[AG] \path{docs/paper/data/compare-agents.md}: calls, tokens, time, claims kept. Token totals are the sums of its prompt and completion rows. The model is recorded in \path{docs/paper/data/compare-agents-model.md}, taken from the \texttt{model\_pin} of both run databases.
 \item[AGB] \path{docs/paper/data/compare-agents-single-graded.jsonl} and \path{compare-agents-multi-graded.jsonl}, scored for this report on 2026-12-10 with \texttt{maid accuracy score} and \texttt{compare}.
 \item[RF] \path{docs/paper/data/calib-control-graded.jsonl}, \path{calib-reason-graded.jsonl}, the seed-2 pair \path{calib2-control-graded.jsonl} and \path{calib2-reason-graded.jsonl}, and \path{words25-graded.jsonl}, scored for this report with \texttt{maid accuracy score} and \texttt{compare}; the raw-truth interval is a 10,000-draw bootstrap over functions computed for this report; wall time from \path{calib-control-eval.log} and \path{calib-reason-eval.log}.
-\item[HO] \path{docs/paper/data/heldout-4b-{beacon,kvstore,rle,tok}-graded.jsonl}; counts and intervals computed for this report (10,000-draw bootstrap over functions); function counts and status from the four \path{heldout-4b-*-eval.log} files.
+\item[HO] \path{docs/paper/data/heldout-4b-opus-regraded.jsonl} (96 non-triage claims, one grader, with the first grader's verdict in \texttt{fable\_true}) and, for the figure with triage claims, \path{heldout-4b-{beacon,kvstore,rle,tok}-graded.jsonl}; counts and intervals computed for this report (10,000-draw bootstrap over functions); function counts and status from the four \path{heldout-4b-*-eval.log} files.
 \item[HO9] \path{docs/paper/data/heldout-9b-{beacon,kvstore,rle,tok}-graded.jsonl} and the four \path{heldout-9b-*-eval.log} files; computed as for HO.
 \item[HUM] \path{docs/paper/data/human-check.json} and the sheet \path{heather-30-claims.md}.
 \item[PR] \path{docs/paper/data/probe-run.json} and \path{probe-run-pca.json}.
