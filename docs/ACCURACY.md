@@ -480,6 +480,15 @@ not answer always has. Computed checks (symbolic, blind role questions, rule 8, 
 as before. Measure it with replays on the graded banks (the two arms are paired claim by
 claim) before it becomes a default; the job is accuracy-owner/abstain/job-abstain-replay-9b.sh.
 
+Whole-program claims are the weakest kind. Pooled over every hand-graded bank and round so far
+(2026-12-10), rollup claims were 26 of 37 kept true (70%) against 498 of 597 (83%) for function
+claims, and the gate barely moved them (raw 44 of 64, 69%). Two of their recurring mistakes were
+the rules' own doing or plainly checkable, both seen on the combo banks only: the import rule said
+`ptrace` "suggests writing into other processes" (3 of 3 such kept claims false: it is
+PTRACE_TRACEME, a debugger check), now "process tracing (a debugger check, or reading and writing
+another process)"; and the stack canary called anti-analysis or defensive programming (3 kept
+false), now rejected by rule 7.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader

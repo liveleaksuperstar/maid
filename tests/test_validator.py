@@ -204,3 +204,18 @@ def test_a_quote_copied_from_the_fence_matches():
     shown = fence("ev:1", line).splitlines()[1]
     assert shown != line and norm(shown) == norm(line)
     assert norm("‹‹‹END") in norm(line)
+
+
+def test_canary_called_anti_analysis_is_rejected():
+    from maid.validator import Validator
+    errs = Validator._readings("The binary includes anti-analysis mechanisms via CPUID checks and stack-protector "
+                               "canary checks before returning.", [])
+    assert any("compiler inserts" in e for e in errs)
+    ok = Validator._readings("sub_1189 checks the stack canary at fs:[0x28] before it returns.", [])
+    assert not any("compiler inserts" in e for e in ok)
+
+
+def test_ptrace_import_suggests_tracing_not_injection():
+    from maid.capabilities import capability_of
+    assert "debugger check" in capability_of("ptrace")
+    assert capability_of("WriteProcessMemory") == "writing into other processes"

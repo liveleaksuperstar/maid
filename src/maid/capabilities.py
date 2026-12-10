@@ -21,7 +21,10 @@ CAPABILITIES: dict[str, tuple[str, ...]] = {
         "CreateProcess", "ShellExecute", "ShellExecuteEx", "WinExec"),
     "writing into other processes": (
         "OpenProcess", "VirtualAllocEx", "WriteProcessMemory", "CreateRemoteThread", "NtCreateThreadEx",
-        "QueueUserAPC", "SetThreadContext", "NtUnmapViewOfSection", "process_vm_writev", "ptrace"),
+        "QueueUserAPC", "SetThreadContext", "NtUnmapViewOfSection", "process_vm_writev"),
+    # ptrace alone is mostly ptrace(PTRACE_TRACEME): a debugger check. "Writing into other processes" for it
+    # was graded false in 3 of 3 kept whole-program claims on the combo banks
+    "process tracing (a debugger check, or reading and writing another process)": ("ptrace",),
     "debugger detection": (
         "IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess", "OutputDebugString"),
     "registry access": (
