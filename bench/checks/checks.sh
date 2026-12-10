@@ -34,23 +34,36 @@ counts() { "$PY" "$HERE/counts.py" "$1/maid.db" >> "$SUMMARY" 2>&1; }
 note "checks at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null) on $(hostname)"
 step tests env MAID_SLOW=1 "$PY" -m pytest -q "$ROOT/tests"
 step tests-clang env MAID_TEST_CC=clang "$PY" -m pytest -q "$ROOT/tests/test_fable_review.py" "$ROOT/tests/test_chunks_libcode.py"
-step build sh -c "cd '$OUT' && rustc -O '$HERE/rust_probe.rs' -o rust_probe && strip -o rust_probe.strip rust_probe \
-  && g++ -O2 -static '$HERE/cxx_probe.cpp' -o cxx_probe && strip -o cxx_probe.strip cxx_probe \
-  && cc -O1 -fno-inline '$HERE/long_probe.c' -o long_probe"
-step rules-rust-nokb sh -c "rm -rf '$OUT/rust-nokb' && MAID_KB='$OUT/none.sqlite' maid run '$OUT/rust_probe.strip' --out '$OUT/rust-nokb' --quiet"
-[ -e "$OUT/rules-rust-nokb.done" ] && counts "$OUT/rust-nokb"
+# each probe builds on its own: a machine without rustc still runs the C and C++ steps
+step build-cxx sh -c "cd '$OUT' && g++ -O2 -static '$HERE/cxx_probe.cpp' -o cxx_probe && strip -o cxx_probe.strip cxx_probe"
+step build-long sh -c "cd '$OUT' && cc -O1 -fno-inline '$HERE/long_probe.c' -o long_probe"
+RUST=0
+if command -v rustc > /dev/null; then
+  step build-rust sh -c "cd '$OUT' && rustc -O '$HERE/rust_probe.rs' -o rust_probe && strip -o rust_probe.strip rust_probe"
+  [ -e "$OUT/build-rust.done" ] && RUST=1
+else
+  note "rust steps skipped: rustc is not installed (the C and C++ steps still run; kb pack skips its Rust pack)"
+fi
+if [ "$RUST" = 1 ]; then
+  step rules-rust-nokb sh -c "rm -rf '$OUT/rust-nokb' && MAID_KB='$OUT/none.sqlite' maid run '$OUT/rust_probe.strip' --out '$OUT/rust-nokb' --quiet"
+  [ -e "$OUT/rules-rust-nokb.done" ] && counts "$OUT/rust-nokb"
+fi
 step kb-pack maid kb pack all
-step rules-rust sh -c "rm -rf '$OUT/rust' && maid run '$OUT/rust_probe.strip' --out '$OUT/rust' --quiet"
-[ -e "$OUT/rules-rust.done" ] && counts "$OUT/rust"
-step rules-cxx sh -c "rm -rf '$OUT/cxx' && maid run '$OUT/cxx_probe.strip' --out '$OUT/cxx' --quiet"
+if [ "$RUST" = 1 ]; then
+  step rules-rust sh -c "rm -rf '$OUT/rust' && maid run '$OUT/rust_probe.strip' --out '$OUT/rust' --quiet"
+  [ -e "$OUT/rules-rust.done" ] && counts "$OUT/rust"
+fi
+[ -e "$OUT/build-cxx.done" ] && step rules-cxx sh -c "rm -rf '$OUT/cxx' && maid run '$OUT/cxx_probe.strip' --out '$OUT/cxx' --quiet"
 [ -e "$OUT/rules-cxx.done" ] && counts "$OUT/cxx"
 
 if curl -sf -m 5 "$ENDPOINT/models" > /dev/null; then
   M=(--model openai --endpoint "$ENDPOINT" --model-name "$MODEL")
-  step model-long sh -c "rm -rf '$OUT/m-long' && maid run '$OUT/long_probe' --out '$OUT/m-long' --quiet ${M[*]}"
+  [ -e "$OUT/build-long.done" ] && step model-long sh -c "rm -rf '$OUT/m-long' && maid run '$OUT/long_probe' --out '$OUT/m-long' --quiet ${M[*]}"
   [ -e "$OUT/model-long.done" ] && counts "$OUT/m-long"
-  step model-rust sh -c "rm -rf '$OUT/m-rust' && maid run '$OUT/rust_probe.strip' --out '$OUT/m-rust' --quiet ${M[*]}"
-  [ -e "$OUT/model-rust.done" ] && counts "$OUT/m-rust"
+  if [ "$RUST" = 1 ]; then
+    step model-rust sh -c "rm -rf '$OUT/m-rust' && maid run '$OUT/rust_probe.strip' --out '$OUT/m-rust' --quiet ${M[*]}"
+    [ -e "$OUT/model-rust.done" ] && counts "$OUT/m-rust"
+  fi
   step model-ls sh -c "rm -rf '$OUT/m-ls' && maid run /bin/ls --out '$OUT/m-ls' --quiet ${M[*]}"
   [ -e "$OUT/model-ls.done" ] && counts "$OUT/m-ls"
 else
