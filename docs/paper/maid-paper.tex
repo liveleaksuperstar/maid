@@ -1,0 +1,571 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=0.8in]{geometry}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{url}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\setlist{nosep,leftmargin=1.2em}
+
+% Every number carries a source tag that points into Appendix A.
+\newcommand{\src}[1]{\textsuperscript{\textsf{\scriptsize[#1]}}}
+\newcommand{\maid}{\textsc{maid}}
+
+\title{\textbf{Cited Is Not Correct:\\ Measuring the Truth of Evidence-Cited Claims from\\ Small Local Models in Agentic Reverse Engineering}}
+\author{Heather\\[2pt]
+{\small Technical report, December 2026}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Agentic reverse-engineering systems increasingly require a language model to cite evidence
+for what it says about a binary. We ask what such a requirement buys when the model is
+small enough to run on an 8\,GB consumer GPU. We built \maid{}, an open-source static
+reverse-engineering toolkit in which a coordinator hands per-function tasks to worker agents
+on a kanban board, every claim must quote tool output that code re-checks, and a rule
+validator, symbolic checks and an LLM judge decide which claims the report keeps. On a
+42-function stripped test binary, with every sampled claim graded by hand against source,
+citations were valid for 97 to 98\% of accepted claims, yet only 70 of 100 sampled claims
+from a 4B model and 89 of 100 from a 9B model were true. The gate raised the truth of kept
+claims to 39/45 (87\%, 95\% interval 75--97\%) and 64/68 (94\%, 87--100\%), but for the 4B
+model it did so by striking 31 of 70 true claims. Across 370 graded 4B claims the LLM
+judge's keep-or-strike decision separated true from false with AUROC 0.65, not
+distinguishable from a claim's word count (0.62). Run against a single agent with
+code-only review, the multi-agent gate raised kept truth from 67\% to 82\% at about 2.5 times
+the tokens per true claim. Deterministic symbolic checks were
+narrower but exact where they applied: they refuted 18 of 95 false claims and none of 198 true
+ones. The study is small: one binary whose sources informed the rules, language-model
+graders, and no held-out result yet. We present it as a measurement method with
+preliminary findings, and state plainly what would confirm or overturn them.
+\end{abstract}
+
+\section{Introduction}
+
+Language-model agents can now drive disassemblers and decompilers through whole
+reverse-engineering tasks~\cite{binrex,sok,reveree,humans}. Their known failure is confident
+invention: a decompiler artifact read as a download command, a Go runtime string read as a
+command-and-control address, a non-AES cipher called AES~\cite{crebench,barfail}. The common
+remedy is \emph{grounding}: make the model point at evidence, and check the pointer
+\cite{veritas,binrex,smallfree}. Grounding is attractive because it is mechanical. Whether a
+quoted line exists in a disassembly listing is a string comparison.
+
+But a valid citation shows only that the evidence exists, not that the claim follows from it.
+``Compares the result against a threshold in \texttt{fs:[0x28]}'' can quote a real instruction
+and still be wrong, because that instruction is a stack-protector check. This gap matters most for
+small models, which are the ones an analyst can run offline on a sample that must not leave
+the machine. Most recent agentic systems for binaries are built on and evaluated with frontier
+API models~\cite{binrex,veritas,reveree}, and are scored by task success (a flag, a detected
+vulnerability), which says little about how many individual statements in a written
+analysis are true.
+
+This paper measures that gap directly. Our contributions:
+
+\begin{itemize}
+\item \textbf{A system built around checkable claims.} \maid{} (\S\ref{sec:system}) is a
+static, memory-safe, single-machine toolkit in which each claim is a JSON object with evidence
+IDs and exact quotes, and four layers decide its fate: a rule validator, symbolic checks, an
+LLM judge and an adversarial critic. It runs on Qwen3.5 4B or 9B with an 8\,GB GPU.
+\item \textbf{A per-claim truth measurement} (\S\ref{sec:method}): blind hand grading
+against source of kept \emph{and} struck claims, intervals that resample whole functions,
+paired replay of gate changes on already-graded claims, and a sample-size plan.
+\item \textbf{Findings} (\S\ref{sec:results}): citation validity far exceeds truth; the
+small-model judge is a weak and costly filter; writer model size moved raw truth by 19 points
+where no gate change we measured did; and narrow deterministic checks had no false strikes.
+\item \textbf{An account of what is not yet known} (\S\ref{sec:limits}, \S\ref{sec:future}),
+including the experiments that would confirm or overturn each finding.
+\end{itemize}
+
+We deliberately do not claim that \maid{} is accurate enough to trust, or that it
+outperforms any other system. The only baseline is its own single-agent mode.
+
+\section{Background and Related Work}
+
+\textbf{Agentic reverse engineering.} Hu et al.\ survey LLM-based reverse engineering and
+note that open-source projects rarely ship an evaluation pipeline~\cite{sok}. BinRex combines
+semantic retrieval, hierarchical planning and validated IDAPython synthesis and reports task
+success on 72 tasks against Codex baselines~\cite{binrex}. Zhang et al.\ decompose taint
+analysis into a tree of small-context agents~\cite{forge}. Reveree scores agent runs on CTF
+challenges by solve rate and stage progress, using an LLM judge that must cite trajectory
+steps~\cite{reveree}; Doria et al.\ compare nine agents with human reverse engineers using a
+rubric graded by an LLM~\cite{humans}. Nishizaka et al.\ classify agent failures on CTF
+tasks, including over-trust in observations~\cite{barfail}; CREBench documents ``prototype
+bias'' in cryptographic identification~\cite{crebench}. These works evaluate task outcomes.
+None, to our knowledge, grades the individual natural-language statements of an analysis
+report for truth.
+
+\textbf{Grounding in binary analysis.} Veritas grounds vulnerability claims in
+deterministic source-to-sink slices and validates them at run time with a debugger, reporting
+near-zero false positives with GPT-5.4~\cite{veritas}. It targets one claim type
+(out-of-bounds flows) and executes the target; \maid{} is static and covers free-form
+behavioural claims. ElZemity et al.\ orchestrate open-weight models of at most 8B parameters
+to answer multiple-choice questions over sandbox reports, with grounding by embedding
+similarity between claim and snippet~\cite{smallfree}. That work shows small-model
+orchestration is viable for malware analysis; it does not analyse binaries or grade free-text
+claims.
+
+\textbf{Small models on binaries.} REBench finds that 13--15B open models recover names
+and types of stripped functions poorly~\cite{rebench}; BinSum benchmarks function
+summarisation~\cite{binsum}. Crawford et al.\ show that strings in a binary can inject
+instructions into a local-model decompiler workflow~\cite{attack}, a threat our design must
+also answer (\S\ref{sec:limits}).
+
+\textbf{Factuality of generated text.} FActScore scores long-form generation by atomic
+facts~\cite{factscore}; ALCE evaluates citation quality~\cite{alce}; MiniCheck trains small
+grounding checkers~\cite{minicheck}. Chain-of-Verification finds that verification questions
+answered without the draft in view are more independent~\cite{cove}. Conformal factuality
+\cite{mohri} and Learn-then-Test~\cite{ltt} give keep-thresholds with guarantees, building on
+selective classification~\cite{geifman}. Hidden-state probes predict correctness better than
+stated confidence on short factual answers~\cite{orgad,sep,entropy}. Tam et al.\ show that
+schema-constrained output degrades small-model reasoning~\cite{tam}. We apply the
+per-claim measurement idea of this literature to disassembly, and report how several of
+these techniques fare there.
+
+\section{The \maid{} System}
+\label{sec:system}
+
+\maid{} dissects one PE, ELF or Mach-O x86 binary at a time, statically. It is about 30
+thousand lines of Python\src{R}. Dependencies that read the untrusted file are pure Python
+or Rust (the iced-x86 decoder); there is no ctypes, mmap, pickle or C disassembler, and
+the target is never executed in the default configuration\src{ARCH}. A test enforces this.
+
+\textbf{Evidence.} Every tool call (disassembly of a range, cross-references, strings,
+control-flow view, signature matches) writes an append-only record identified by a hash of
+its content\src{ARCH}. Rules written in code derive mechanical facts first (what a function
+calls, which strings it references, signature hits), so the model is asked only for
+interpretation.
+
+\textbf{Board and roles.} A coordinator partitions every executable byte into tasks on a
+kanban board held in one SQLite file. State transitions are compare-and-set, tasks are keyed
+by address so the same code is never two tasks, and leases return a dead worker's task to
+the backlog\src{ARCH}. Workers have fixed roles (triage, disassembly, strings, function,
+module summaries, specialists). Each task carries roughly 4K tokens of evidence so that it
+fits a small model's context\src{ARCH}. Summaries build bottom-up: callers cite the approved
+notes of their callees.
+
+\textbf{Claims and the gate.} A claim has a kind (behaviour, identity, hypothesis), a
+confidence, and one to eight citations, each an evidence ID and an exact quote. Four layers
+act in order:
+\begin{enumerate}
+\item \emph{Validator} (code). Nine rules: the record exists and still hashes to its ID; the
+quote is in the record on the named line; every address, function name and quoted string in
+the claim text appears in what it cites; and narrower reading rules, for example that
+\texttt{fs:[0x28]} must be called the stack canary, that ``is not called'' must cite an empty
+cross-reference list, and that a role such as ``encrypts'' must cite the call, string or
+signature that shows it\src{ARCH}.
+\item \emph{Symbolic checks} (code). A pure-Python symbolic executor follows paths through one
+function and decides ten shapes of claim: a call's constant argument, what an interpreter
+opcode or switch case computes, which branch outcome reaches a call, whether a register is
+used as a pointer, loop direction, and others. Expressions are compared on up to 96 sampled
+assignments; a difference is a counterexample, and agreement is recorded as ``held'', not
+proved. No SMT solver is used, to keep dependencies memory safe\src{SYM}.
+\item \emph{Judge} (model). An entailment check: given the claim and its cited records, does
+the evidence support it? By default the judge is the same model as the author\src{ARCH}.
+\item \emph{Critic} (model plus code). For up to two headline claims per task the model
+proposes the most likely alternative reading and one tool call to tell them apart; code runs
+the call\src{ARCH}.
+\end{enumerate}
+A struck claim appears struck through in the report with its reason, and enters a ledger of
+refuted claims shown to later tasks.
+
+\textbf{Honest status.} Completion is a coverage rule in code: every executable byte lies in a
+task that passed review. The report grades each function as \emph{verified} (every kept
+interpretive claim passed a deterministic check), \emph{interpreted} (a model claim passed
+review), \emph{accounted for} (rule facts only) or \emph{unresolved}, and counts call sites
+whose targets are not proven\src{ARCH}. On the runs below no function reached
+\emph{verified}\src{LOG}.
+
+\textbf{Other components}, not evaluated here: jump-table recovery by path evaluation
+(528 of 528 indirect jumps resolved on a 40-build fixture matrix, against 208 for the earlier
+pattern matcher\src{JT}); confined emulation of decode loops and configuration extractors;
+analyst verdicts fed back from Ghidra; a self-play generator of programs with answer keys;
+a QLoRA fine-tuning pipeline; and an MCP server interface.
+
+\section{Measurement Method}
+\label{sec:method}
+
+\textbf{Benchmark binary.} \texttt{combo} links the project's C test fixtures into one
+program of 42 functions (string hashes, an S-box pass, a bytecode interpreter, anti-debug
+checks, a command table, a function-pointer table), compiled and stripped\src{ACC}.
+Its sources are the same fixtures against which validator rules and disassembly notes were
+written, so it is an in-sample benchmark (\S\ref{sec:limits}).
+
+\textbf{Sampling and grading.} From each run we draw 100 accepted model claims, kept and
+struck alike. A grader marks each true or false against the C sources and the disassembly of
+the unstripped build. A claim is false when any material part is wrong (a fact, address,
+role, argument or purpose); a width slip is let pass\src{ACC}. For the 4B/9B comparison the
+200 claims were shuffled together with the model label hidden\src{ACC}. All graders were
+language models (Claude); see \S\ref{sec:limits}.
+
+\textbf{Metrics.} We report (i) \emph{kept truth}: the share of kept claims that are true;
+(ii) \emph{raw truth}: the share of all sampled claims that are true; (iii) \emph{true claims
+struck}: what the gate discards; (iv) the share of functions whose kept claims are all true,
+which does not rise when a writer splits one claim into three; and (v) the AUROC of any score
+used to rank claims.
+
+\textbf{Uncertainty.} Claims about one function tend to be right or wrong together, so
+intervals resample whole functions (95\%). The measured design effect on kept claims is 1.1
+to 1.4\src{ACC}. A sample-size calculation with design effect 1.4 gives 395 graded kept
+claims to show a run is above 85\% when it is truly at 90\%, and 960 per run to show a 90\%
+run beats an 85\% run\src{PLAN}. One run on \texttt{combo} yields 45 to 70 kept claims.
+Therefore two runs cannot rank two system versions five points apart, and we make no such
+comparison.
+
+\textbf{Paired replay.} A change to the gate alone can be re-run on claims that are already
+graded. This is a paired comparison and needs far fewer claims, but it cannot measure changes
+to what the author writes, and replays on banks that informed the change are in-sample.
+
+\textbf{Setup.} Qwen3.5-4B (Q4\_K\_M GGUF) and Qwen3.5-9B served by llama.cpp on a Radeon RX
+7600 with 8\,GB; each model judges its own claims; default settings at commit
+\texttt{2fccb41}\src{ACC}. A full run on \texttt{combo} took 14\,m\,44\,s (4B) and
+24\,m\,46\,s (9B)\src{LOG}.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{Valid citations, untrue claims}
+
+Table~\ref{tab:main} gives the headline measurement. Citation validity, the share of all
+accepted claims whose citations check out, was 0.981 for the 4B run and 0.973 for the 9B run;
+for model-written claims alone, quote validity was 0.908 and 0.886\src{LOG}. Raw truth was
+70/100 and 89/100\src{BANK}. Every claim counted here had already passed the validator: it
+cited real records, quoted real lines, and named only addresses and symbols present in its
+evidence. Thirty of the 4B's hundred were nonetheless false.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & 4B & 9B \\
+\midrule
+Citation validity (all claims) & 0.981 & 0.973 \\
+Raw truth (all sampled)        & 70/100 & 89/100 \\
+Kept truth                     & 39/45 (87\%) & 64/68 (94\%) \\
+\quad 95\% interval            & 75--97\% & 87--100\% \\
+True claims kept               & 39/70 (56\%) & 64/89 (72\%) \\
+False claims struck            & 24/30 & 7/11 \\
+Functions all true             & 27/32 & 37/40 \\
+Kept truth, strict grading     & 35/45 (78\%) & 62/68 (91\%) \\
+Wall time                      & 14\,m\,44\,s & 24\,m\,46\,s \\
+\bottomrule
+\end{tabular}
+\caption{One run per model on \texttt{combo} (42 functions), 100 sampled claims each, graded
+blind to model\src{BANK,LOG,ACC}. Intervals resample functions. ``Strict'' counts the 18
+borderline grades as false.}
+\label{tab:main}
+\end{table}
+
+An earlier baseline run (4B, before the changes described in \S\ref{sec:replay}) had 60/100
+raw truth and 37/52 kept truth\src{ACC}. Its false claims clustered: the stack canary read as
+program logic (10 of 40), a callee's role guessed from its neighbours (8), arithmetic or
+register detail misread (9), and purpose inflated, for example ``an exfiltration routine''
+(7)\src{ACC}.
+
+\subsection{The judge is a weak, costly filter}
+
+Pooling the four hand-graded 4B runs gives 370 distinct claims. Table~\ref{tab:auroc} ranks
+them by several scores. The gate's keep-or-strike decision reaches AUROC 0.65. Counting words
+reaches 0.62 with an overlapping interval. The writer's stated confidence is near chance. A
+claim the judge struck was true 96 times in 181 (53\%), in a population that is 66\%
+true\src{ACC}.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Score & AUROC & 95\% interval \\
+\midrule
+Gate decision (judge and critic) & 0.65 & 0.60--0.70 \\
+Shortness (fewer words)          & 0.62 & 0.53--0.70 \\
+Writer's stated confidence       & 0.53 & 0.48--0.58 \\
+Gate and shortness combined      & 0.70 & 0.63--0.77 \\
+\bottomrule
+\end{tabular}
+\caption{How well each score ranks true above false on 370 distinct hand-graded 4B claims
+from four runs on \texttt{combo}\src{ACC}.}
+\label{tab:auroc}
+\end{table}
+
+The cost shows in Table~\ref{tab:main}: for the 4B, the gate removed 24 of 30 false claims
+and 31 of 70 true ones. The judge's stated reasons for striking true claims were its own
+misreadings (for example calling \texttt{lea eax,[rdi+rsi]} ``an address, not a sum'') and
+objections that the evidence ``does not explicitly state'' a fair summary\src{ACC}.
+Separating its reasons into ``the claim is wrong'' and ``the evidence does not say so'' did
+not help: claims behind both kinds were true about half the time (35/62 and
+11/26)\src{ACC}. On a synthetic test with planted errors the 4B judge caught 93 of 100 false
+claims but disputed 29 of 100 true ones; the 9B disputed 7 and caught 40\src{ACC}. Taking two
+judge votes and striking only on agreement reduced true claims struck (20/72 to 7/72 on one
+bank) but lowered kept truth on both banks tested\src{ACC}.
+
+Three cautions apply. The comparison with word count is ``not shown to be better'', not
+``equal''. AUROC flatters a ranking over a binary verdict. And the length effect is partly
+built into the grading rule: a claim with more parts has more ways to be false\src{CRIT}.
+The self-play bank, graded automatically on 20 generated programs, agrees on the gate (0.67 on
+330 claims)\src{ACC}.
+
+\subsection{The writer matters more than the gate}
+
+The 9B's raw claims were 19 points more often true than the 4B's (89 vs.\ 70 of 100;
+interval on the gap 6 to 32 points)\src{ACC,CRIT}. On kept claims its lead was 7 points with
+an interval of $-4$ to $+21$, which is not established\src{BANK}. The 9B also wrote shorter
+claims: 10 of 100 had 26 words or more, against 44 for the 4B\src{ACC}. No gate change we
+measured moved kept truth by 19 points. This comparison rests on one run per model.
+
+\subsection{Deterministic checks: narrow, no false strikes}
+\label{sec:replay}
+
+Table~\ref{tab:det} collects the checks implemented in code. All are measured by replay.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}p{3.1cm}p{2.1cm}p{1.9cm}@{}}
+\toprule
+Check & False claims caught & True claims struck \\
+\midrule
+Symbolic, 3 hand banks\textsuperscript{a} & 18 of 95 & 0 of 198 \\
+Symbolic, generated\textsuperscript{b} & 161 of 300 & 0 of 338 \\
+Blind role questions\textsuperscript{a} & 8 of 293 claims & 0 \\
+Reading rule 7, baseline bank\textsuperscript{a} & 6 newly struck & 1 \\
+Opcode checks, fixture\textsuperscript{c} & \multicolumn{2}{l}{260 of 260 verdicts right} \\
+\bottomrule
+\end{tabular}
+\caption{Deterministic checks. \textsuperscript{a}In-sample: written while reading these
+banks\src{SYM,CAL,ACC}. \textsuperscript{b}Held-out planted errors on 40 builds of 20
+generated programs: 120/202 pointer, 23/64 pointer-advance, 8/24 opcode, 10/10 sleep-argument
+claims refuted; the rest returned ``unknown''\src{SYM}. \textsuperscript{c}Regression result
+on one 10-opcode interpreter in 20 builds\src{OP}.}
+\label{tab:det}
+\end{table}
+
+On the three hand-graded banks the symbolic checks refuted 18 of 95 false claims and none of
+198 true ones; six of the 18 had been kept by the judge\src{SYM}. Because those checks were
+written while reading the banks, the held-out row is the fairer one: on planted errors in
+generated programs, no true claim was refuted (0 of 338) and a little over half of the false
+ones were, with the remainder left undecided rather than wrongly passed\src{SYM}. The checks
+read only fixed claim shapes. Purpose and role claims, the largest class of kept false claims
+(40 of 108 role-giving claims across three banks were false\src{ACC}), are outside their
+reach. Blind role questions, answered from imports and instructions without showing the
+checker the claim~\cite{cove}, contradicted 8 claims, all false, but 7 of those were already
+struck by another layer\src{CAL}.
+
+\subsection{Calibrated keeping}
+
+We fitted a logistic score over the gate's signals and chose a keep threshold by conformal
+factuality with a function as the unit~\cite{mohri}. Pooled over eight random function
+splits of 233 distinct claims about 52 functions, review alone left 90 of 129 test functions
+free of false kept claims (70\%); a target of 80\% gave 103/129 and a target of 90\% gave
+117/129, the latter keeping about a third as many claims (109 vs.\ 332)\src{CAL}. The score
+itself was weak (AUROC 0.66 in grouped cross-validation), and a per-claim guarantee of 80\%
+or 90\% could not be certified on any split with the claims available\src{CAL}. The
+guarantee is honest only for the distribution it was calibrated on, here one program. It is
+off by default.
+
+\subsection{One agent against the team}
+
+The cleanest view of what the second opinion buys comes from running the same binary twice
+with one model: once as a single agent whose claims are reviewed by code alone, and once as
+the multi-agent default with judge and critic (Table~\ref{tab:agents}). All sampled claims
+were graded blind to the arm.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & One agent & Team \\
+\midrule
+Raw truth (sampled)      & 67/100 & 65/97 \\
+Claims kept              & 101 & 44 \\
+Kept truth               & 67/100 (67\%) & 36/44 (82\%) \\
+\quad 95\% interval      & 56--77\% & 66--95\% \\
+False claims struck      & 0/33 & 24/32 \\
+True claims struck       & 0/67 & 29/65 \\
+Functions all true       & 26/48 & 24/30 \\
+Model calls              & 73 & 130 \\
+Total tokens & 277K & 366K \\
+Tokens per true claim\textsuperscript{a} & 4.1K & 10.2K \\
+Wall time                & 520\,s & 824\,s \\
+\bottomrule
+\end{tabular}
+\caption{One agent with code-only review against the multi-agent default, same model and
+binary, one run each\src{AG,AGB}. \textsuperscript{a}Total tokens divided by true kept
+claims in the sample.}
+\label{tab:agents}
+\end{table}
+
+Both arms wrote claims that were 67\% true, as expected when the writer is the same. The
+team's gate lifted kept truth to 82\%, a difference of 15 points whose interval ($-4$ to
+$+32$) still includes zero\src{AGB}. It did so by striking 24 of 32 false claims and 29 of 65
+true ones, and each true claim that survived cost about two and a half times as many
+tokens. The judge alone took 77K tokens in 50 calls\src{AG}. The reader of the team's report
+sees fewer wrong statements (8 against 33 in the samples) and also far fewer right ones (36
+against 67). Which report is better depends on what a wrong statement costs the analyst,
+and that is a choice the tool should expose and not make silently.
+
+\section{Discussion}
+
+\textbf{Citation validity is necessary, not sufficient.} A system that reports ``every claim
+is cited'' has reported the easy half. We suggest that work in this area report per-claim
+truth on a sample that includes what the gate struck, since kept truth alone hides a gate
+that buys precision by discarding correct content.
+
+\textbf{An entailment judge of the same size as the writer shares its blind spots.} The
+checks that added information were those with access to something the model lacks: the
+program's computed values, or its import reach. This agrees with the finding that
+verification is more independent when the verifier does not see the draft~\cite{cove}, and
+with systems that validate against an oracle~\cite{veritas}.
+
+\textbf{Where an analyst can afford it, a larger writer is the cheapest improvement} we
+measured, at about 1.7 times the wall time. Whether this holds beyond one run and one binary
+is open.
+
+\textbf{Small samples mislead.} For two days the project's log recorded changes of a few
+points between runs of 45 to 70 kept claims as improvements. None of those differences is
+distinguishable from noise except baseline against the rest\src{ACC}. The sample-size plan
+is, we think, the most reusable part of this work.
+
+\section{Limitations and Threats to Validity}
+\label{sec:limits}
+
+\textbf{One binary, in-sample.} All truth rates concern a 42-function program built from the
+system's own test fixtures. Rules, notes and prompts were written against those sources.
+Rates on unseen code may be much lower. A held-out bench exists (\S\ref{sec:future}) but has no graded run yet.
+
+\textbf{Small, benign, one architecture.} \texttt{combo} is not malware, not large, and not
+obfuscated. \maid{} supports x86 only. In an independent review a 4,698-function static C++
+binary stalled the pipeline, and on \texttt{/bin/ls} the model could be shown at most 12\% of
+\texttt{main}\src{REV}.
+
+\textbf{Language-model graders.} Every grade was assigned by a Claude model, the same family
+that wrote most of the system. A second grader (a different Claude model) agreed on 47 of 53
+shared claims (89\%, interval 77--95\%; Cohen's $\kappa$ 0.77), and was stricter on role and
+naming claims in five of six disagreements\src{G2}. Eighteen of 200 grades were judgement
+calls; strict grading moves the 4B from 87\% to 78\%\src{ACC}. No human reverse engineer has
+graded any claim. Blinding to model was imperfect because the 4B's long, hedged style is
+recognisable\src{CRIT}.
+
+\textbf{Sample size.} Kept-claim counts are 45 and 68. Intervals are wide and, being
+bootstrap intervals over 30 to 50 functions, probably too narrow\src{CRIT}.
+
+\textbf{Replays.} Most gate results are replays on banks that guided the design. Only the
+generated-program rows of Table~\ref{tab:det} are held out, and those use planted errors,
+not model-written claims.
+
+\textbf{Rule claims ungraded.} A run accepts several hundred rule-derived claims for about a
+hundred model claims (557 accepted in total, 109 by the model, in the 4B run\src{LOG}). Rule
+claims were assumed true and not hand-graded; self-play grading found 10 false among 3,046,
+all real rule bugs\src{SP}.
+
+\textbf{Few baselines.} The only baseline is \maid{}'s own single-agent mode. We have not run
+a frontier model through the same pipeline, another agentic system on the same binary, or a
+human analyst.
+
+\textbf{Adversarial inputs.} Strings in a binary can carry instructions to the
+model~\cite{attack}. The validator constrains what a claim may name but is not a defence
+against injected reasoning, and we have not tested one.
+
+\textbf{Known gate weaknesses.} An independent review found that a judge returning no verdict
+kept the claim, and that the role rule could be satisfied by incidental instructions such as
+\texttt{xor eax,eax}\src{REV}. Both were fixed after the measured commit; the numbers here predate
+the fixes.
+
+\section{Future Work}
+\label{sec:future}
+
+The experiments below are built and documented in the repository but had not produced a
+graded result when this report was written. Each is stated with what would count as success.
+
+\begin{itemize}
+\item \textbf{Held-out programs.} Four programs that nothing was tuned on (a hash-table
+store, a run-length coder, a loader-like beacon, a postfix calculator), run with both models
+and graded. A rate near \texttt{combo}'s would ease the in-sample concern; one 15 points lower
+would qualify every number here\src{CRIT}.
+\item \textbf{A truth probe.} A linear probe on the 4B's hidden states, trained on
+self-play claims and tested on the hand-graded ones. It is worth using only if its AUROC
+clears 0.70, the level the gate and claim length reach together\src{ACC}.
+\item \textbf{Writer-side changes.} A fixed list of roles with required evidence, author
+self-consistency voting, decompiler pseudo-C as input, and free-text reasoning before JSON
+\cite{tam}. These change what is written, so each needs a fresh graded run.
+\item \textbf{A fine-tuned writer and judge.} QLoRA on self-play mistakes, compared with a
+control quantised the same way.
+\item \textbf{Scale and independence.} About 400 graded kept claims per model, a human
+reverse engineer grading a shared sample, a larger-model baseline through the same pipeline,
+real stripped binaries, and grading of a sample of rule-derived claims.
+\end{itemize}
+
+\section{Conclusion}
+
+Requiring citations made a small model's reverse-engineering claims checkable, but did not
+make them true: three in ten of the 4B's validly cited claims were false. An LLM judge of
+the same size recovered some precision at the price of nearly half the true content, and
+carried little more information than claim length. Checks that compute from the binary were
+exact but narrow, and a larger writer helped most. These findings come from one small
+in-sample binary with machine graders, and should be read as hypotheses with a method for
+testing them.
+
+\section*{Disclosure of AI Assistance}
+\maid{} and this draft were written largely by Claude models (Anthropic) working under the
+direction of the author, who set the goals and constraints and approved each line of
+work. All grading reported here was done by Claude models, as \S\ref{sec:limits} discusses.
+
+\section*{Availability}
+Source, graded claim banks, run databases and the scripts that print every number in this
+report are in the \maid{} repository, \url{https://github.com/liveleaksuperstar/maid}.
+Appendix~A maps each number to the file it comes from.
+
+\begin{thebibliography}{99}\small
+\bibitem{sok} X.~Hu, Z.~Fu, S.~Xie, S.~H.~H. Ding, P.~Charland. SoK: Potentials and Challenges of Large Language Models for Reverse Engineering. arXiv:2509.21821, 2025.
+\bibitem{binrex} Y.~Liu, Z.~Liu, Z.~Yu, S.~Wang, L.~Jiang, S.~Nie, S.~Wu, Z.~Tang, Y.~Zhang. Towards Generality: Task-Adaptive Binary Analysis via Semantic Retrieval and Verifiable Reasoning. USENIX Security, pp.~2783--2802, 2026.
+\bibitem{veritas} X.~Zheng, S.~Jana, A.~Pesoli, M.~Valleri, L.~Cavallaro. Veritas: Grounding LLM Agents for Reliable Vulnerability Reasoning over Stripped Binaries. arXiv:2605.15097, 2026.
+\bibitem{smallfree} A.~ElZemity, S.~Li, B.~Arief. Small, Free, and Effective: Orchestrating Open-Weight Small Language Models to Outperform Single LLM for Malware Analysis. Manuscript, 2026.
+\bibitem{reveree} H.~Benkraouda, H.~Cai, B.~Celik, G.~Wang. Reveree: Diagnosing LLM Reverse-Engineering Agents. arXiv:2609.01185, 2026.
+\bibitem{humans} S.~Doria, S.~De~Rosa, R.~Wang, Z.~L. Basque, E.~Losiouk, S.~Aonzo. Humans vs.\ Machines: A Comparison With AI Agents in Software Reverse Engineering. arXiv:2610.14960, 2026.
+\bibitem{barfail} R.~Nishizaka, Y.~Fujiwara, T.~Shimizu, K.~Kato, Y.~Sugiyama. Towards LLM-Resistant Software Protection: Agent Failure Patterns in CTF Reverse Engineering. Workshop on Binary Analysis Research (BAR), 2026.
+\bibitem{crebench} B.~Chen, Y.~Wang, Z.~Zhou, X.~Liu, J.~Li, Y.~Chen, T.~He. CREBench: Evaluating Large Language Models in Cryptographic Binary Reverse Engineering. arXiv:2604.03750, 2026.
+\bibitem{forge} X.~Zhang, Q.~Li, H.~Wang. Feedback-Driven Execution for LLM-Based Binary Analysis. arXiv:2604.15136, 2026.
+\bibitem{rebench} J.~Y. Won, X.~Jin, S.~Ma, Z.~Lin. REBench: A Procedural, Fair-by-Construction Benchmark for LLMs on Stripped-Binary Types and Names. arXiv:2604.27319, 2026.
+\bibitem{attack} B.~Crawford, J.~Phillips, P.~McClure. Automatically Attacking Software Reverse Engineering AI Agents. arXiv:2605.30667, 2026.
+\bibitem{binsum} X.~Jin, J.~Larson, W.~Yang, Z.~Lin. Binary Code Summarization: Benchmarking ChatGPT/GPT-4 and Other Large Language Models. arXiv:2312.09601, 2023.
+\bibitem{factscore} S.~Min et al. FActScore: Fine-grained Atomic Evaluation of Factual Precision in Long Form Text Generation. EMNLP, 2023.
+\bibitem{alce} T.~Gao, H.~Yen, J.~Yu, D.~Chen. Enabling Large Language Models to Generate Text with Citations. EMNLP, 2023.
+\bibitem{minicheck} L.~Tang, P.~Laban, G.~Durrett. MiniCheck: Efficient Fact-Checking of LLMs on Grounding Documents. EMNLP, 2024.
+\bibitem{cove} S.~Dhuliawala et al. Chain-of-Verification Reduces Hallucination in Large Language Models. Findings of ACL, 2024.
+\bibitem{mohri} C.~Mohri, T.~Hashimoto. Language Models with Conformal Factuality Guarantees. ICML, 2024.
+\bibitem{ltt} A.~N. Angelopoulos, S.~Bates, E.~J. Cand\`es, M.~I. Jordan, L.~Lei. Learn then Test: Calibrating Predictive Algorithms to Achieve Risk Control. arXiv:2110.01052, 2021.
+\bibitem{geifman} Y.~Geifman, R.~El-Yaniv. Selective Classification for Deep Neural Networks. NeurIPS, 2017.
+\bibitem{orgad} H.~Orgad et al. LLMs Know More Than They Show: On the Intrinsic Representation of LLM Hallucinations. ICLR, 2025.
+\bibitem{sep} J.~Kossen et al. Semantic Entropy Probes: Robust and Cheap Hallucination Detection in LLMs. arXiv:2406.15927, 2024.
+\bibitem{entropy} E.~Phillips, F.~K. Gustafsson, S.~Wu, A.~Thakur, D.~A. Clifton. Entropy Alone is Insufficient for Safe Selective Prediction in LLMs. arXiv:2603.21172, 2026.
+\bibitem{tam} Z.~R. Tam et al. Let Me Speak Freely? A Study on the Impact of Format Restrictions on Performance of Large Language Models. EMNLP Industry Track, 2024.
+\end{thebibliography}
+
+\appendix
+\section{Source of Every Number}
+Paths are relative to the \maid{} repository at main \texttt{5d0069b}. Files under
+\path{docs/paper/data/} are copies of run logs and notes kept with this report. The model runs
+were made at commit \texttt{2fccb41}.
+
+\begin{description}[leftmargin=3.2em,style=nextline,font=\sffamily\small]\small
+\item[ACC] \path{docs/ACCURACY.md}: method, baseline, judge replays, AUROC table, 4B/9B section, log.
+\item[BANK] \path{bench/accuracy/combo-4b-20261209-size.jsonl} and \path{combo-9b-20261209-size.jsonl}, re-scored for this report on 2026-12-10 with \texttt{maid accuracy score} and \texttt{maid accuracy compare}; the output matched ACC.
+\item[LOG] \path{docs/paper/data/size-4b-eval.log}, \path{size-9b-eval.log}: citation validity, claim counts, wall time, status line.
+\item[PLAN] \texttt{maid accuracy plan -{}-from-rate 0.85 -{}-to-rate 0.90}, re-run 2026-12-10.
+\item[G2] \path{docs/paper/data/grader2-graders-output.txt}: second-grader agreement.
+\item[CRIT] \path{docs/paper/data/accuracy-critique-20261209.md}.
+\item[SYM] \path{docs/SYMBOLIC.md}, Results. The generated-program total 161/300 is the sum of its four rows.
+\item[OP] \path{docs/paper/data/source-opcode-260.md} with \path{opcode260.py}.
+\item[CAL] \path{docs/CALIBRATION.md}.
+\item[AG] \path{docs/paper/data/compare-agents.md}: calls, tokens, time, claims kept. Token totals are the sums of its prompt and completion rows. The log does not name the model; wall time matches the 4B runs.
+\item[AGB] \path{docs/paper/data/compare-agents-single-graded.jsonl} and \path{compare-agents-multi-graded.jsonl}, scored for this report on 2026-12-10 with \texttt{maid accuracy score} and \texttt{compare}.
+\item[SP] \path{docs/SELFPLAY.md}.
+\item[JT] \path{docs/JUMPTABLES.md}, Measured.
+\item[REV] \path{docs/REVIEW-2.md}.
+\item[ARCH] \path{docs/ARCHITECTURE.md}.
+\item[R] \texttt{wc -l} over \path{src/**/*.py}.
+\end{description}
+
+\end{document}

@@ -1,0 +1,20 @@
+graded by both: 53; agree on 47 (89%, interval 77 to 95%); Cohen's kappa 0.765
+both true 29, both false 18, only FILE true 5, only --other true 1
+- mod_1000 relies on external C runtime functions (__cxa_finalize, __libc_start_main) and internal helper functi
+    FILE: True 
+    other: False __cxa_finalize and sub_1130 (deregister_tm_clones) are teardown, not initialization/regist
+- sub_165e iterates through a table of three command strings ('alpha-command', 'bravo-command', 'charlie-command
+    FILE: False argv[1] is passed to strcmp in rdi; rsi holds the table entry (bank precedent: input-in-rs
+    other: True 
+- The binary contains multiple string hashing algorithms (djb2, FNV-1, sdbm) and an AES S-box in rodata, suggest
+    FILE: True 
+    other: False the second hash is FNV-1a (xor then multiply), and the hashes are code, not rodata
+- sub_11e0 serves as a placeholder or padding function that performs no operation, likely used for code alignmen
+    FILE: True 
+    other: False 0x11e0 is the early-return ret of __do_global_dtors_aux (jne at 0x11ab), not alignment pad
+- sub_14a0 likely updates a flag or status field within a data structure passed via rdi, possibly indicating com
+    FILE: True 
+    other: False increments a counter at 0x10, stores rsi at 0 and 'x' at 0x14; the completion/status purpo
+- sub_14a0 likely updates a flag or status field within a data structure passed via rdi, possibly indicating com
+    FILE: True 
+    other: False increments a counter at 0x10, stores rsi at 0 and 'x' at 0x14; the completion/status purpo
