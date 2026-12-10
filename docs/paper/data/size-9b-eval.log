@@ -1,0 +1,29 @@
+status: complete in 1485.8s | functions 43/43 | bytes 2720/2720 | blocked 0
+functions: 0 verified, 29 interpreted, 14 accounted for, 0 unresolved | call sites with a run-time target: 3, candidates only: 1
+report: maid-eval/size/9b/run/report.md
+json:   maid-eval/size/9b/run/report.json
+story:  maid-eval/size/9b/run/story.md
+{
+  "functions_true": 42,
+  "functions_found": 43,
+  "boundary_precision": 0.9767,
+  "boundary_recall": 1.0,
+  "exact_ranges": 1.0,
+  "call_edges_true": 33,
+  "call_edges_found": 33,
+  "call_graph_recall": 1.0,
+  "claims_accepted": 573,
+  "claims_rejected": 16,
+  "claims_dropped": 20,
+  "citation_validity": 0.9728,
+  "model_claims_accepted": 117,
+  "model_claims_rejected": 15,
+  "model_quote_validity": 0.8864,
+  "model_steps": 132,
+  "reworked_tasks": 0,
+  "elapsed_s": null
+}
+
+real	24m46.126s
+user	0m7.981s
+sys	0m0.801s

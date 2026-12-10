@@ -169,6 +169,7 @@ been graded this way yet.
 |---|---|
 | [docs/TUTORIAL.md](docs/TUTORIAL.md) | a hands-on walk through every part of maid on a small program |
 | [docs/ACCURACY.md](docs/ACCURACY.md) | how many kept claims are true, how it is measured, and the log of every measurement |
+| [docs/paper/](docs/paper/) | technical report: what citing evidence does and does not buy with a small model, with every number traced to its file |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how maid works: binary, evidence, board, workers, rules, validator, verifier and judge, coverage, error recovery, report, source layout |
 | [docs/USAGE.md](docs/USAGE.md) | every command and option |
 | [docs/TOOLS.md](docs/TOOLS.md) | the evidence tools that claims cite |
