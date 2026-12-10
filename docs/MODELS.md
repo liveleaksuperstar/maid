@@ -116,6 +116,52 @@ maid run ./sample --model openai --endpoint http://127.0.0.1:8080/v1 --model-nam
 The judge reads each task's interpretive claims with their cited evidence, in one call, and
 answers supported or not for each. A disputed claim is set aside and shown struck through.
 
+## Hosted models: Claude and OpenAI (opt-in)
+
+Local models stay the default. `--provider anthropic` or `--provider openai` runs the model on that
+company's servers instead, for a frontier-model baseline or when samples may leave the machine.
+
+```bash
+pip install 'maid[claude]'          # or 'maid[openai]', or 'maid[hosted]' for both
+export ANTHROPIC_API_KEY=...         # or `ant auth login`; OPENAI_API_KEY for openai
+maid run ./sample --provider anthropic                       # claude-opus-5-5, effort medium
+maid run ./sample --provider openai --model-name gpt-6.2-sol --effort high
+maid run ./sample --model openai --judge-provider anthropic  # local 9B writes, Claude judges
+maid run ./sample --provider anthropic --fallback-endpoint http://127.0.0.1:8080/v1  # 9B while Claude is out
+```
+
+**The binary's contents leave this machine.** Disassembly, strings, decoded data and maid's notes
+go to the provider. maid prints a warning and asks for your confirmation on the terminal (the
+`remote-endpoint` grant) before the first request, for the author and for a hosted judge alike.
+Do not use a hosted provider for incident data, unreleased samples or client files. OpenAI
+requests are sent with `store: false`.
+
+| | local (default) | anthropic | openai |
+|---|---|---|---|
+| default model | qwen3.5-9b | claude-opus-5-5 | gpt-6.2-astra |
+| key | none (`MAID_API_KEY` if the server wants one) | `ANTHROPIC_API_KEY` or an `ant auth login` profile | `OPENAI_API_KEY` |
+| JSON | grammar-constrained | structured outputs | strict structured outputs (Responses API) |
+| sampling | temperature 0.2, seed 1 (repeatable) | none: the model rejects it | none |
+| thinking | off | adaptive, `--effort` | reasoning, `--effort` (low, medium, high) |
+
+Keys are read from the environment only: never a flag, never logged, recorded or pinned.
+
+What stays the same: the prompts, the evidence tools, the validator, judge, critic and symbolic
+checks, and `schemacheck` on every reply. Providers do not enforce some schema keywords maid uses
+(`maxLength`, `maxItems`, `pattern`, numeric bounds), so maid takes them out of the request, says
+them in the field's description, and still enforces them on the reply. OpenAI's strict mode needs
+every property listed, so optional ones are sent as nullable and the nulls are removed again.
+
+Failures: the SDK retries 429, 529 and 5xx with backoff (it honours Retry-After), then maid treats
+the provider as unavailable, exactly like a local server that went away (table below). A refusal
+(malware analysis can trip a provider's safety classifier) is a bad reply for that step; on Claude
+Opus 5.5, Sonnet 5.5 and Fable maid also turns on the server-side refusal fallback, so a declined
+request is re-run on another Claude model in the same call. The report counts both.
+
+Cost: the report's "Hosted model use" line gives calls, tokens, cached tokens and an estimate in US
+dollars from the list prices in `hosted.PRICES` (as of 2026-12-10). A model not in the table is
+counted in tokens only. `--procs` stays local-only: raise `--workers` for a hosted provider.
+
 ## When the server goes away
 
 | Situation | Behaviour |

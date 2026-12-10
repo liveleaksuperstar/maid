@@ -9,6 +9,14 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- Hosted providers, opt-in: `--provider anthropic` (Claude, default claude-opus-5-5) or `--provider
+  openai` (default gpt-6.2-astra), `--judge-provider` to judge on another provider than the author,
+  `--synth-provider`, `--effort`. Keys from `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` only; a warning
+  and the `remote-endpoint` confirmation before any evidence leaves the machine; replies still
+  checked by schemacheck; outages and rate limits fall back like a local server; the report gives
+  calls, tokens and an estimated cost. `pip install 'maid[claude]'`, `'maid[openai]'` or
+  `'maid[hosted]'`. Local models stay the default.
+
 - Blind role questions in review (`--blind`, default on): a claim that code prints, uses the
   network, encrypts, checks for a debugger, compares a password or runs a command is checked
   against the binary without the claim in view, and struck when nothing in its call reach does it.

@@ -9,7 +9,15 @@ from test_serve import MEM16, QWEN35_9B, GiB, gguf_file
 def test_default_model_is_the_9b():
     assert llm.DEFAULT_MODEL == "qwen3.5-9b"
     assert inspect.signature(llm.OpenAICompatModel).parameters["model"].default == "qwen3.5-9b"
-    assert 'os.environ.get("MAID_MODEL", DEFAULT_MODEL)' in inspect.getsource(cli.main)
+    # the local default is filled in after parsing, so --provider can choose another default
+    assert 'os.environ.get("MAID_MODEL", DEFAULT_MODEL)' in inspect.getsource(cli.resolve_providers)
+    import argparse
+    a = argparse.Namespace(provider="local", model=None, endpoint=None, model_name=None, judge_provider=None,
+                           judge_model_name=None, judge_endpoint=None)
+    import os
+    if "MAID_MODEL" not in os.environ:
+        cli.resolve_providers(a)
+        assert a.model_name == "qwen3.5-9b" and a.model == "heuristic"
     from maid import mcp_server
     src = inspect.getsource(mcp_server)
     assert "qwen3.5-4b" not in src and 'os.environ.get("MAID_MODEL", DEFAULT_MODEL)' in src

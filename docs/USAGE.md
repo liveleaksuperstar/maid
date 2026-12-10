@@ -72,6 +72,10 @@ These apply to `run`, `eval` and `worker`.
 | `--judge off\|interpretive\|all` | the entailment check in review. Default: `interpretive` (the model's own interpretive claims) with a real model, `off` without |
 | `--strict` | same as `--judge all` |
 | `--judge-endpoint URL`, `--judge-model-name NAME` | a second model that judges, so the author never grades itself |
+| `--provider local\|anthropic\|openai` | where the model runs (default local, or `$MAID_PROVIDER`). A hosted provider implies `--model openai`, its own endpoint and default model, and sends the binary's contents off the machine after a warning and your confirmation; see docs/MODELS.md |
+| `--judge-provider local\|anthropic\|openai` | run the judge on another provider than the author (`$MAID_JUDGE_PROVIDER`) |
+| `--synth-provider local\|anthropic\|openai` | provider of the big-model pass (`--synth-endpoint`) |
+| `--effort low\|medium\|high\|xhigh\|max` | hosted providers: how much the model thinks (default medium, or `$MAID_EFFORT`) |
 | `--synth-endpoint URL`, `--synth-model-name NAME` | the big-model pass: a larger model writes the final summary (the rollup) only, still bound by the validator. Off unless given; every run needs your confirmation (`maid grant big-model-pass`) |
 | `--critic off\|headline\|all` | the adversarial critic (default `headline`: identity claims, and behaviours in specialist, module and rollup tasks; `all`: every model behaviour and identity claim). Runs only when the judge does |
 | `--symbolic on\|off` | check the model's claims about constants, arithmetic, branches, pointers and loop direction by symbolic execution of the code, before the judge; refuted claims are struck with the counter-evidence, fully checked ones skip the judge (default `on`). See [SYMBOLIC.md](SYMBOLIC.md) |
