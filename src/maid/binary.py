@@ -170,6 +170,7 @@ class Binary:
         self.data_symbols: dict[int, tuple[str, int]] = {}  # global variables: addr -> (name, size)
         self.go_library: set[int] = set()  # Go runtime / standard-library functions (golib.py)
         self.go_modules: tuple[str, ...] = ()  # a Go program's own package and module paths
+        self.library: dict[int, str] = {}  # other toolchain library functions and why (libcode.py, coordinator)
         self.notes: list[str] = []  # how the file was read, when it is unusual (shown in bin.info)
         self.sweep_cut: dict[str, tuple[int, int]] = {}  # section -> [from, to) the sweep did not reach
         self.from_segments = False  # an ELF whose code came from PT_LOAD, not section headers

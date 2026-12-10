@@ -398,6 +398,15 @@ def cmd_kb(args) -> int:
         for r in con.execute("SELECT source, library, version, COUNT(*) n FROM entries GROUP BY 1, 2, 3"):
             print(f"{r['n']:6}  {r['source']:<9} {r['library'] or '-'} {r['version'] or ''}")
         return 0
+    if args.action == "pack":
+        from . import kbpack
+        which = args.binary or "all"
+        if which not in (*kbpack.PACKS, "all"):
+            print(f"maid: kb pack takes one of {', '.join(kbpack.PACKS)} or all", file=sys.stderr)
+            return 2
+        n = sum(kbpack.build(con, w) for w in (kbpack.PACKS if which == "all" else [which]))
+        print(f"library packs: {n} functions added to {args.kb or kb.path()}")
+        return 0
     if not args.binary:
         print("maid: kb add and kb learn need a binary", file=sys.stderr)
         return 2
@@ -1222,9 +1231,11 @@ def main(argv: list[str] | None = None) -> int:
     model_opts(be)
     be.set_defaults(fn=cmd_bench)
 
-    k = sub.add_parser("kb", help="the local knowledge base of known functions (add, learn, stats)")
-    k.add_argument("action", choices=["add", "learn", "stats"])
-    k.add_argument("binary", nargs="?", help="a build with symbols (add) or the binary a run analysed (learn)")
+    k = sub.add_parser("kb", help="the local knowledge base of known functions (add, learn, pack, stats)")
+    k.add_argument("action", choices=["add", "learn", "pack", "stats"])
+    k.add_argument("binary", nargs="?", help="a build with symbols (add), the binary a run analysed (learn), or "
+                                             "which library pack to build with the local toolchain: rust, cxx, c "
+                                             "or all (pack, default all)")
     k.add_argument("--library", help="add: the library's name, e.g. zlib")
     k.add_argument("--lib-version", help="add: the library's version")
     k.add_argument("--run", help="learn: the maid.db of a finished run")

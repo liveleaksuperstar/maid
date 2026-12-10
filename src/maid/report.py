@@ -16,7 +16,7 @@ from .anti import EXIT, _base
 from .db import get_meta
 from .evidence import EvidenceStore
 
-ORDER = ["triage", "sweep", "imports", "strings", "func", "flow", "vm", "module", "special", "junk", "library", "region", "data", "rollup"]
+ORDER = ["triage", "sweep", "imports", "strings", "chunk", "func", "flow", "vm", "module", "special", "junk", "library", "region", "data", "rollup"]
 
 
 def collect(con: sqlite3.Connection) -> dict:
@@ -56,12 +56,24 @@ def collect(con: sqlite3.Connection) -> dict:
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
                     "missing": t["payload"].get("missing") or [], "degraded": degraded,
+                    "chunks": t["payload"].get("chunks") or [],
                     "shown": shown[-1]["shown"] if shown else None,
                     "shown_insns": [shown[-1]["shown_insns"], shown[-1]["total_insns"]] if shown else None,
                     "rule_rejected": [{"claim": (b.get("claim") or {}).get("claim", "") if isinstance(b.get("claim"), dict)
                                        else str(b.get("claim", "")), "errors": b.get("errors", [])} for b in rule_bugs],
                     "blocked_reason": why_blocked[-1] if why_blocked and t["state"] == "blocked" else None,
                     "last_review": reviews[-1] if reviews else None})
+    by_id = {t["id"]: t for t in out}
+    for t in out:  # a function read in parts (chunks.py): what the model saw is what its parts saw
+        read = [by_id[c] for c in t["chunks"] if c in by_id and c not in t["missing"]]
+        if not read or not all(c["shown_insns"] for c in read) or not t["hi"] or t["hi"] <= t["lo"]:
+            continue
+        seen = sum(c["shown_insns"][0] for c in read)
+        total = sum(c["shown_insns"][1] for c in read)
+        span = sum(c["hi"] - c["lo"] for c in read)
+        if span < t["hi"] - t["lo"]:  # a part was never read: count its share of the bytes as unseen
+            total = round(total * (t["hi"] - t["lo"]) / span)
+        t["shown_insns"], t["shown"] = [seen, total], round(seen / total, 3) if total else None
     summary, sites = callgraph.load(con)
     for t in out:
         t["grade"] = grades.of_task(t)
@@ -126,7 +138,7 @@ def _summary(data: dict) -> list[str]:
         return f" ([`{ci['ev']}`]({_ev_file(ci['ev'])}))" if ci.get("ev") else ""
     caps = [c for t in data["tasks"] if t["kind"] == "imports" for c in t["claims"] if ", which suggests " in c["claim"]]
     anti = [(t, c) for t in data["tasks"] for c in t["claims"] if "; this looks like " in c["claim"]]
-    model = [(t, c) for t in data["tasks"] if t["kind"] in ("func", "module", "special", "rollup", "triage")
+    model = [(t, c) for t in data["tasks"] if t["kind"] in ("func", "chunk", "module", "special", "rollup", "triage")
              for c in t["claims"] if c.get("by", "model") == "model" and c.get("kind") in grades.INTERPRETIVE
              and c.get("judge") != "unjudged"]
     model.sort(key=lambda tc: (tc[0]["kind"] != "rollup", tc[1].get("confidence") != "high", tc[0]["lo"] or 0))

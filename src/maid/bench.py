@@ -42,7 +42,7 @@ def family_of(name: str, families: dict) -> str | None:
 
 
 # Task kinds whose claims are about code the sample runs (not a string table or a data dump)
-CODE_KINDS = frozenset({"func", "flow", "vm", "special", "module"})
+CODE_KINDS = frozenset({"func", "chunk", "flow", "vm", "special", "module"})
 # a disassembly line ("0x401000: xor eax, eax"), not a data.read dump ("0x4c0000: de ad be ef  |....|")
 INSN_RE = re.compile(r"^(?:0x)?[0-9a-f]+: (?![0-9a-f]{2}(?: |$))[a-z]{2,}\b")
 # where a cited line says it is: "0x40af99: call 0x476630 (in internal/chacha8rand.(*State).Init)",

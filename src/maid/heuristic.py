@@ -306,10 +306,19 @@ class HeuristicModel:
             if not m:
                 continue
             pk = [ln for ln in lines if ln.startswith("package ")][:5]
-            names = ", ".join(f"`{ln.split()[1]}`" for ln in pk)
-            out.append(_claim(f"The {m[1]} functions from {m[2]} to {m[3]} are Go runtime and standard-library "
-                              f"code, named by the binary's pclntab: {m[4]} package(s), most of them in {names}.",
-                              "data", [_cite(r["ev_id"], summary)] + [_cite(r["ev_id"], ln) for ln in pk]))
+            if "source=libcode" in summary:  # Rust std, libstdc++, glibc (libcode.py)
+                src = [ln for ln in lines if ln.startswith("source ")][:4]
+                parts = "; ".join(f"{ln.rsplit(' functions=', 1)[1]} ({ln[len('source '):].rsplit(' functions=', 1)[0]})"
+                                  for ln in src)
+                what = "function from {} to {} was" if m[1] == "1" else "{} functions from {} to {} were"
+                what = what.format(m[2], m[3]) if m[1] == "1" else what.format(m[1], m[2], m[3])
+                out.append(_claim(f"The {what} recognised as toolchain library code, not the program's own: {parts}.",
+                                  "data", [_cite(r["ev_id"], summary)] + [_cite(r["ev_id"], ln) for ln in src]))
+            else:
+                names = ", ".join(f"`{ln.split()[1]}`" for ln in pk)
+                out.append(_claim(f"The {m[1]} functions from {m[2]} to {m[3]} are Go runtime and standard-library "
+                                  f"code, named by the binary's pclntab: {m[4]} package(s), most of them in {names}.",
+                                  "data", [_cite(r["ev_id"], summary)] + [_cite(r["ev_id"], ln) for ln in pk]))
             callers = [ln for ln in lines if ln.startswith("called from the program's own code by ")]
             if callers:
                 who = ", ".join(_fmt_name(ln.rsplit(" ", 1)[1]) for ln in callers[:6])
@@ -526,8 +535,14 @@ class HeuristicModel:
                             break
         return out, header, mnemonics
 
+    def _chunk(self, task, recs):
+        """One part of a long function (chunks.py): the same rules as for a whole function."""
+        return self._func(task, recs)
+
     def _func(self, task, recs):
         out, header, _ = self._code_claims(task, recs)
+        if header is None and task["payload"].get("chunks"):  # read in parts: carry the parts' notes up
+            return out + self._from_parts(task, recs)
         if header is None:
             return out
         disp = _fmt_name(header[3])
@@ -916,6 +931,32 @@ class HeuristicModel:
                               else "hypothesis", [_cite(r["ev_id"], text)], "medium"))
             if len(out) >= MAX_CLAIMS:
                 break
+        return out
+
+    def _from_parts(self, task, recs):
+        """A function read in parts (chunks.py): what its parts call, and their notable notes, each
+        claim quoting the part's note it restates."""
+        name = f"sub_{task['lo']:x}"  # as the parts' notes name it
+        notes = [r for r in recs if r["tool"] == "note.write"]
+        out = []
+        calls = [(r, m) for r in notes if (m := re.match(r"^\S+ part \d+/\d+ calls (\S+) at", r["text"]))]
+        if calls:
+            first: dict[str, tuple] = {}
+            for r, m in calls:  # one note per callee, so the claim names each distinct callee it cites
+                first.setdefault(m[1], (r, m))
+            picked = list(first.values())[:4]
+            callees = ", ".join(dict.fromkeys(m[1] for _, m in picked))
+            out.append(_claim(f"{name} calls {callees}.", "relation",
+                              [_cite(r["ev_id"], r["text"].split(" [kind=")[0]) for r, _ in picked]))
+        for r in notes:
+            if len(out) >= MAX_CLAIMS or not bottomup.salient(r["text"]) or any(r is c for c, _ in calls):
+                continue
+            text = r["text"].split(" [kind=")[0]
+            out.append(_claim(f"In {name}: {text}", "behavior", [_cite(r["ev_id"], text)], "medium"))
+        if not out and notes:
+            text = notes[0]["text"].split(" [kind=")[0]
+            out.append(_claim(f"{name} holds code summarised as: {text}", "data", [_cite(notes[0]["ev_id"], text)],
+                              "low"))
         return out
 
     def _module(self, task, recs):

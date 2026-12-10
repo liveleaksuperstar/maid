@@ -40,3 +40,23 @@ def start_ingester(bundle: str) -> subprocess.Popen:
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, close_fds=True,
                             cwd="/", start_new_session=True)
+
+
+COMPILERS = frozenset({"rustc", "gcc", "g++", "cc", "c++", "clang", "clang++"})
+
+
+def compile_pack(argv: list[str], cwd: str, timeout: float = 600.0) -> tuple[int, str]:
+    """A compiler run for a knowledge-base library pack (kbpack.py): maid's own driver source,
+    never the sample. argv is a list (no shell) whose program is one of COMPILERS. Returns
+    (exit code, output); a compiler that is not installed is exit code 127."""
+    import os
+    if not argv or os.path.basename(argv[0]) not in COMPILERS:
+        raise ValueError(f"not a compiler: {argv[:1]}")
+    try:
+        p = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=timeout)
+    except FileNotFoundError:
+        return 127, f"{argv[0]}: not installed"
+    except subprocess.TimeoutExpired:
+        return 124, f"{argv[0]}: timed out after {timeout:.0f}s"
+    return p.returncode, (p.stdout + p.stderr)[-4000:]

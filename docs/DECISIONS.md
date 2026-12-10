@@ -1151,6 +1151,62 @@ docs/CALIBRATION.md.
   both ran (`disputed = [...]` after `disputed += refuted`), so a refuted claim could drop out of the
   thread's disputed list. Review now appends.
 
+### U4: toolchain library code outside Go
+
+A stripped Rust program of a few functions had 573 function tasks, nearly all `std`; a static
+C++ one 4,694. `libcode.py` finds such code and the coordinator groups it into rules-only
+`library` tasks, as `golib.py` does for Go. Five reasons, recorded per function in the run's
+meta (`library`) and on each `lib.view` line, so a claim about the group cites why:
+
+- name: a symbol of Rust std/core/alloc and their vendored crates (legacy and v0 mangling),
+  libstdc++ (`_ZNSt`, `__cxa_`), glibc internals, or C runtime start-up;
+- kb: a match against a library pack (`maid kb pack`), both views at 0.75, or for a function
+  with no profile, the code view at 0.9 against an entry with no profile either. Such entries
+  are never accepted as an identity (lookup still needs both views);
+- path: the function cites Rust standard-library source paths (directly or through a panic
+  Location record) and no other source file;
+- callers: the largest set whose every referrer (direct call, address taken in code, or a data
+  table that code refers to) is library code or in the set. The entry point's taking of `main`'s
+  address, an export, or any reference the program's own code makes keeps a function out;
+- between: nothing refers to it and library code lies on both sides (a static link copies whole
+  objects).
+
+A function holding decode-like work (non-zeroing xor, rotates, syscall, cpuid, rdtsc, AES/SHA
+instructions) is never grouped by callers, path or between. Grouping needs at least 16 functions.
+
+Packs are built, not shipped: `kbpack.py` compiles maid's own drivers (`packs/pack.rs`,
+`pack.cpp`, `pack.c`) with the local toolchain through `procs.compile_pack` (compilers only, an
+argv list, no shell) and keeps the library's functions, not the driver's. Library code differs
+between toolchain versions, so a pack matches that toolchain's builds best. The KB's profile view
+now leaves out constants that are addresses inside the binary (at 0x100000 or above): in a
+non-PIE build they are layout, and they kept libstdc++ functions from matching between builds.
+
+Measured here (rustc 1.97, g++ 13.3): Rust probe 573 functions to 38 function tasks and 22
+library tasks; a static C++ program 4,694 to 103 function tasks and 55 library tasks, its
+rules-only run 661 s to 38 s; in every probe none of the program's own functions was grouped
+at -O2. One known miss at -O0: a Rust closure the program passes to an iterator adapter is
+called only from monomorphised std code and is grouped (`u4main0`).
+
+The entry function's references never vouch for a function: i386 PIE start-up code pushes
+`main`'s address from a GOT slot only `_start` reads, and the callers rule first counted that
+as a library referrer and grouped `main` with all it calls (the `-m32` shapes test caught it).
+
+### C1: long functions read in parts
+
+With a model, a function of more than 160 instructions becomes `chunk` tasks of at most 128
+(two disassembly pages), cut at basic-block starts (`chunks.py`), at most 24 parts. Each part is
+read whole (its share shown is 100%) and makes its own cited claims. The function's task waits
+for its parts and is explained from their verified notes (as a module from its members), plus
+its callers, signatures and CFG; the rules carry the parts' calls up ("sub_x calls ..."). Its
+share shown is the parts' (`report.collect`). A part that is blocked is listed as missing and
+the function still runs; if every part is blocked, it reads its own listing as before. Rules-only
+runs are not chunked: the rules read every instruction whatever the length.
+
+`bench/checks/checks.sh` repeats these measurements on another machine without a person or a
+Claude session: the test suite (gcc and clang), library packs, rules-only runs of the Rust and
+static C++ probes, and, when a model server answers, model runs of a long-function probe, the
+Rust probe and /bin/ls. It is resumable and writes one line per step to `summary.txt`.
+
 ### Default model: Qwen3.5-9B (9 December 2026)
 
 Heather approved making the 9B the default. On the PC's graded runs its raw claims were true

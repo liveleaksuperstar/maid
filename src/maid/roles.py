@@ -84,10 +84,22 @@ def _emulate(tools: Tools, t: dict, before: list[str]) -> list[str]:
 
 
 def _func_gather(tools: Tools, t: dict) -> list[str]:
+    read = [c for c in t["payload"].get("chunks") or [] if c not in (t["payload"].get("missing") or [])]
+    if read:  # read in parts (chunks.py): the parts' notes, not the whole listing
+        notes = bottomup.ranked(tools.store, _notes_of(tools, read), 2 * MODULE_NOTES)
+        return notes + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _cfg(tools, t)
     ev = tools.disasm_range(t["lo"], t["hi"])
     # the pseudo-C, when imported, comes first: the prompt shows records in this order (agent.PIN_TOOLS)
     return (_decompiled(tools, t) + ev + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _keys(tools, t)
             + _cfg(tools, t) + _emulate(tools, t, ev))
+
+
+def _chunk_gather(tools: Tools, t: dict) -> list[str]:
+    """One part of a long function, whole, with who calls the function for its first part."""
+    p = t["payload"]
+    ev = tools.disasm_range(t["lo"], t["hi"], label=f"function sub_{int(p['func'], 16):x} part {p['part']}/{p['parts']}")
+    first = [tools.xrefs_to(int(p["func"], 16))] if p.get("part") == 1 else []
+    return ev + first + _sigs(tools, t) + _keys(tools, t) + _emulate(tools, t, ev)
 
 
 def _flow(tools: Tools, t: dict) -> list[str]:
@@ -121,6 +133,18 @@ def _decompiled(tools: Tools, t: dict) -> list[str]:
     ev = find(tools.store, t["lo"])
     return [ev] if ev else []
 
+
+
+def _parts(t) -> str:
+    """The card's note for a function read in parts (chunks.py)."""
+    parts = t["payload"].get("chunks") or []
+    read = [c for c in parts if c not in (t["payload"].get("missing") or [])]
+    if not parts:
+        return ""
+    if not read:
+        return " It is too long for one prompt and its parts could not be read: the listing below is shown in part."
+    return (f" It is too long for one prompt: its {len(parts)} parts were read one at a time, and their verified "
+            "notes are below. Say what the function does as a whole, citing the notes." + _missing(t))
 
 
 def _by_addr(t) -> str:
@@ -172,10 +196,19 @@ KINDS: dict[str, KindSpec] = {
         lambda t: (f"Explain function {_by_addr(t)}{_demangled(t)} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
                    "calls, which strings and data it uses, who calls it, and what it most likely does. If the "
                    "evidence suggests a purpose from the ROLES list, propose a short descriptive name as a hypothesis claim. For branch logic, quote the cfg.view "
-                   "line: it already states each condition."),
+                   "line: it already states each condition." + _parts(t)),
         _func_gather,
         ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match", "crypto.keys",
          "crypto.try", "decode.emulate"),
+    ),
+    "chunk": KindSpec(
+        lambda t: (f"Explain part {t['payload']['part']} of {t['payload']['parts']} of function sub_{int(t['payload']['func'], 16):x}, "
+                   f"the code at [{_hx(t['lo'])}, {_hx(t['hi'])}): what this part computes, calls and decides, and "
+                   "which strings and data it uses. The function is too long for one prompt, so each part is read "
+                   "on its own and the function is explained later from the parts' notes: claim only what this part "
+                   "shows."),
+        _chunk_gather,
+        ("disasm.range", "xrefs.to", "data.read", "strings.find", "sig.match", "crypto.keys", "crypto.try"),
     ),
     "region": KindSpec(
         lambda t: (f"Classify the non-function region at [{_hx(t['lo'])}, "
@@ -206,7 +239,9 @@ KINDS: dict[str, KindSpec] = {
     ),
     "library": KindSpec(
         lambda t: (f"Describe the {t['payload'].get('count')} Go runtime and standard-library functions at "
-                   f"[{_hx(t['lo'])}, {_hx(t['hi'])}), named by the binary's pclntab."),
+                   f"[{_hx(t['lo'])}, {_hx(t['hi'])}), named by the binary's pclntab." if "what" not in t["payload"]
+                   else f"Describe the {t['payload'].get('count')} toolchain library functions ({t['payload']['what']}) "
+                        f"at [{_hx(t['lo'])}, {_hx(t['hi'])}), found by maid's library recognition."),
         lambda tools, t: [tools.lib_view(t["lo"], t["hi"])],
         ("lib.view", "xrefs.to"),
     ),
@@ -293,7 +328,7 @@ ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
     "disasm": ("sweep", "region", "junk", "library"),
     "strings": ("strings", "imports", "data"),
-    "function": ("func", "flow", "vm", "module", "special"),
+    "function": ("chunk", "func", "flow", "vm", "module", "special"),
     "verify": (),
 }
 # One agent that does every task kind itself, for `--agents single` (the comparison baseline):

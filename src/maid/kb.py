@@ -99,7 +99,8 @@ def features(b, lo: int, hi: int) -> tuple[list[str], set[str], int]:
         if imp:
             prof.add("call:" + imp[1].lstrip("_"))
         for v in i.imms:
-            if 0x100 <= v < (1 << 64) and v not in (0xffffffff, 0xffffffffffffffff):
+            # an address in the binary (a non-PIE build's vtable or string) is layout, not content
+            if 0x100 <= v < (1 << 64) and v not in (0xffffffff, 0xffffffffffffffff) and (v < 0x100000 or b.section_for(v) is None):
                 prof.add(f"const:{v:#x}")
         for r in i.refs:
             s = b.string_at(r)
@@ -142,6 +143,17 @@ def describe(b, lo: int, hi: int) -> tuple[tuple, tuple, int, int] | None:
     return minhash(code), minhash(prof), n, len(prof)
 
 
+def describe_code(b, lo: int, hi: int) -> tuple[tuple, tuple, int, int] | None:
+    """describe() for a library pack: a function with no profile (no callee, large constant or
+    string) is kept too, by its code view alone, when it has at least MIN_INSNS instructions. Its
+    profile MinHash is empty, so lookup() (both views) never accepts it as an identity; only
+    library_match() reads it, to say "library code", never which function."""
+    code, prof, n = features(b, lo, hi)
+    if n < MIN_INSNS or not code:
+        return None
+    return minhash(code), minhash(prof), n, len(prof)
+
+
 def add(con: sqlite3.Connection, label: str, desc, library: str | None, version: str | None, source: str,
         provenance: dict) -> bool:
     code, prof, n, _ = desc
@@ -154,8 +166,38 @@ def add(con: sqlite3.Connection, label: str, desc, library: str | None, version:
         return False
     eid = cur.lastrowid
     con.executemany("INSERT INTO bands(view, band, h, entry) VALUES(?,?,?,?)",
-                    [(v, k, h, eid) for v, mh in ((0, code), (1, prof)) for k, h in enumerate(_bands(mh))])
+                    [(v, k, h, eid) for v, mh in ((0, code), (1, prof)) if mh[0] != _P
+                     for k, h in enumerate(_bands(mh))])
     return True
+
+
+def library_match(con: sqlite3.Connection, b, lo: int, hi: int) -> str | None:
+    """The library (pack or `kb add --library` entry) whose code the function at [lo, hi) is, or
+    None. With a profile, both views must reach THRESHOLD, as for an identity; without one, the
+    code view must reach CODE_ONLY against an entry that has no profile either. libcode.py uses
+    this to group library code into library tasks; it never names the function."""
+    from .libcode import CODE_ONLY
+    d = describe_code(b, lo, hi)
+    if d is None:
+        return None
+    code, prof, _n, nprof = d
+    ids: set[int] = set()
+    for k, h in enumerate(_bands(code)):
+        ids.update(r[0] for r in con.execute("SELECT entry FROM bands WHERE view=0 AND band=? AND h=?", (k, h)))
+    for eid in sorted(ids):
+        r = con.execute("SELECT library, version, code, profile FROM entries WHERE id=? AND library IS NOT NULL",
+                        (eid,)).fetchone()
+        if r is None:
+            continue
+        ep = _unpack(r["profile"])
+        sc = similarity(code, _unpack(r["code"]))
+        if nprof and ep[0] != _P:
+            ok = sc >= THRESHOLD and similarity(prof, ep) >= THRESHOLD
+        else:
+            ok = not nprof and ep[0] == _P and sc >= CODE_ONLY
+        if ok:
+            return " ".join(x for x in (r["library"], r["version"]) if x)
+    return None
 
 
 def lookup(con: sqlite3.Connection, desc, limit: int = 3) -> tuple[list[dict], dict]:
@@ -180,14 +222,19 @@ def lookup(con: sqlite3.Connection, desc, limit: int = 3) -> tuple[list[dict], d
     return out[:limit], best
 
 
-def add_binary(con, b, library: str, version: str | None = None) -> tuple[int, int]:
-    """Every named function of a build with symbols: (added, skipped as too small or duplicate)."""
+def add_binary(con, b, library: str, version: str | None = None, code_only: bool = False,
+               keep=None) -> tuple[int, int]:
+    """Every named function of a build with symbols: (added, skipped as too small or duplicate).
+    code_only: a library pack, which keeps functions with no profile too (describe_code).
+    keep: a test on the name; a pack keeps only the library's functions, not its driver's."""
     from .inventory import inventory
     added = skipped = 0
     for f in inventory(b):
         if f.kind != "func" or f.name.startswith("sub_") or "@" in f.name:
             continue
-        d = describe(b, f.lo, f.hi)
+        if keep is not None and not keep(f.name):
+            continue
+        d = describe_code(b, f.lo, f.hi) if code_only else describe(b, f.lo, f.hi)
         if d is None or not add(con, f.name, d, library, version, "symbols", {"sha256": b.sha256, "addr": hex(f.lo)}):
             skipped += 1
             continue

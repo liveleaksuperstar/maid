@@ -6,6 +6,7 @@ match the spec, and every argument is checked here before anything runs.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -295,10 +296,25 @@ class Tools:
         return self.store.put("junk.view", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}"}, "\n".join(lines),
                               result, start, end)
 
+    def _native_library(self) -> dict[int, str]:
+        """The non-Go library functions the coordinator found (libcode.py), from the run's meta."""
+        lib = getattr(self, "_native", None)
+        if lib is None:
+            from .db import get_meta
+            try:
+                raw = json.loads(get_meta(self.store.con, "library") or "{}")
+            except Exception:  # noqa: BLE001 - a store without the meta table (tests, MCP)
+                raw = {}
+            lib = self._native = {int(a, 16): w for a, w in raw.items()} or dict(getattr(self.b, "library", {}))
+        return lib
+
     def lib_view(self, start: int, end: int) -> str:
-        """The Go runtime and standard-library functions in [start, end), by the names the pclntab
-        gives them: one line per package, then one per function, then a summary line. Nothing is
-        decoded, so a span of any size is cheap; at most MAX_LIB functions are listed."""
+        """The toolchain library functions in [start, end). For Go, by the names the pclntab gives
+        them: one line per package. Otherwise, by why libcode.py found each one: one line per
+        reason (a knowledge-base pack match, a name, the callers). Then one line per function and
+        a summary line. Nothing is decoded; at most MAX_LIB functions are listed."""
+        if not self.b.go_library:
+            return self._native_view(start, end)
         funcs = [f for f in inventory(self.b) if f.kind == "func" and start <= f.lo and f.hi <= end
                  and f.lo in self.b.go_library]
         if not funcs:
@@ -325,6 +341,40 @@ class Tools:
         result = {"functions": [f.lo for f in funcs], "packages": pkgs, "callers_outside": callers}
         return self.store.put("lib.view", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}"}, "\n".join(lines),
                               result, start, end)
+
+    def _native_view(self, start: int, end: int) -> str:
+        lib = self._native_library()
+        funcs = [f for f in inventory(self.b) if f.kind == "func" and start <= f.lo and f.hi <= end and f.lo in lib]
+        if not funcs:
+            raise ToolError(f"no library functions in [{start:#x}, {end:#x})")
+        why: dict[str, int] = {}
+        for f in funcs:
+            why[lib[f.lo]] = why.get(lib[f.lo], 0) + 1
+        lines = [f"; {len(funcs)} toolchain library functions in [{start:#x}, {end:#x}), found by maid's library "
+                 "recognition (knowledge-base packs, names, callers), not the program's own code"]
+        for w, n in sorted(why.items(), key=lambda kv: -kv[1]):
+            lines.append(f"source {w} functions={n}")
+        for f in funcs[:MAX_LIB]:
+            lines.append(f"func {f.name} start={f.lo:#x} size={f.hi - f.lo} why={lib[f.lo].split(':')[0]}")
+        if len(funcs) > MAX_LIB:
+            lines.append(f"... {len(funcs) - MAX_LIB} more")
+        callers = sorted({owner for f in funcs for owner, at in self._callers_outside_at(f.lo, start, end)
+                          if at is None or at not in lib})
+        lines.append(f"library functions={len(funcs)} start={start:#x} end={end:#x} packages={len(why)} "
+                     f"source=libcode callers_outside={len(callers)}")
+        for c in callers[:12]:
+            lines.append(f"called from the program's own code by {c}")
+        result = {"functions": [f.lo for f in funcs], "sources": why, "callers_outside": callers}
+        return self.store.put("lib.view", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}"}, "\n".join(lines),
+                              result, start, end)
+
+    def _callers_outside_at(self, addr: int, start: int, end: int) -> list[tuple[str, int | None]]:
+        out = []
+        for ins in self.b.xref_index().get(addr, []):
+            if not start <= ins.addr < end:
+                f = function_at(self.b, ins.addr)
+                out.append((f.name, f.lo) if f else (f"{ins.addr:#x}", None))
+        return out
 
     def _callers_outside(self, addr: int, start: int, end: int) -> list[str]:
         out = []
