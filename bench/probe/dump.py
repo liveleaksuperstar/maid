@@ -77,7 +77,7 @@ def requests_for(rows: list[dict], con: sqlite3.Connection, source: str) -> list
             continue
         rec = Recorder()
         judge_claims(store, rec, [v.claim], accuracy.proven_ids(con, store.sha, r["task"]))
-        if len(rec.calls) == 1:
+        if rec.calls:  # the first request is the full one; a judge with no verdict asks again with half
             out.append(({**r, "source": source}, rec.calls[0]))
     return out
 
