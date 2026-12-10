@@ -1185,6 +1185,10 @@ rules-only run 661 s to 38 s; in every probe none of the program's own functions
 at -O2. One known miss at -O0: a Rust closure the program passes to an iterator adapter is
 called only from monomorphised std code and is grouped (`u4main0`).
 
+The entry function's references never vouch for a function: i386 PIE start-up code pushes
+`main`'s address from a GOT slot only `_start` reads, and the callers rule first counted that
+as a library referrer and grouped `main` with all it calls (the `-m32` shapes test caught it).
+
 ### C1: long functions read in parts
 
 With a model, a function of more than 160 instructions becomes `chunk` tasks of at most 128

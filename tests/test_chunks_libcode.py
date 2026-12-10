@@ -209,3 +209,20 @@ def test_library_tasks_take_the_place_of_function_tasks(tmp_path, monkeypatch):
         "SELECT th.body FROM thread th JOIN tasks t ON t.id=th.task_id WHERE t.kind='library' AND th.kind='claim'")]
     assert any("recognised as toolchain library code" in c for c in claims)
     assert con.execute("SELECT COUNT(*) FROM tasks WHERE state='blocked'").fetchone()[0] == 0
+
+
+def test_main_loaded_through_the_got_is_never_library(tmp_path):
+    """i386 PIE start-up code pushes main's address from a GOT slot: that slot's only reader is
+    the entry function, which must not make main (and all it calls) library code."""
+    if shutil.which("g++") is None:
+        pytest.skip("g++ not available")
+    from conftest import HERE
+    exe = str(tmp_path / "shapes32")
+    r = subprocess.run(["g++", "-m32", "-O1", "-o", exe, os.path.join(HERE, "fixtures", "shapes.cpp")],
+                       capture_output=True)
+    if r.returncode:
+        pytest.skip("no 32-bit g++")
+    b = Binary(exe)
+    funcs = [(f.lo, f.hi, f.name) for f in inventory(b) if f.kind == "func"]
+    found = libcode.find(b, funcs, None)
+    assert not [n for lo, _, n in funcs if lo in found and libcode.by_name(n) is None]

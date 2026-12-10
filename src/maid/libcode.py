@@ -160,7 +160,9 @@ def find(b, funcs: list[tuple[int, int, str]], kb_con=None, trace: dict | None =
                     continue
                 if t in start_set:
                     # the C runtime's entry takes main's address: main is the program's, never library
-                    refs_to.setdefault(t, set()).add(NOBODY if lo == entry_fn and ins.flow != "call" else lo)
+                    # (in any form: i386 start-up code loads it through the GOT), so whatever the
+                    # entry function refers to is never grouped by its referrers
+                    refs_to.setdefault(t, set()).add(NOBODY if lo == entry_fn else lo)
                 elif t not in ends and not b.in_code(t):
                     data_users.setdefault(t, set()).add(lo)
                     if rust and lo not in out:
@@ -174,6 +176,7 @@ def find(b, funcs: list[tuple[int, int, str]], kb_con=None, trace: dict | None =
         for slot in slots:
             k = bisect.bisect_right(bases, slot) - 1
             users = data_users[bases[k]] if k >= 0 and slot - bases[k] <= TABLE else {NOBODY}
+            users = {NOBODY if u == entry_fn else u for u in users}  # i386 _start loads main from the GOT
             refs_to.setdefault(f, set()).update(users)
     if trace is not None:
         trace.update(refs_to)
