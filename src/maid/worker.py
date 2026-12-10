@@ -237,7 +237,7 @@ class Worker(threading.Thread):
             and not m["body"].get("approved")
         )
         ctx = make_context(tools, task, feedback)
-        if task["kind"] == "func":  # the callees' verified notes, so the model builds on proven facts
+        if task["kind"] in ("func", "chunk"):  # the callees' verified notes, so the model builds on proven facts
             ctx.evidence = self._callee_notes(board, tools, task) + ctx.evidence
         ctx.refuted, ctx.hypotheses = ledger.for_task(board.con, task, _names(task, tools, ctx),
                                                       everything=task["kind"] == "rollup")
@@ -267,7 +267,7 @@ class Worker(threading.Thread):
                     [c["claim"] for c in res.accepted], task["lo"], task["hi"], derived_from=cites))
                 ctx.notes_cited = True
             more = self._interpret(board, task, ctx, model, validator, beat)
-            if task["kind"] == "func" and more.steps:
+            if task["kind"] in ("func", "chunk") and more.steps and not task["payload"].get("chunks"):
                 self._post_shown(board, task, more.shown)
             seen = {c["claim"] for c in res.accepted}
             res.accepted += [c for c in more.accepted if c["claim"] not in seen]

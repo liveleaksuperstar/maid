@@ -95,10 +95,15 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
             c["claim"] not in by_rules for c in checked):
         reasons.append("a function needs at least one behavior, relation, identity or hypothesis claim, "
                        "not only layout facts")
-    if task["kind"] in ("func", "region") and task["lo"] is not None:
+    parts = [c for c in (task.get("payload") or {}).get("chunks") or []
+             if c not in ((task.get("payload") or {}).get("missing") or [])]
+    if task["kind"] in ("func", "region", "chunk") and task["lo"] is not None:
         lo, hi = task["lo"], task["hi"]
         in_scope = any(
             ci.get("addr") and lo <= int(ci["addr"], 16) < hi for c in checked for ci in c["cites"]
+        ) or parts and any(  # a function read in parts: its parts' notes are its own code's
+            (rec := store.get(ci["ev"])) and rec["tool"] == "note.write" and (rec["args"] or {}).get("task") in parts
+            for c in checked for ci in c["cites"]
         ) or any(
             (rec := store.get(ci["ev"])) and rec["lo"] is not None and rec["lo"] < hi and rec["hi"] > lo
             for c in checked for ci in c["cites"]
@@ -111,7 +116,7 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
             rec = store.get(e)
             if rec and rec["tool"] == "disasm.range" and rec["lo"] is not None:
                 ranges.append((rec["lo"], rec["hi"]))
-        if not covered(ranges, lo, hi):
+        if not parts and not covered(ranges, lo, hi):  # a function read in parts: the parts covered it
             reasons.append(f"disassembly evidence does not cover all of [{lo:#x}, {hi:#x})")
     return (not reasons, reasons, checked, disputed)
 

@@ -116,6 +116,18 @@ of a small program. Each run of adjacent such functions (at most 400) becomes on
 `library` task, listed by `lib.view`, so the model's time goes to the program's own functions
 (`main.*`, its module, third-party packages). Their flow sites and switch tables are skipped too.
 
+Other toolchains get the same treatment from `libcode.py`: Rust std, libstdc++ and glibc code
+is found by symbol name, by a knowledge-base library pack (`maid kb pack`, built by `kbpack.py`
+from maid's own driver programs with the local compiler), by Rust standard-library source paths,
+by having only library callers, or by sitting unreferenced between library functions. Each
+function's reason goes into the run's meta (`library`) and onto its `lib.view` line. A stripped
+Rust probe of 573 functions gets 38 function tasks; a static C++ binary of 4,694 gets 103.
+
+With a model, a function longer than one prompt (more than 160 instructions) is read in parts
+(`chunks.py`): `chunk` tasks of at most 128 instructions each, cut at basic-block starts, each
+shown whole. The function's own task waits for them and explains the function from their
+verified notes, and its share shown is the parts' share.
+
 The coordinator is the only component that creates tasks. It seeds the triage task, reacts
 when tasks reach Done (the sweep's inventory becomes func, region and data tasks), reaps
 expired leases, adds the rollup when everything else is done, and checks coverage. When the
@@ -518,6 +530,9 @@ tests/test_memory_safety.py enforces all of this.
 | inflate.py | padding runs, cutting inflated files |
 | junk.py | clusters of generated junk functions, collapsed into one task |
 | golib.py, gopclntab.py | Go function names from the pclntab; which are runtime and standard library |
+| libcode.py | toolchain library code outside Go (Rust std, libstdc++, glibc): names, KB packs, callers |
+| kbpack.py, packs/ | `maid kb pack`: library packs built from maid's own driver programs with the local toolchain |
+| chunks.py | a function too long for one prompt split into parts at basic-block starts |
 | macho.py, coff.py | Mach-O and COFF object loaders |
 | gopclntab.py | Go function names from pclntab |
 | cfg.py, jumptables.py | basic blocks, branch conditions, switch and computed-goto tables (docs/JUMPTABLES.md) |

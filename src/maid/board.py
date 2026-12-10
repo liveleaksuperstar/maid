@@ -221,7 +221,9 @@ class Board:
                                      (row["id"], *gone))
                     left = self.con.execute("SELECT COUNT(*) FROM task_deps WHERE task_id=?", (row["id"],)).fetchone()[0]
                     members = payload.get("members")
-                    if not left and (members is None or set(members) <= set(payload["missing"])):
+                    # a function read in parts (chunks.py) still has its own code: it reads it whole
+                    if not left and "chunks" not in payload and (members is None
+                                                                 or set(members) <= set(payload["missing"])):
                         self._move_locked(row["id"], BACKLOG, BLOCKED, "coordinator", "1=1", (),
                                           {"payload": json.dumps(payload)},
                                           f"every dependency is blocked: {', '.join(map(str, gone))}")

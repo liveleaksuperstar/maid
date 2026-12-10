@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import bottomup, callgraph, flow, pin, procs, specialists, vm
+from . import bottomup, callgraph, chunks, flow, pin, procs, specialists, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -192,16 +192,25 @@ class Coordinator:
             self._enrich(task, "junk clusters", junk)
 
             def library():
-                runs = library_runs(self.binary, items, members)
-                for group in runs:  # Go runtime and std: one task per run, so model time goes to own code
+                native: dict[int, str] = {}
+                if not getattr(self.binary, "go_library", None):  # Rust std, libstdc++, glibc (libcode.py)
+                    native = native_library(self.binary, items)
+                    self.binary.library = native
+                    if native:
+                        set_meta(self.con, "library", json.dumps({f"{a:#x}": w for a, w in sorted(native.items())}))
+                runs = library_runs(self.binary, items, members, native or None)
+                what = "Go runtime and standard-library" if not native else "library"
+                for group in runs:  # toolchain library code: one task per run, so model time goes to own code
                     lo, hi = group[0]["lo"], group[-1]["hi"]
                     members.update(it["lo"] for it in group)
-                    self.board.add("library", f"{lo:#x}", lo, hi, 1, {"count": len(group), "name": f"golib_{lo:x}"})
+                    payload = {"count": len(group), "name": f"{'golib' if not native else 'lib'}_{lo:x}"}
+                    if native:
+                        payload["what"] = library_label([native[it["lo"]] for it in group])
+                    self.board.add("library", f"{lo:#x}", lo, hi, 1, payload)
                 if runs:
                     n = sum(len(g) for g in runs)
-                    self.log(f"[coordinator] {n} Go runtime and standard-library functions: {len(runs)} library "
-                             "task(s), no function task each")
-            self._enrich(task, "Go library functions", library)
+                    self.log(f"[coordinator] {n} {what} functions: {len(runs)} library task(s), no function task each")
+            self._enrich(task, "library functions", library)
             funcs = [(it["lo"], it["hi"]) for it in items if it["kind"] == "func" and it["lo"] not in members]
             edges: dict = {}
             height: dict = {}
@@ -222,6 +231,7 @@ class Coordinator:
                              f"{summary.candidates} with candidate targets only")
             self._enrich(task, "call-graph limits", limits)
             func_ids: dict[int, int] = {}
+            chunked = getattr(self.model, "name", "heuristic") != "heuristic"
             for it in items:
                 if it["kind"] == "func" and it["lo"] in members:
                     continue
@@ -230,8 +240,18 @@ class Coordinator:
                 pri = 0
                 if it["kind"] == "func":
                     pri = 10 + 2 * max(0, 15 - height.get(it["lo"], 0)) + (1 if calls_to.get(it["lo"], 0) > 1 else 0)
-                tid = self.board.add(it["kind"], it["key"], it["lo"], it["hi"], pri,
-                                     {"name": it["name"], "section": it["section"], "source": it["source"]})
+                payload = {"name": it["name"], "section": it["section"], "source": it["source"]}
+                deps: list[int] = []
+                if it["kind"] == "func" and chunked:  # too long for one prompt: read in parts (chunks.py)
+                    parts = chunks.plan(self.binary, it["lo"], it["hi"])
+                    for k, (plo, phi) in enumerate(parts, 1):
+                        deps.append(self.board.add("chunk", f"{it['lo']:#x}/{k}", plo, phi, pri + 1,
+                                                   {"name": f"sub_{it['lo']:x} part {k} of {len(parts)}",
+                                                    "func": f"{it['lo']:#x}", "func_hi": f"{it['hi']:#x}",
+                                                    "part": k, "parts": len(parts)}))
+                    if deps:
+                        payload["chunks"] = deps
+                tid = self.board.add(it["kind"], it["key"], it["lo"], it["hi"], pri, payload, deps=deps)
                 if it["kind"] == "func":
                     func_ids[it["lo"]] = tid
             self._enrich(task, "modules", lambda: self._modules(funcs, edges, func_ids))
@@ -273,9 +293,10 @@ class Coordinator:
         self.board.mark_processed(task["id"])
 
     def _in_library(self, addr: int) -> bool:
-        """addr is inside a Go runtime or standard-library function: its flows and interpreters are
-        the toolchain's, not the program's, and a library task already covers the function."""
-        lib = getattr(self.binary, "go_library", None)
+        """addr is inside toolchain library code (the Go runtime and standard library, or what
+        libcode.py found: Rust std, libstdc++, glibc): its flows and interpreters are the
+        toolchain's, not the program's, and a library task already covers the function."""
+        lib = getattr(self.binary, "go_library", None) or getattr(self.binary, "library", None)
         f = function_at(self.binary, addr) if lib else None
         return bool(f and f.lo in lib)
 
@@ -430,11 +451,37 @@ def record_usage(con, by_model: dict) -> None:
     set_meta(con, "usage", json.dumps(total))
 
 
-def library_runs(binary: Binary, items: list[dict], taken: set[int]) -> list[list[dict]]:
-    """Runs of adjacent Go runtime and standard-library functions (Binary.go_library), each at
-    most MAX_LIB long. A run never spans a function of the program's own, so a library task's
-    range covers library functions only."""
-    lib = getattr(binary, "go_library", None)
+def native_library(binary: Binary, items: list[dict]) -> dict[int, str]:
+    """The toolchain library functions of a non-Go binary (libcode.py), with why each one is;
+    empty unless there are at least libcode.MIN_GROUP of them."""
+    from . import kb, libcode
+    funcs = [(it["lo"], it["hi"], it["name"]) for it in items if it["kind"] == "func"]
+    con = kb.connect()
+    try:
+        found = libcode.find(binary, funcs, con)
+    finally:
+        if con is not None:
+            con.close()
+    return found if len(found) >= libcode.MIN_GROUP else {}
+
+
+def library_label(whys: list[str]) -> str:
+    """What a run of native library functions is, from why each was found: the library most of
+    them were matched to by name or knowledge base, else plain "library"."""
+    named: dict[str, int] = {}
+    for w in whys:
+        src, _, what = w.partition(": ")
+        if src in ("name", "kb"):
+            lib = what.split(" rustc ")[0].split(" g++ ")[0].split(" gcc ")[0].split(" (")[0].strip()
+            named[lib] = named.get(lib, 0) + 1
+    return max(named, key=lambda k: named[k]) if named else "library"
+
+
+def library_runs(binary: Binary, items: list[dict], taken: set[int], native: dict | None = None) -> list[list[dict]]:
+    """Runs of adjacent toolchain library functions (Binary.go_library, or `native` from
+    libcode.py), each at most MAX_LIB long. A run never spans a function of the program's own,
+    so a library task's range covers library functions only."""
+    lib = native if native is not None else getattr(binary, "go_library", None)
     if not lib:
         return []
     starts = sorted(lib)
@@ -442,6 +489,8 @@ def library_runs(binary: Binary, items: list[dict], taken: set[int]) -> list[lis
     def inside(a: int) -> bool:  # a start, or an entry point inside one (runtime.duffzero is called mid-way)
         if a in lib:
             return True
+        if native is not None:
+            return False
         k = bisect.bisect_right(starts, a) - 1
         return k >= 0 and a < starts[k] + binary.symbols.get(starts[k], ("", 0))[1]
     out: list[list[dict]] = []

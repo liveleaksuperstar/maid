@@ -318,9 +318,20 @@ The local knowledge base of functions maid has seen before:
 ```bash
 maid kb add /usr/lib/libz.so.1 --library zlib --lib-version 1.3.1   # every named function
 maid kb learn SAMPLE --run maid-out/maid.db                         # a finished run's verified identities
+maid kb pack                                                        # library packs: rust, cxx, c (or all)
 maid kb stats
 maid kb add ... --kb FILE                                           # another KB file
 ```
+
+`maid kb pack [rust|cxx|c|all]` compiles maid's own small driver programs with your `rustc`,
+`g++` and `gcc` (static where it can), keeping symbols, and adds every library function of each
+build: Rust std, libstdc++, glibc. In a run, functions that match a pack become `library` tasks
+(rules only) instead of function tasks, so the model reads the program's own code: a stripped
+Rust probe goes from 573 function tasks to 38, a static C++ binary from 4,694 to 103 (and its
+rules-only run from 11 minutes to 38 seconds). Library code differs between toolchain versions,
+so a pack matches binaries of your toolchain best; for others, `maid kb add` a build with
+symbols of the right version. MSVC's static runtime has no pack (no MSVC here): add an MSVC
+build with symbols. Nothing of the sample is compiled or run.
 
 The KB lives at `~/.local/share/maid/kb.sqlite` (or `$MAID_KB`). Every func task looks its
 function up; a match needs two independent views to agree (the normalised code and what the
