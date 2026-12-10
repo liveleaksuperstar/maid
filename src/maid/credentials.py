@@ -8,7 +8,8 @@ that others can read is refused, as ssh refuses a key with loose permissions.
 
 Sign-in instead of a key:
 - Anthropic: Anthropic's own CLI (`ant auth login`, a Claude Console account) stores a token that the
-  official SDK finds by itself. maid runs that command for you and never sees the token. Signing in
+  official SDK finds by itself. You run that command (maid starts no other program) and maid never
+  sees the token. Signing in
   with a Claude Free, Pro or Max subscription is not offered: Anthropic's terms do not allow third-party
   tools to use subscription sign-in.
 - OpenAI: "Sign in with ChatGPT" (chatgpt_login.py), which OpenAI documents for open-source apps

@@ -1345,6 +1345,44 @@ against the installed SDKs (anthropic 2.19, openai 3.66) over an in-memory trans
 run should be small (one function, `--provider anthropic`) to confirm the schema adaptation is
 accepted by both APIs before a whole-binary baseline.
 
+## Sign-in and the frontier comparison command (December 2026)
+
+1. **Keys in one owner-only file; the environment wins.** `maid login` saves an API key to
+   `~/.config/maid/credentials.json` (folder 0700, file 0600, atomic write, a lock for writers);
+   a file others can read is refused. Never in the repository, a run folder, a log or a report.
+2. **Sign-in only where the provider allows it.** Anthropic: a Claude Console sign-in through its own
+   `ant auth login`, which the user runs (maid starts no other program and never sees the token); Claude subscription sign-in is not built, because
+   Anthropic's terms bar third-party tools from it (February 2026). OpenAI: Sign in with ChatGPT,
+   which OpenAI documents for open-source apps that run locally
+   (developers.openai.com/siwc/token-sharing-open-source, preview).
+3. **The ChatGPT flow as documented.** Loopback callback on 127.0.0.1 (never localhost) started
+   before the browser; PKCE S256, fresh state and nonce; first sign-in registers with
+   `dynamic_agent_client` and keeps the issued client id; a persistent opaque host id (urn:uuid).
+   The ID token is verified against OpenAI's published keys (issuer, audience, expiry, nonce) and the
+   grant must include `chatgpt.tokens.use.direct`, or nothing is saved. Tokens are renewed two
+   minutes before expiry under the file lock, the record is re-read under it, and the rotated
+   refresh token is saved every time. Logout revokes at OpenAI and keeps the host id.
+4. **Requests in that flow** are streamed, unstored, without `max_output_tokens`, and an API key
+   wins when both exist. OpenAI's docs do not say whether `text.format` (strict JSON schema) works
+   there; if the flow answers 400 naming it, maid asks for JSON in words for the rest of the run
+   and schemacheck still rejects any reply that breaks the schema. Plan usage is counted as
+   `plan_calls`, with no dollar cost; a plan limit (`subscription_sharing_usage_*`) is an outage,
+   not a bad reply.
+5. **`maid frontier` runs only maid's own test programs** (the four held-out programs and combo); it
+   takes no file argument, so a sample cannot reach a hosted API through it. Arms: local, claude,
+   gpt, local+claude, local+gpt (the last two are the big-model pass over the 9B's claims).
+6. **It asks before spending.** The estimate is scaled from a measured run (combo, 9B, multi-agent:
+   7,650 prompt and 1,069 completion tokens per function, 3.1 calls per function) plus thinking
+   tokens by effort, which are a guess; shown as a 2x range. A typed `yes`, or `--yes-spend-up-to`
+   that is at least the high estimate; hosted runs stop once spending passes `--max-usd` (default
+   the high estimate). The usual remote-endpoint and big-model-pass confirmations apply, once per
+   process.
+
+Not done: no sign-in or hosted call was made (no account or key here); OpenAI's endpoints, the
+callback and the ID token check are tested against fakes and a locally signed token. The first real
+`maid login openai --chatgpt` confirms the flow; the first `maid frontier --programs combo` run
+confirms the estimate against real usage.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

@@ -23,6 +23,9 @@ from .worker import Worker
 _ALLOWED: set[str] = set()  # remote endpoints the user already allowed in this process: ask once each
 
 
+_SYNTH_ALLOWED: set[str] = set()
+
+
 def _allow_remote(flag: str, url: str | None) -> None:
     from .authority import is_local, require_user
     if url and url not in _ALLOWED and not is_local(url):
@@ -133,8 +136,10 @@ def _synth_model(args):
     if not getattr(args, "synth_endpoint", None):
         return None
     from .authority import require_user
-    require_user("big-model-pass", f"--synth-endpoint {args.synth_endpoint} --synth-model-name "
-                                   f"{args.synth_model_name or args.model_name}")
+    what = f"--synth-endpoint {args.synth_endpoint} --synth-model-name {args.synth_model_name or args.model_name}"
+    if what not in _SYNTH_ALLOWED:  # once per process, like _ALLOWED (maid frontier runs several)
+        require_user("big-model-pass", what)
+        _SYNTH_ALLOWED.add(what)
     from .hosted import make_model
     sp = getattr(args, "synth_provider", None) or "local"
     return make_model(sp, args.synth_model_name or (args.model_name if sp == getattr(args, "provider", "local")
@@ -1094,7 +1099,6 @@ def cmd_login(args) -> int:
     """Save an API key for a hosted provider, sign in with the provider's own tool, or show status."""
     import getpass
     import shutil
-    import subprocess
 
     from . import credentials
     from .credentials import ENV
@@ -1121,7 +1125,10 @@ def cmd_login(args) -> int:
                   "authentication), then run `maid login anthropic --console` again. maid never sees the token: "
                   "the Anthropic SDK finds it by itself.", file=sys.stderr)
             return 2
-        return subprocess.call(["ant", "auth", "login"])
+        # maid starts no other program (tests/test_memory_safety.py), so the user runs Anthropic's own CLI
+        print("run `ant auth login` in this terminal; the Anthropic SDK then finds the Console sign-in by "
+              "itself and maid never sees the token. Check it with `ant auth status`.")
+        return 0
     if args.chatgpt:
         if prov != "openai":
             print("maid login: --chatgpt is for openai (Sign in with ChatGPT)", file=sys.stderr)
@@ -1537,7 +1544,7 @@ def main(argv: list[str] | None = None) -> int:
     lg.add_argument("provider", nargs="?", choices=["anthropic", "openai"])
     lg.add_argument("--status", action="store_true", help="show which keys and sign-ins maid would use")
     lg.add_argument("--console", action="store_true", help="anthropic: sign in to a Claude Console account with "
-                                                           "Anthropic's own CLI (`ant auth login`) instead of a key")
+                                                           "Anthropic's own CLI (`ant auth login`, which you run) instead of a key")
     lg.add_argument("--chatgpt", action="store_true", help="openai: Sign in with ChatGPT in the browser (OpenAI's "
                                                            "flow for local open-source apps; uses your ChatGPT plan)")
     lg.add_argument("--key-stdin", action="store_true", help="read the key from standard input (scripts)")
@@ -1548,6 +1555,8 @@ def main(argv: list[str] | None = None) -> int:
     lo.add_argument("--key", action="store_true", help="openai: remove only the saved API key")
     lo.add_argument("--chatgpt", action="store_true", help="openai: remove only the ChatGPT sign-in (revoked at OpenAI)")
     lo.set_defaults(fn=cmd_logout)
+    from .frontier import add_parser as add_frontier
+    add_frontier(sub)
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 

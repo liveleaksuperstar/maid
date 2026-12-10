@@ -9,6 +9,12 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- `maid login` / `maid logout`: save an API key in a 0600 file (the environment wins), sign in to a
+  Claude Console account through `ant auth login`, or Sign in with ChatGPT (`--chatgpt`) so
+  `--provider openai` draws on a ChatGPT plan. `maid login --status` shows what maid would use.
+- `maid frontier`: the frontier baseline and the big-model pass on maid's own test programs only,
+  with a cost estimate and a typed yes (or `--yes-spend-up-to`) before anything is sent.
+
 - Hosted providers, opt-in: `--provider anthropic` (Claude, default claude-opus-5-5) or `--provider
   openai` (default gpt-6.2-astra), `--judge-provider` to judge on another provider than the author,
   `--synth-provider`, `--effort`. Keys from `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` only; a warning
