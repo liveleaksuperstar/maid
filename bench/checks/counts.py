@@ -17,7 +17,9 @@ for t in funcs:
     grades[t["grade"]] = grades.get(t["grade"], 0) + 1
 part = [round(t["shown"], 3) for t in funcs if t.get("shown") is not None and t["shown"] < 1]
 chunked = [t for t in funcs if t.get("chunks")]
-print(json.dumps({"tasks": kinds, "blocked": blocked, "func_grades": grades,
+status = (con.execute("SELECT v FROM meta WHERE k='status'").fetchone() or ["?"])[0]
+done = dict(con.execute("SELECT kind, COUNT(*) FROM tasks WHERE state='done' GROUP BY kind").fetchall())
+print(json.dumps({"status": status, "func_done": f"{done.get('func', 0)}/{kinds.get('func', 0)}", "tasks": kinds, "blocked": blocked, "func_grades": grades,
                   "funcs_shown_in_part": len(part), "lowest_share": min(part) if part else None,
                   "chunked_funcs": len(chunked),
                   "chunked_shares": [t.get("shown") for t in chunked]}))
