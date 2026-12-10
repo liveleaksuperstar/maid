@@ -390,7 +390,10 @@ Details in [CALIBRATION.md](CALIBRATION.md).
    kept (review alone: 70%), keeping 237 of review's 332 claims; at 90%, 91% clean and a third of the
    claims kept. The score's AUROC is 0.66: not yet strong enough to certify "kept claims at least 90%
    true" (claims mode), which needs about 160 kept calibration claims or a stronger score.
-3. Reason first, then JSON (`--reason-first`, off): needs a new run and a graded sample.
+3. Reason first, then JSON (`--reason-first`, off): one run per arm, graded blind. Kept truth was the same
+   (87% vs 89%), but 87% of claims were true as written against 70% (11 false claims written against 35).
+   The judge then struck true and false claims alike, so the gain was lost at the gate. A second seed pair
+   would settle whether this is writer variance.
 
 ## Iteration 6: a fixed list of roles, voting, and pseudo-C
 
@@ -498,5 +501,7 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-10 | replay on the iteration 2 bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 48/54 (89%) | 6 | 64/93 (69%) | 23/29 | 16/64 |
 | 2026-12-10 | replay on the 4B size bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-4b Q4_K_M | combo (42 functions) | 39/44 (89%) | 5 | 70/100 (70%) | 25/30 | 31/70 |
 | 2026-12-10 | replay on the 9B size bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-9b | combo (42 functions) | 63/67 (94%) | 4 | 89/100 (89%) | 7/11 | 26/89 |
+| 2026-12-10 | full run, control for reason-first (feat/calibrated-keep, blind on) | qwen3.5-4b Q4_K_M | combo (42 functions) | 57/64 (89%) | 7 | 83/118 (70%) | 28/35 | 26/83 |
+| 2026-12-10 | full run, --reason-first | qwen3.5-4b Q4_K_M | combo (42 functions) | 48/55 (87%) | 7 | 76/87 (87%) | 4/11 | 28/76 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.

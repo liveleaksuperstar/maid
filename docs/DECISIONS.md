@@ -1144,7 +1144,9 @@ docs/CALIBRATION.md.
 - **Reason first is two calls, not thinking mode.** Turning on Qwen's thinking under a grammar
   makes the server constrain or strip the thinking depending on build; a plain-text first call
   and a schema-bound conversion work the same on llama-server and maidmlx. Off by default until a
-  GPU run and graded sample measure it.
+  GPU run and graded sample measure it. Measured 2026-12-10 (one run per arm): kept truth unchanged
+  (48/55 vs 57/64), 1.3x slower, so it stays off. Claims as written were truer (87% vs 70%, p = 0.004),
+  but the judge struck them at random; a second seed pair is owed before the idea is dropped.
 - **Fixed on the way:** review overwrote symbolic-check refutations with the judge's disputes when
   both ran (`disputed = [...]` after `disputed += refuted`), so a refuted claim could drop out of the
   thread's disputed list. Review now appends.
