@@ -468,6 +468,22 @@ rule's "stalls analysis" as a timing role; both fixed). The two writer-side chan
 list's effect on what the writer says need a GPU run and a newly graded sample (see the GPU runs
 in docs/DECISIONS.md, "Purpose claims").
 
+**Held-out A/B (2026-12-10, Heather's PC, 4B, 15 self-play programs from seed 500, graded
+automatically).** Each arm adds to the role list; "pre" is main before this branch.
+
+| arm | kept claims true | all decided true | role claims kept true | false role claims kept |
+|---|---|---|---|---|
+| pre | 35/42 (83%) | 61/90 (68%) | 7/10 | 3 |
+| role list | 34/37 (92%) | 60/71 (84%) | 19/20 | 1 |
+| + votes 3 | 20/23 (87%) | - | 14/16 | 2 |
+| + pseudo-C | 26/30 (87%) | - | 9/12 | 3 |
+| + votes 3 and pseudo-C | 23/26 (88%) | 31/40 (78%) | 13/15 | 2 |
+
+The role list is the only change that helped: all the true claims struck in its arm were struck by
+the judge or critic, none by rule 8. Voting made about 40% fewer claims at three times the cost and
+kept no larger share true; pseudo-C did worst on unstripped builds. The samples are small, but
+nothing argues for turning either on: `--author-votes` stays 1 and `--decompiled` stays opt-in.
+
 ## Iteration 7: an abstaining judge (experimental, off)
 
 Over 370 hand-graded 4B claims the judge's keep or strike separated true from false only weakly
