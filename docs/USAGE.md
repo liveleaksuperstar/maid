@@ -234,6 +234,12 @@ remote, which needs a grant as usual.
 maid accuracy sheet --db run/maid.db --out claims.jsonl [--size 100] [--seed 1] [--known BANK.jsonl ...]
 maid accuracy score claims.jsonl [--label TEXT] [--json] [--log docs/ACCURACY.md --log-model M --log-binary B]
 maid accuracy replay BANK.jsonl --db RUN.db [--binary FILE] [--out FILE] [model options]
+maid accuracy compare REPLAYED.jsonl [--field kept] [--other-field replay_kept]   # two gates, same claims
+maid accuracy compare RUN-A.jsonl --other RUN-B.jsonl [--field kept]              # two graded runs
+maid accuracy signals BANK.jsonl [--signal gate --signal shortness --signal score --signal signals.probe]
+maid accuracy split BANK.jsonl --out PREFIX [--by function|program] [--test-share 0.5] [--seed 1]
+maid accuracy graders MINE.jsonl --other THEIRS.jsonl
+maid accuracy plan [--from-rate 0.85] [--to-rate 0.90] [--power 0.8] [--design-effect 1.4]
 maid accuracy calibrate REPLAYED.jsonl ... --out calibration.json [--keep-mode claims|functions]
                         [--keep-target 0.9] [--keep-confidence 0.9] [--split 40,30,30]
 ```
@@ -254,6 +260,16 @@ functions are split into fit, calibration and test shares (`--split`, default 40
 claim texts are dropped first, and the test share's numbers are printed next to what review alone
 keeps. `--split 40,60,0` writes a file to ship once the test numbers are known. See
 [CALIBRATION.md](CALIBRATION.md).
+
+`score` and `replay` also print how sure each rate is: a Wilson interval, an interval from
+resampling whole functions, the share of true claims kept, the share of functions whose kept
+claims are all true, and the rate by kind, task and claim length (`--conf 0.95`). `compare` tells
+whether a change is more than noise: on a replay's `--out` file it pairs each claim's two verdicts;
+with `--other` it compares two runs (`--other-field` when the second file's kept field has
+another name). `signals` gives the AUROC of each per-claim score and the kept truth rate at each
+share of claims kept. `split` writes calibration and test halves that share no function and no
+claim text. `graders` measures two gradings of the same claims against each other. `plan` says how
+many graded claims a target needs.
 
 `--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
 each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.

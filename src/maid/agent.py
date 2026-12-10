@@ -8,6 +8,7 @@ Rejected claims go back to the model once with the validator's errors, then are 
 from __future__ import annotations
 
 import json
+import os
 
 import re
 from dataclasses import dataclass, field
@@ -18,7 +19,7 @@ from .evidence import EvidenceStore
 from .llm import ModelError, ModelUnavailable
 from .names import ALGORITHMS
 from .tools import TOOL_SPECS, ToolError, Tools
-from .validator import CONFIDENCE, KINDS, Validator, norm
+from .validator import CONFIDENCE, KINDS, Validator, Verdict, norm
 
 SYSTEM = (
     "You are a careful reverse-engineering analyst working on one small task.\n"
@@ -299,8 +300,13 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
             v = validator.check(claim)
             if v.ok and moved:
                 v.notes.extend(moved)
+            long = None if getattr(model, "name", "") == "heuristic" else too_long(claim)
+            if v.ok and long:  # an experiment, off unless MAID_MAX_CLAIM_WORDS is set (docs/ACCURACY.md)
+                v = Verdict(False, v.claim, [long])
             if not v.ok:
                 v = _repair(ctx, model, validator, claim, v.errors)
+                if v.ok and long and too_long(v.claim):
+                    v = Verdict(False, v.claim, [too_long(v.claim)])
             if v.ok:
                 res.accepted.append(v.claim | ({"validator_notes": v.notes} if v.notes else {}))
                 ctx.notes.append(v.claim["claim"])
@@ -392,6 +398,22 @@ def _repoint(ctx: TaskContext, claim: Any) -> tuple[Any, list[str]]:
             cites.append(c | {"ev": new})
             moved.append(f"cite {i} moved from {c['ev']} to {new}, where the quote is")
     return (claim | {"cites": cites}, moved) if moved else (claim, [])
+
+
+def too_long(claim: dict) -> str | None:
+    """With MAID_MAX_CLAIM_WORDS=N set, a model claim of more than N words is sent back once to be cut
+    to one fact. Off by default. Why: in every graded run long claims are the false ones (of the
+    4B's claims of 26 words or more, 27 of 44 were true; under 18 words, 14 of 16), and a claim is
+    false when any part of it is. Only the model's claims: the rules write long, exact ones."""
+    try:
+        limit = int(os.environ.get("MAID_MAX_CLAIM_WORDS", "0"))
+    except ValueError:
+        return None
+    text = claim.get("claim") if isinstance(claim, dict) else None
+    if limit <= 0 or not isinstance(text, str) or len(text.split()) <= limit:
+        return None
+    return (f"the claim has {len(text.split())} words; state one fact in at most {limit} words, the one the quote "
+            f"shows most directly, and leave the rest for another claim")
 
 
 def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, errors: list[str]):

@@ -621,12 +621,20 @@ def cmd_accuracy(args) -> int:
         print(f"{len(rows)} claims to {args.out}; {len(rows) - todo} graded from the bank, {todo} to grade "
               f"(set \"true\" to true or false, and \"why\" for a false one)", file=sys.stderr)
         return 0
+    if args.action == "plan":
+        from . import accstats
+
+        p = accstats.plan(args.from_rate, args.to_rate, args.conf, args.power, args.design_effect)
+        print(json.dumps(p, indent=2) if args.json else accstats.plan_markdown(p))
+        return 0
     if args.action == "calibrate":
         return _calibrate(args)
     if not args.file:
         print(f"maid accuracy {args.action}: a graded FILE is required", file=sys.stderr)
         return 2
     rows = accuracy.load(args.file[0])
+    if args.action in ("compare", "graders", "signals", "split"):
+        return _accuracy_stats(args, rows)
     field = "kept"
     if args.action == "replay":
         if not args.db:
@@ -655,14 +663,100 @@ def cmd_accuracy(args) -> int:
                       f"#{r.get('n')}: {r['claim']['claim'][:90]}  [{(r.get('replay_why') or '')[:100]}]",
                       file=sys.stderr)
     s = accuracy.score(rows, field)
+    from . import accstats
+
+    stats = accstats.summary(rows, field, args.conf, seed=args.seed)
     if args.json:
-        print(json.dumps(s, indent=2))
+        print(json.dumps({**s, "intervals": stats}, indent=2))
     else:
-        print(accuracy.markdown(s, args.label or ""))
+        print(accuracy.markdown(s, args.label or "") + accstats.markdown(stats))
+    if args.action == "replay" and not args.json:
+        c = accstats.compare_paired(rows, "kept", "replay_kept", args.conf, seed=args.seed)
+        print(_paired_text(c, "the recorded gate", "today's gate"))
     if args.log:
         accuracy.append_log(args.log, accuracy.log_row(s, args.label or args.action, args.log_model or "?",
                                                        args.log_binary or "?"))
         print(f"row added to {args.log}", file=sys.stderr)
+    return 0
+
+
+def _paired_text(c: dict, a: str, b: str) -> str:
+    def iv(x):
+        return "-" if x is None else f"{100 * x[0]:+.0f} to {100 * x[1]:+.0f} points"
+
+    def pts(x):
+        return "-" if x is None else f"{100 * x:+.1f} points"
+    return (f"{b} against {a}, on the same {c['claims']} graded claims:\n"
+            f"- changes for the better: {c['good']} ({c['false_now_struck']} false now struck, {c['true_now_kept']} true "
+            f"now kept); for the worse: {c['bad']} ({c['true_now_struck']} true now struck, {c['false_now_kept']} false "
+            f"now kept); sign test p = {c['sign_p']}\n"
+            f"- kept truth rate {pts(c['kept_true_rate_diff'])} (interval {iv(c['kept_true_rate_diff_interval'])}); "
+            f"share of true claims kept {pts(c['true_kept_diff'])} (interval {iv(c['true_kept_diff_interval'])})\n")
+
+
+def _accuracy_stats(args, rows: list[dict]) -> int:
+    """compare, graders, signals and split: the uncertainty side of `maid accuracy` (accstats.py)."""
+    from . import accstats, accuracy
+
+    if args.action == "split":
+        if not args.out:
+            print("maid accuracy split: --out PREFIX is required (writes PREFIX.cal.jsonl and PREFIX.test.jsonl)",
+                  file=sys.stderr)
+            return 2
+        rows, clash = accstats.dedupe(rows)
+        cal, test = accstats.split(rows, args.test_share, args.seed, args.by)
+        accuracy.save(args.out + ".cal.jsonl", cal)
+        accuracy.save(args.out + ".test.jsonl", test)
+        print(f"{len(cal)} claims to {args.out}.cal.jsonl, {len(test)} to {args.out}.test.jsonl "
+              f"(split by {args.by}; {len(clash)} repeated claims with conflicting grades)", file=sys.stderr)
+        return 0
+    if args.action == "signals":
+        names = args.signal or ["gate", "shortness", "confidence"] + \
+            (["replay_gate"] if any("replay_kept" in r for r in rows) else []) + \
+            (["score"] if any("score" in r for r in rows) else [])
+        res = {n: accstats.signal(rows, accstats.signal_getter(n), args.conf, seed=args.seed) for n in names}
+        print(json.dumps(res, indent=2) if args.json else accstats.signals_markdown(res))
+        return 0
+    if args.action == "graders":
+        if not args.other:
+            print("maid accuracy graders: --other FILE (the second grading of the same claims) is required", file=sys.stderr)
+            return 2
+        g = accstats.graders(rows, accuracy.load(args.other))
+        if args.json:
+            print(json.dumps(g, indent=2))
+        elif not g["both_graded"]:
+            print("no claim is graded in both files")
+        else:
+            print(f"graded by both: {g['both_graded']}; agree on {g['agree']} ({100 * g['agreement']:.0f}%, "
+                  f"interval {100 * g['agreement_wilson'][0]:.0f} to {100 * g['agreement_wilson'][1]:.0f}%); "
+                  f"Cohen's kappa {g['kappa']}\n"
+                  f"both true {g['both_true']}, both false {g['both_false']}, only FILE true {g['a_true_b_false']}, "
+                  f"only --other true {g['a_false_b_true']}")
+            for d in g["disagree"]:
+                print(f"- {d['claim'][:110]}\n    FILE: {d['a']} {(d['a_why'] or '')[:90]}\n    other: {d['b']} {(d['b_why'] or '')[:90]}")
+        return 0
+    # compare
+    if args.other:
+        other = accuracy.load(args.other)
+        fa, fb = args.field or "kept", args.other_field or args.field or "kept"
+        c = accstats.compare_runs(rows, other, fa, fb, args.conf, seed=args.seed)
+        if args.json:
+            print(json.dumps(c, indent=2))
+        else:
+            iv = c["interval"]
+            print(f"kept truth rate: FILE {c['kept_true_rate_a']}, --other {c['kept_true_rate_b']}, difference "
+                  f"{c['diff']}" + ("" if iv is None else f" (interval {iv[0]:+.3f} to {iv[1]:+.3f}; --other is ahead in "
+                                    f"{100 * c['share_of_draws_b_better']:.0f}% of resamples)") +
+                  "\nThe two files hold different claims, so this is the unpaired comparison: it needs a few hundred "
+                  "graded claims per run to see a 5-point gap (`maid accuracy plan`).")
+        return 0
+    fa, fb = args.field or "kept", args.other_field or "replay_kept"
+    if not any(fb in r for r in rows):
+        print(f"maid accuracy compare: no row has \"{fb}\"; give a replay's --out file, or --other FILE for two runs",
+              file=sys.stderr)
+        return 2
+    c = accstats.compare_paired(rows, fa, fb, args.conf, seed=args.seed)
+    print(json.dumps(c, indent=2) if args.json else _paired_text(c, f'"{fa}"', f'"{fb}"'))
     return 0
 
 
@@ -1128,9 +1222,13 @@ def main(argv: list[str] | None = None) -> int:
     jb.set_defaults(fn=cmd_judgebench)
 
     ac = sub.add_parser("accuracy", help="truth rate of kept claims: sample to grade, score, replay the gate")
-    ac.add_argument("action", choices=["sheet", "score", "replay", "calibrate"],
-                    help="sheet: draw claims to grade from --db; score: rates of a graded FILE; replay: re-run "
-                         "today's validator (and, with --model openai, today's judge) on a graded FILE; "
+    ac.add_argument("action", choices=["sheet", "score", "replay", "compare", "signals", "split", "graders", "plan",
+                                       "calibrate"],
+                    help="sheet: draw claims to grade from --db; score: rates of a graded FILE, with intervals; replay: "
+                         "re-run today's validator (and, with --model openai, today's judge) on a graded FILE; compare: "
+                         "two gates on one FILE (a replay's --out), or two runs (FILE and --other); signals: how well "
+                         "each per-claim score separates true from false; split: calibration and test halves that "
+                         "share no function; graders: agreement of two gradings; plan: graded claims a target needs; "
                          "calibrate: fit the claim score and keep threshold on replayed FILEs (docs/CALIBRATION.md)")
     ac.add_argument("file", nargs="*", help="graded claims, JSON lines (score, replay: one; calibrate: several)")
     ac.add_argument("--db", help="the run's maid.db (sheet, replay)")
@@ -1144,6 +1242,20 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("--log-model", help="model for the log row, e.g. qwen3.5-4b Q4_K_M")
     ac.add_argument("--log-binary", help="binary for the log row, e.g. combo (42 functions)")
     ac.add_argument("--json", action="store_true", help="print the scores as JSON")
+    ac.add_argument("--conf", type=float, default=0.95, help="confidence level of every interval (default 0.95)")
+    ac.add_argument("--other", help="compare, graders: the second graded file")
+    ac.add_argument("--field", help="compare: the kept field of FILE (default kept)")
+    ac.add_argument("--other-field", help="compare: the second kept field (default replay_kept, or --field with --other)")
+    ac.add_argument("--signal", action="append",
+                    help="signals: a score to measure, higher meaning more likely true: gate, replay_gate, shortness, "
+                         "confidence, or a number stored on each row such as score or signals.probe (repeatable)")
+    ac.add_argument("--by", choices=["function", "program"], default="function", help="split: what stays together")
+    ac.add_argument("--test-share", type=float, default=0.5, help="split: share of functions (or programs) held out")
+    ac.add_argument("--from-rate", type=float, default=0.85, help="plan: the rate to tell apart from --to-rate")
+    ac.add_argument("--to-rate", type=float, default=0.90)
+    ac.add_argument("--power", type=float, default=0.8, help="plan: chance of seeing the gap when it is real")
+    ac.add_argument("--design-effect", type=float, default=1.4,
+                    help="plan: how much claims about one function move together (measured 1.2 to 1.6 on the banks)")
     ac.add_argument("--split", help="calibrate: shares of functions for fit,calibration,test (default 40,30,30; "
                                     "40,60,0 for a file to ship, once the test numbers are known)")
     model_opts(ac)
