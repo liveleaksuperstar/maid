@@ -519,8 +519,11 @@ The 9B (Qwen3.5-9B, 16K context) on the four held-out programs, 109 claims grade
 46 of 64 kept claims true (72%, 95% interval 60 to 81; 57 to 85 allowing for claims clustered by
 function), 66 of 109 true as written (61%); the gate struck 25 of 43 false claims and 20 of 66 true
 ones. The 4B on the same programs, triage facts left out (the 9B's sheets have none): 31 of 40 kept
-true (78%; 30 of 40 when regraded by the 9B's grader). Difference -6 points, interval -14 to +25: no
-difference can be seen. The 9B writes truer claims (61% against about 51%) but its own gate keeps
+true by its first grader (Fable). One grader (Opus) regraded all 96 of the 4B's non-triage claims so
+the two models are compared on one standard; it agreed with Fable on 92 of 96. On that one grader:
+kept true 9B 46 of 64 (72%), 4B 30 of 40 (75%, 60 to 86), difference 3 points (interval -17 to +23);
+true as written 9B 66 of 109 (61%), 4B 45 of 96 (47%); false claims struck 9B 25 of 43, 4B 41 of 51.
+The regrade knew which model wrote each claim (not blind). File: heldout-4b-opus-regraded.jsonl. The 9B writes truer claims (61% against about 51%) but its own gate keeps
 more of its false ones, and the 94% it scored on combo does not carry over to code it was not tuned
 on. Its kept mistakes are mostly invented roles ("validator", "dispatcher"), registers or arguments
 read in the wrong role, stories about the compiler's start-up stubs, and data misread (the value
@@ -531,6 +534,21 @@ struck, drawn at random) from the C source, blind to the thread's verdicts: she 
 (kappa 1.00; agreement interval 89 to 100%). She marked 9 as true or false "at the logic level",
 since register and address details cannot be checked from source; the thread's grade agreed with
 her logic-level verdict on each. Data: accuracy-owner/heather-sample/human-check.json.
+
+## Iteration 8: start-up stubs by shape, return-value checks (2026-12-10)
+
+Two kinds of mistake that reached kept claims on held-out code also have a shape code can check, so
+they are fixed by rule rather than by prompt (they were reproduced on the combo build first):
+- gcc's `frame_dummy` (only a jump to `register_tm_clones`) and `_fini` (an empty frame) reference no
+  import, so they were left to the model, which wrote stories about them ("a constructor for a
+  global object", "ensures the relocation order") on every program. `runtime.match` now knows both
+  by their exact instructions, so the model no longer writes about them.
+- `claimcheck` reads "returns K", "returns K if REG is zero", "returns K if sub_X returns 0" and
+  "returns REG": a claim is refuted when, on the paths the condition allows, the function returns
+  something else (sampled by symbolic execution), or when no path returns that register. It is
+  narrow on purpose: on 1,015 distinct combo claims it fires on none, and it catches the held-out
+  shapes "returns rdi unchanged if rsi is zero" (the guard returns 0) and "returns 0 if find returns
+  0" (it returns -1).
 
 ## Log
 
