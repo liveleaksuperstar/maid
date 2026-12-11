@@ -1,7 +1,7 @@
 {
  "date": "2026-12-10",
  "grader_a": "Opus (thread grades)",
- "grader_b": "Heather (human, from C source)",
+ "grader_b": "human (the project's maintainer, from C source)",
  "n": 30,
  "agree": 30,
  "kappa": 1.0,
@@ -10,7 +10,7 @@
   1.0
  ],
  "logic_level_only": 9,
- "note": "T*/F* = Heather's verdict at the logic level; register or address details unverified from source",
+ "note": "T*/F* = the human's verdict at the logic level; register or address details unverified from source",
  "items": [
   {
    "i": 1,
@@ -18,7 +18,7 @@
    "n": 4,
    "kept": false,
    "my_true": true,
-   "heather": "T"
+   "human": "T"
   },
   {
    "i": 2,
@@ -26,7 +26,7 @@
    "n": 15,
    "kept": true,
    "my_true": true,
-   "heather": "T*"
+   "human": "T*"
   },
   {
    "i": 3,
@@ -34,7 +34,7 @@
    "n": 27,
    "kept": false,
    "my_true": true,
-   "heather": "T"
+   "human": "T"
   },
   {
    "i": 4,
@@ -42,7 +42,7 @@
    "n": 16,
    "kept": true,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 5,
@@ -50,7 +50,7 @@
    "n": 13,
    "kept": false,
    "my_true": true,
-   "heather": "T"
+   "human": "T"
   },
   {
    "i": 6,
@@ -58,7 +58,7 @@
    "n": 28,
    "kept": true,
    "my_true": true,
-   "heather": "T*"
+   "human": "T*"
   },
   {
    "i": 7,
@@ -66,7 +66,7 @@
    "n": 18,
    "kept": true,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 8,
@@ -74,7 +74,7 @@
    "n": 20,
    "kept": true,
    "my_true": true,
-   "heather": "T*"
+   "human": "T*"
   },
   {
    "i": 9,
@@ -82,7 +82,7 @@
    "n": 2,
    "kept": true,
    "my_true": true,
-   "heather": "T*"
+   "human": "T*"
   },
   {
    "i": 10,
@@ -90,7 +90,7 @@
    "n": 19,
    "kept": true,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 11,
@@ -98,7 +98,7 @@
    "n": 21,
    "kept": false,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 12,
@@ -106,7 +106,7 @@
    "n": 23,
    "kept": true,
    "my_true": true,
-   "heather": "T*"
+   "human": "T*"
   },
   {
    "i": 13,
@@ -114,7 +114,7 @@
    "n": 11,
    "kept": true,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 14,
@@ -122,7 +122,7 @@
    "n": 12,
    "kept": true,
    "my_true": true,
-   "heather": "T"
+   "human": "T"
   },
   {
    "i": 15,
@@ -130,7 +130,7 @@
    "n": 9,
    "kept": true,
    "my_true": true,
-   "heather": "T*"
+   "human": "T*"
   },
   {
    "i": 16,
@@ -138,7 +138,7 @@
    "n": 9,
    "kept": true,
    "my_true": true,
-   "heather": "T"
+   "human": "T"
   },
   {
    "i": 17,
@@ -146,7 +146,7 @@
    "n": 19,
    "kept": true,
    "my_true": true,
-   "heather": "T"
+   "human": "T"
   },
   {
    "i": 18,
@@ -154,7 +154,7 @@
    "n": 8,
    "kept": false,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 19,
@@ -162,7 +162,7 @@
    "n": 16,
    "kept": false,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 20,
@@ -170,7 +170,7 @@
    "n": 6,
    "kept": false,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 21,
@@ -178,7 +178,7 @@
    "n": 26,
    "kept": true,
    "my_true": false,
-   "heather": "F*"
+   "human": "F*"
   },
   {
    "i": 22,
@@ -186,7 +186,7 @@
    "n": 22,
    "kept": true,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 23,
@@ -194,7 +194,7 @@
    "n": 17,
    "kept": false,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 24,
@@ -202,7 +202,7 @@
    "n": 12,
    "kept": false,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 25,
@@ -210,7 +210,7 @@
    "n": 21,
    "kept": true,
    "my_true": true,
-   "heather": "T"
+   "human": "T"
   },
   {
    "i": 26,
@@ -218,7 +218,7 @@
    "n": 1,
    "kept": false,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   },
   {
    "i": 27,
@@ -226,7 +226,7 @@
    "n": 10,
    "kept": true,
    "my_true": true,
-   "heather": "T*"
+   "human": "T*"
   },
   {
    "i": 28,
@@ -234,7 +234,7 @@
    "n": 13,
    "kept": true,
    "my_true": true,
-   "heather": "T"
+   "human": "T"
   },
   {
    "i": 29,
@@ -242,7 +242,7 @@
    "n": 3,
    "kept": true,
    "my_true": true,
-   "heather": "T*"
+   "human": "T*"
   },
   {
    "i": 30,
@@ -250,7 +250,7 @@
    "n": 10,
    "kept": true,
    "my_true": false,
-   "heather": "F"
+   "human": "F"
   }
  ]
 }

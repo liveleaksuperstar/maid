@@ -8,16 +8,17 @@
 \usepackage{microtype}
 \usepackage{enumitem}
 \usepackage{url}
-\usepackage[colorlinks=true,linkcolor=black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=blue!50!black,urlcolor=blue!50!black,
+  pdftitle={Receipts Aren't Proof},pdfauthor={}]{hyperref}
 \setlist{nosep,leftmargin=1.2em}
 
 % Every number carries a source tag that points into Appendix A.
 \newcommand{\src}[1]{\textsuperscript{\textsf{\scriptsize[#1]}}}
 \newcommand{\maid}{\textsc{maid}}
 
-\title{\textbf{Cited Is Not Correct:\\ Measuring the Truth of Evidence-Cited Claims from\\ Small Local Models in Agentic Reverse Engineering}}
-\author{Heather\\[2pt]
-{\small Technical report, December 2026}}
+\title{\textbf{Receipts Aren't Proof}\\[4pt]
+{\large Small local models, cited reverse-engineering claims,\\ and how often they turn out to be true}}
+\author{{\small Technical report, December 2026 (revised)}}
 \date{}
 
 \begin{document}
@@ -39,11 +40,12 @@ judge's keep-or-strike decision separated true from false with AUROC 0.65, not
 distinguishable from a claim's word count (0.62). Run against a single agent with
 code-only review, the multi-agent gate raised kept truth from 67\% to 82\% at about 2.5 times
 the tokens per true claim. Deterministic symbolic checks were
-narrower but exact where they applied: they refuted 18 of 95 false claims and none of 198 true
-ones. On four held-out programs raw truth fell to 45/96 (47\%) for the 4B and 66/109
+narrower and far more exact: on the banks they were built against they refuted 18 of 95 false
+claims and none of 198 true ones, though a later code review found shapes of true claim they
+did refute. On four held-out programs raw truth fell to 45/96 (47\%) for the 4B and 66/109
 (61\%) for the 9B, and the two models tied on kept truth, 30/40 (75\%) against 46/64
-(72\%), because the 9B's own judge let more false claims through. Letting the 4B reason in plain text before emitting JSON raised raw truth by 15 points
-over two seeds. The study is small and its graders are language models, checked against one
+(72\%), because the 9B's own judge let more false claims through. Letting the 4B reason in
+plain text before emitting JSON raised raw truth by 15 points over two seeds. The study is small and its graders are language models, checked against one
 human on a 30-claim sample. We present it as a measurement method with preliminary findings,
 and state plainly what would confirm or overturn them.
 \end{abstract}
@@ -79,7 +81,9 @@ against source of kept \emph{and} struck claims, intervals that resample whole f
 paired replay of gate changes on already-graded claims, and a sample-size plan.
 \item \textbf{Findings} (\S\ref{sec:results}): citation validity far exceeds truth; the
 small-model judge is a weak and costly filter; raw truth drops on held-out programs, where
-the larger model's lead in kept truth disappears; and narrow deterministic checks had no false strikes.
+the larger model's lead in kept truth disappears; and narrow deterministic checks struck no
+true claim on the banks they were measured on, which turned out not to mean they could not
+(\S\ref{sec:review}).
 \item \textbf{An account of what is not yet known} (\S\ref{sec:limits}, \S\ref{sec:future}),
 including the experiments that would confirm or overturn each finding.
 \end{itemize}
@@ -183,6 +187,9 @@ review), \emph{accounted for} (rule facts only) or \emph{unresolved}, and counts
 whose targets are not proven\src{ARCH}. On the runs below no function reached
 \emph{verified}\src{LOG}.
 
+This describes the system at the measured commit. \S\ref{sec:review} says what a later review
+changed in the gate.
+
 \textbf{Other components}, not evaluated here: jump-table recovery by path evaluation
 (528 of 528 indirect jumps resolved on a 40-build fixture matrix, against 208 for the earlier
 pattern matcher\src{JT}); confined emulation of decode loops and configuration extractors;
@@ -274,6 +281,7 @@ register detail misread (9), and purpose inflated, for example ``an exfiltration
 (7)\src{ACC}.
 
 \subsection{The judge is a weak, costly filter}
+\label{sec:judge}
 
 Pooling the four hand-graded 4B runs gives 370 distinct claims. Table~\ref{tab:auroc} ranks
 them by several scores. The gate's keep-or-strike decision reaches AUROC 0.65. Counting words
@@ -375,7 +383,7 @@ by 14 points (interval $-2$ to $+30$), close to its 19-point lead on \texttt{com
 kept truth was 72\% for the 9B and 75\% for the 4B, a difference of 3 points ($-23$ to
 $+17$)\src{HO,HO9}. The reason is the judge. Each model judges its own claims, and the 9B's
 judge struck 25 of 43 false claims where the 4B's struck 41 of 51\src{HO,HO9}. This matches
-the synthetic judge test in \S5.2, where the 9B disputed fewer true claims and also caught
+the synthetic judge test in \S\ref{sec:judge}, where the 9B disputed fewer true claims and also caught
 far fewer false ones. A better writer paired with a more lenient judge ended in the same
 place, with more claims kept (64 against 40).
 
@@ -390,7 +398,7 @@ so the reports also say less\src{HO,HO9}.
 graders agreed on 92 of 96 claims ($\kappa$ 0.92), and in all four disagreements the grader
 used here was the stricter\src{HO}. It knew which model wrote each claim.
 
-\subsection{Deterministic checks: narrow, no false strikes}
+\subsection{Deterministic checks: narrow, and clean on these banks}
 \label{sec:replay}
 
 Table~\ref{tab:det} collects the checks implemented in code. All are measured by replay.
@@ -426,6 +434,9 @@ read only fixed claim shapes. Purpose and role claims, the largest class of kept
 reach. Blind role questions, answered from imports and instructions without showing the
 checker the claim~\cite{cove}, contradicted 8 claims, all false, but 7 of those were already
 struck by another layer\src{CAL}.
+
+``None of 198'' is a count on three banks, not a property of the checks.
+\S\ref{sec:review} reports true claims they did refute once someone went looking.
 
 \subsection{Calibrated keeping}
 
@@ -529,6 +540,56 @@ learns the benchmark program. The probe therefore does not clearly beat the sign
 in hand, and the bar set in advance (an interval above 0.70 on a held-out source) was not met.
 It is not used in the gate.
 
+\section{After the Measurement: Reviewing the Gate}
+\label{sec:review}
+
+After the runs above, the gate's code was reviewed line by line and tested against fixtures
+written to break it. No model was run for this section, so it adds no truth rate for model
+claims. It is here because it changes how three statements above should be read.
+
+\textbf{Deterministic is not the same as correct.} The symbolic checker refuted true claims
+in four ways\src{REV3}. It pruned ordinary branches as if they were opaque predicates,
+because ``no sampled input made the condition true'' was taken as ``never true'': a branch on
+\texttt{(a >> 8) == 2} was dropped, and a true claim about the code behind it came back
+refuted with counter-evidence. It compared a 32-bit result at 64 bits and refuted a true
+9B claim on \texttt{combo} over a register width, which the grading rule lets pass. It read a
+negated statement as the statement, so ``never sleeps for 600 seconds'' was \emph{proved} for
+a function that calls \texttt{sleep(600)}. And ``returns its first argument'' was refuted for
+every function. Only the second of these touched a graded bank, and that bank did not exist
+when Table~\ref{tab:det} was measured. The others needed inputs the banks do not hold:
+branches of that form, negated claims, claims about returning an argument. All four are fixed; a branch is now
+pruned only with a proof. The point for the reader is that 0 of 198 was true of those claims
+and silent about the rest.
+
+\textbf{Replay after the fixes.} Re-running validator, symbolic checks and blind questions
+on the five graded \texttt{combo} banks with the recorded judge gave 228 of 254 kept claims
+true before the review's changes and 229 of 249 after (92.0\%, Wilson interval 88--95\%), with false
+claims kept falling from 26 to 20 and no true claim newly struck\src{ACC}. Six of those
+strikes come from four claim shapes written while reading these same claims, so this is
+in-sample in the plainest sense. The held-out run databases were not available to replay.
+
+\textbf{Rule claims, graded for the first time.} \S\ref{sec:limits} used to say rule-derived
+claims were assumed true. A sample of the rules' judgement claims on the four held-out
+programs was graded against source: 41 of 46 true (89\%, interval 77--95\%)\src{RUL}. The
+five false ones came from two rule bugs: a finding labelled ``Vulnerability'' on bounded
+\texttt{fgets} and \texttt{sscanf} calls, and a \texttt{sleep(30 << tries)} back-off read as
+a fixed long delay. Both are fixed. The grader was again a Claude model. Mechanical rule
+claims (what calls what, which string is referenced) were not in this sample.
+
+\textbf{Planted errors against the validator.} A mutation bench swaps one detail of a true
+rule claim (an address, a callee, a string, a name, a pairing, a count) and asks whether the
+gate still accepts it. On \texttt{combo} every address, callee, string, name and pairing
+mutant was rejected (365, 90, 46, 19 and 4); count mutants passed the validator (0 of 7
+rejected) until a case-count check was added to the symbolic checker (7 of 7)\src{DEC}.
+Running the bench over more seeds then found one more gap, a callee attributed to the wrong
+branch target, now a rule. These are planted errors in rule claims, not errors a model wrote.
+
+\textbf{What is built and unmeasured.} A judge that may answer ``not shown'' instead of
+striking; computed call arguments and return values given to the writer as evidence; judge
+disputes kept out of the ledger of refuted claims; and prompt sizes for models with more
+context than 16K tokens. Each is a switch that is off by default, because each changes what
+the writer writes or the judge decides, and that needs a graded run\src{DEC}.
+
 \section{Discussion}
 
 \textbf{Citation validity is necessary, not sufficient.} A system that reports ``every claim
@@ -536,7 +597,8 @@ is cited'' has reported the easy half. We suggest that work in this area report 
 truth on a sample that includes what the gate struck, since kept truth alone hides a gate
 that buys precision by discarding correct content.
 
-\textbf{An entailment judge of the same size as the writer shares its blind spots.} The
+\textbf{A judge that is the writer shares its blind spots.} In every run here each model
+judged its own claims. The
 checks that added information were those with access to something the model lacks: the
 program's computed values, or its import reach. This agrees with the finding that
 verification is more independent when the verifier does not see the draft~\cite{cove}, and
@@ -549,6 +611,12 @@ its judge filtered less. Had we stopped at \texttt{combo} we would have recommen
 on evidence that did not generalise. A writer and its judge have to be measured as a pair. The
 writer-side change that has so far survived a repeat is reasoning before formatting
 (\S\ref{sec:more}), and it too has only been measured on \texttt{combo}.
+
+\textbf{A check that never fired wrongly on your data has not been shown to be right.}
+The symbolic checks looked exact for as long as they were measured on the claims they were
+written from. Reading the code and writing hostile fixtures found their mistakes; another thousand
+graded claims from the same binary would not have
+(\S\ref{sec:review}).
 
 \textbf{Small samples mislead.} For two days the project's log recorded changes of a few
 points between runs of 45 to 70 kept claims as improvements. None of those differences is
@@ -576,10 +644,10 @@ naming claims in five of six disagreements\src{G2}. Eighteen of 200 grades were 
 calls; strict grading moves the 4B from 87\% to 78\%\src{ACC}. Blinding to model was
 imperfect because the 4B's long, hedged style is recognisable\src{CRIT}.
 
-\textbf{One human check.} The author graded 30 held-out 9B claims (20 kept, 10 struck) from
+\textbf{One human check.} The project's maintainer graded 30 held-out 9B claims (20 kept, 10 struck) from
 the C source and agreed with the model grader on all 30 (interval 89--100\%; $\kappa$
-1.0)\src{HUM}. This is reassuring and limited. It is one person, who is the project's author
-and not an independent reverse engineer. The model grader's verdicts were printed at the end
+1.0)\src{HUM}. This is reassuring and limited. It is one person, who runs the project
+and is not an independent reverse engineer. The model grader's verdicts were printed at the end
 of the same sheet, so blindness rested on not reading ahead. And 9 of the 30 verdicts were
 given at the level of program logic only, because register and address details cannot be
 confirmed from source\src{HUM}. Claims that are wrong only in such details are the ones this
@@ -592,10 +660,11 @@ bootstrap intervals over 30 to 50 functions, probably too narrow\src{CRIT}.
 generated-program rows of Table~\ref{tab:det} are held out, and those use planted errors,
 not model-written claims.
 
-\textbf{Rule claims ungraded.} A run accepts several hundred rule-derived claims for about a
-hundred model claims (557 accepted in total, 109 by the model, in the 4B run\src{LOG}). Rule
-claims were assumed true and not hand-graded; self-play grading found 10 false among 3,046,
-all real rule bugs\src{SP}.
+\textbf{Rule claims barely graded.} A run accepts several hundred rule-derived claims for about a
+hundred model claims (557 accepted in total, 109 by the model, in the 4B run\src{LOG}). In
+every table above they are assumed true. Self-play grading found 10 false among 3,046, all
+real rule bugs\src{SP}, and the one graded sample of the rules' judgement claims was 41 of 46
+true (\S\ref{sec:review}). The mechanical ones remain ungraded by hand.
 
 \textbf{Few baselines.} The only baseline is \maid{}'s own single-agent mode. We have not run
 a frontier model through the same pipeline, another agentic system on the same binary, or a
@@ -607,8 +676,10 @@ against injected reasoning, and we have not tested one.
 
 \textbf{Known gate weaknesses.} An independent review found that a judge returning no verdict
 kept the claim, and that the role rule could be satisfied by incidental instructions such as
-\texttt{xor eax,eax}\src{REV}. Both were fixed after the measured commit; the numbers here predate
-the fixes.
+\texttt{xor eax,eax}\src{REV}. A third review found the symbolic checker refuting true claims
+and the validator grounding numbers and algorithm names too easily (\S\ref{sec:review}). All
+were fixed after the measured commit. The numbers in \S\ref{sec:results} predate the fixes,
+and the fixes have not been measured on held-out model claims.
 
 \section{Future Work}
 \label{sec:future}
@@ -619,7 +690,10 @@ graded result when this report was written. Each is stated with what would count
 \begin{itemize}
 \item \textbf{More held-out code.} Real stripped open-source binaries, and repeated runs on
 the held-out programs graded blind to model, since four small programs give a rate to
-within about ten points. A 9B writer with a 4B judge is an obvious pairing to try.
+within about ten points. A 9B writer with a 4B judge is an obvious pairing to try, and so
+is a judge that abstains when the evidence does not settle a claim.
+\item \textbf{The gate on held-out claims.} Replay the reviewed gate (\S\ref{sec:review}) on
+the held-out runs. If it strikes true claims the old gate kept, that is a finding.
 \item \textbf{Writer-side changes.} A fixed list of roles with required evidence, author
 self-consistency voting, and decompiler pseudo-C as input. These change what is written, so
 each needs a fresh graded run. Reasoning before JSON (\S\ref{sec:more}) should be tested on
@@ -640,7 +714,8 @@ Requiring citations made a small model's reverse-engineering claims checkable, b
 make them true: three in ten of the 4B's validly cited claims were false. An LLM judge of
 the same size recovered some precision at the price of nearly half the true content, and
 carried little more information than claim length. Checks that compute from the binary were
-exact but narrow. On the benchmark the system was developed against, a larger writer looked
+narrow, and exact on the claims they were built from; a review then found true claims they
+refuted, which no amount of in-sample grading had shown. On the benchmark the system was developed against, a larger writer looked
 like the strongest lever; on held-out programs the writers were right only 47 and 61\% of
 the time, and the two models' reports were equally accurate because the larger model's judge
 was more lenient. Letting the writer reason before it formats
@@ -651,8 +726,8 @@ seen, and count what the gate throws away.
 
 \section*{Disclosure of AI Assistance}
 \maid{} and this draft were written largely by Claude models (Anthropic) working under the
-direction of the author, who set the goals and constraints and approved each line of
-work. All grading reported here was done by Claude models, as \S\ref{sec:limits} discusses.
+direction of the project's maintainer, who set the goals and constraints and approved each
+line of work. All grading reported here was done by Claude models, as \S\ref{sec:limits} discusses.
 
 \section*{Availability}
 Source, graded claim banks, run databases and the scripts that print every number in this
@@ -689,7 +764,9 @@ Appendix~A maps each number to the file it comes from.
 \section{Source of Every Number}
 Paths are relative to the \maid{} repository at main \texttt{5d0069b}. Files under
 \path{docs/paper/data/} are copies of run logs and notes kept with this report. The model runs
-were made at commit \texttt{2fccb41}.
+were made at commit \texttt{2fccb41}. The sources tagged REV3, RUL and DEC, and the last two
+sections of ACC, are on the branch \texttt{feat/limits-settings} (\texttt{80b0c7d}), which
+had not yet been merged into main when this revision was written.
 
 \begin{description}[leftmargin=3.2em,style=nextline,font=\sffamily\small]\small
 \item[ACC] \path{docs/ACCURACY.md}: method, baseline, judge replays, AUROC table, 4B/9B section, log.
@@ -706,11 +783,14 @@ were made at commit \texttt{2fccb41}.
 \item[RF] \path{docs/paper/data/calib-control-graded.jsonl}, \path{calib-reason-graded.jsonl}, the seed-2 pair \path{calib2-control-graded.jsonl} and \path{calib2-reason-graded.jsonl}, and \path{words25-graded.jsonl}, scored for this report with \texttt{maid accuracy score} and \texttt{compare}; the raw-truth interval is a 10,000-draw bootstrap over functions computed for this report; wall time from \path{calib-control-eval.log} and \path{calib-reason-eval.log}.
 \item[HO] \path{docs/paper/data/heldout-4b-opus-regraded.jsonl} (96 non-triage claims, one grader, with the first grader's verdict in \texttt{fable\_true}) and, for the figure with triage claims, \path{heldout-4b-{beacon,kvstore,rle,tok}-graded.jsonl}; counts and intervals computed for this report (10,000-draw bootstrap over functions); function counts and status from the four \path{heldout-4b-*-eval.log} files.
 \item[HO9] \path{docs/paper/data/heldout-9b-{beacon,kvstore,rle,tok}-graded.jsonl} and the four \path{heldout-9b-*-eval.log} files; computed as for HO.
-\item[HUM] \path{docs/paper/data/human-check.json} and the sheet \path{heather-30-claims.md}.
+\item[HUM] \path{docs/paper/data/human-check.json} and the sheet \path{human-30-claims.md}.
 \item[PR] \path{docs/paper/data/probe-run.json} and \path{probe-run-pca.json}.
 \item[SP] \path{docs/SELFPLAY.md}.
 \item[JT] \path{docs/JUMPTABLES.md}, Measured.
 \item[REV] \path{docs/REVIEW-2.md}.
+\item[REV3] \path{docs/REVIEW-3.md}: findings F1, F3, F4 and F14, each with the fixture that reproduces it.
+\item[RUL] \path{docs/paper/data/heldout-rules-graded.jsonl}; summarised in ACC, ``After the third review''.
+\item[DEC] \path{docs/DECISIONS.md}, ``Accuracy work after the third review'': the mutation bench counts and the switches that are off by default.
 \item[ARCH] \path{docs/ARCHITECTURE.md}.
 \item[R] \texttt{wc -l} over \path{src/**/*.py}.
 \end{description}
