@@ -1,0 +1,244 @@
+{"id": 1, "true": false, "borderline": false, "logic_only": true, "why": "rbp is the output buffer, not a file pointer"}
+{"id": 2, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 3, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 4, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 5, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 6, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 7, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 8, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 9, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 10, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 11, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 12, "true": false, "borderline": false, "logic_only": false, "why": "sub_1242 is find(): hash-table lookup/insert, not a string filter utility"}
+{"id": 13, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 14, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 15, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 16, "true": false, "borderline": false, "logic_only": true, "why": "sub_12bf parses the port (atoi*10+3), it does not open/acquire a handle"}
+{"id": 17, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 18, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 19, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 20, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 21, "true": false, "borderline": false, "logic_only": false, "why": "sub_1201 is total(): sum of value*(hits+1) over used slots, not a byte-offset checksum"}
+{"id": 22, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 23, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 24, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 25, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 26, "true": false, "borderline": false, "logic_only": true, "why": "returns 0 (rsi) when divisor is 0, not rdi; and this is the remainder helper"}
+{"id": 27, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 28, "true": false, "borderline": false, "logic_only": true, "why": "rsi is the length n, not an input pointer"}
+{"id": 29, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 30, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 31, "true": true, "borderline": true, "logic_only": true, "why": "0x11a0 is the early-ret of __do_global_dtors_aux, not a deregister_tm_clones stub; the main claim holds"}
+{"id": 32, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 33, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 34, "true": false, "borderline": false, "logic_only": false, "why": "eval calls the tokenizer every step and apply for operators; not a two-way router"}
+{"id": 35, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 36, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 37, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 38, "true": false, "borderline": true, "logic_only": false, "why": "sub_1296 is the tokenizer next(), not a string validator/classifier"}
+{"id": 39, "true": false, "borderline": false, "logic_only": false, "why": "strchr picks token kind 1 (op) or 3 (bad); returns next pointer, not 1/0"}
+{"id": 40, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 41, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 42, "true": false, "borderline": false, "logic_only": false, "why": "-4 is the stack-overflow error (depth==32), not success/decryption"}
+{"id": 43, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 44, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 45, "true": false, "borderline": true, "logic_only": false, "why": "sub_11a8 is the modulo handler, not division"}
+{"id": 46, "true": false, "borderline": false, "logic_only": true, "why": "operator table is at 0x3d80 indexed by match index; 0x4080 is the value stack"}
+{"id": 47, "true": false, "borderline": false, "logic_only": false, "why": "garbled: it keeps two mod-255 sums (Fletcher-16); 'subtracting the lower byte' is wrong"}
+{"id": 48, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 49, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 50, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 51, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 52, "true": false, "borderline": false, "logic_only": false, "why": "checks digits only (isdigit); it is a tokenizer, not an alphanumeric validator"}
+{"id": 53, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 54, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 55, "true": false, "borderline": false, "logic_only": false, "why": "sub_1200 is rle_pack (run-length encoder), not a pattern matcher/validator"}
+{"id": 56, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 57, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 58, "true": false, "borderline": false, "logic_only": false, "why": "sub_1313 is get(key,fallback) on the hash table, not a list validator"}
+{"id": 59, "true": false, "borderline": false, "logic_only": false, "why": "find() returns the matching slot or inserts; it does not count matches"}
+{"id": 60, "true": false, "borderline": false, "logic_only": false, "why": "sub_12ee is put(): returns 0/-1 after storing the value, not a list validator"}
+{"id": 61, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 62, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 63, "true": false, "borderline": false, "logic_only": false, "why": "sub_11f0 is frame_dummy calling register_tm_clones; nothing to do with relocation order"}
+{"id": 64, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 65, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 66, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 67, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 68, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 69, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 70, "true": false, "borderline": false, "logic_only": true, "why": "divides rdi (rdx:rax) by rsi; rdx (remainder) is moved to rsi"}
+{"id": 71, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 72, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 73, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 74, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 75, "true": true, "borderline": true, "logic_only": true, "why": "sub_11a0 is __do_global_dtors_aux, not deregister/register_tm_clones; early-exit ret is right"}
+{"id": 76, "true": true, "borderline": true, "logic_only": true, "why": "total() is a value*(hits+1) sum; calling it a usage statistic is loose"}
+{"id": 77, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 78, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 79, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 80, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 81, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 82, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 83, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 84, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 85, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 86, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 87, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 88, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 89, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 90, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 91, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 92, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 93, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 94, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 95, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 96, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 97, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 98, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 99, "true": false, "borderline": false, "logic_only": false, "why": "sleep is retry backoff (30/60/120) after failed check-in, not an anti-analysis delay"}
+{"id": 100, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 101, "true": false, "borderline": false, "logic_only": false, "why": "USER is only an identifier sent in the HELLO line, not validated"}
+{"id": 102, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 103, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 104, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 105, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 106, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 107, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 108, "true": false, "borderline": false, "logic_only": false, "why": "kind 0 means a number token, not 'no alphanumeric/operator characters'"}
+{"id": 109, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 110, "true": false, "borderline": false, "logic_only": false, "why": "set line parses a string key and one long, not two integers"}
+{"id": 111, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 112, "true": false, "borderline": false, "logic_only": false, "why": "apply operator on value stack; function table is at 0x3d80, not 0x4080"}
+{"id": 113, "true": true, "borderline": true, "logic_only": true, "why": "vague: accumulates from the bytes at rdi (Fletcher sums)"}
+{"id": 114, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 115, "true": true, "borderline": true, "logic_only": false, "why": "LD_PRELOAD check targets hooking/analysis, not debuggers; 'controlled environment' fits"}
+{"id": 116, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 117, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 118, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 119, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 120, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 121, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 122, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 123, "true": false, "borderline": false, "logic_only": true, "why": "unroll returns void; mov eax,0 is the loop index"}
+{"id": 124, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 125, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 126, "true": false, "borderline": true, "logic_only": false, "why": "sub_1210 is the config decoder, not an anti-analysis check; main also parses, connects and retries"}
+{"id": 127, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 128, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 129, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 130, "true": true, "borderline": true, "logic_only": true, "why": "sub_1100 passes it to __libc_start_main rather than calling it; main is right"}
+{"id": 131, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 132, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 133, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 134, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 135, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 136, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 137, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 138, "true": false, "borderline": false, "logic_only": false, "why": "sub_1242 is a hash-table lookup/insert, not a string filter"}
+{"id": 139, "true": false, "borderline": false, "logic_only": false, "why": "returns atoi(after colon)*10+3, not the address of the colon"}
+{"id": 140, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 141, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 142, "true": false, "borderline": true, "logic_only": false, "why": "stack protector reflects compile flags, not a 'protected environment'"}
+{"id": 143, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 144, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 145, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 146, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 147, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 148, "true": false, "borderline": false, "logic_only": true, "why": "operands reversed: it multiplies value [rax] by (hits [rax+8] + 1)"}
+{"id": 149, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 150, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 151, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 152, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 153, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 154, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 155, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 156, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 157, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 158, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 159, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 160, "true": false, "borderline": false, "logic_only": false, "why": "strncmp compares against \"sum\"/\"quit\"; parsed ints are not used for comparison"}
+{"id": 161, "true": true, "borderline": true, "logic_only": true, "why": "reads up to 64K; sub_1280 only on the non-'p' path"}
+{"id": 162, "true": false, "borderline": false, "logic_only": false, "why": "returns 0 when divisor is 0, not rdi"}
+{"id": 163, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 164, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 165, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 166, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 167, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 168, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 169, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 170, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 171, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 172, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 173, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 174, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 175, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 176, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 177, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 178, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 179, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 180, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 181, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 182, "true": false, "borderline": false, "logic_only": false, "why": "checks isdigit only; kind 0 is number; not an alphanumeric check"}
+{"id": 183, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 184, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 185, "true": false, "borderline": false, "logic_only": false, "why": "SSE stores are the inlined memset of the output; it is an RLE decoder, not block processing of input/compression"}
+{"id": 186, "true": true, "borderline": true, "logic_only": true, "why": "returns its 2nd argument (fallback), loosely called 'original input'"}
+{"id": 187, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 188, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 189, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 190, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 191, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 192, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 193, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 194, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 195, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 196, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 197, "true": true, "borderline": true, "logic_only": true, "why": "0x1522 is the sleep block start, not a jump; patching idea is otherwise sound"}
+{"id": 198, "true": false, "borderline": true, "logic_only": false, "why": "sub_1170 is frame_dummy from gcc's C CRT, not C++ constructors"}
+{"id": 199, "true": false, "borderline": false, "logic_only": false, "why": "sub_1170 is frame_dummy jumping to register_tm_clones, not a global object constructor"}
+{"id": 200, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 201, "true": false, "borderline": false, "logic_only": false, "why": "strncmp prefixes are \"sum\" (3) and \"quit\" (4), not set/get"}
+{"id": 202, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 203, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 204, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 205, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 206, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 207, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 208, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 209, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 210, "true": false, "borderline": false, "logic_only": true, "why": "2nd argument is the read length, not a file pointer"}
+{"id": 211, "true": true, "borderline": false, "logic_only": true, "why": ""}
+{"id": 212, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 213, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 214, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 215, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 216, "true": false, "borderline": false, "logic_only": false, "why": "returns atoi*10+3, not *5"}
+{"id": 217, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 218, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 219, "true": true, "borderline": true, "logic_only": true, "why": "reads up to 64K; sub_1280 only on the non-'p' path"}
+{"id": 220, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 221, "true": false, "borderline": false, "logic_only": false, "why": "strdup/insert happens on an empty slot with create=1, not when a match is found"}
+{"id": 222, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 223, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 224, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 225, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 226, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 227, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 228, "true": false, "borderline": false, "logic_only": false, "why": "returns -1 when find returns NULL, and stores the value (2nd arg) not the pointer"}
+{"id": 229, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 230, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 231, "true": true, "borderline": true, "logic_only": true, "why": "describes the inlined memset of the output, loosely worded"}
+{"id": 232, "true": false, "borderline": false, "logic_only": false, "why": "shr 26 happens once after the loop, not per iteration"}
+{"id": 233, "true": true, "borderline": true, "logic_only": false, "why": "omits that uname failure also returns 1"}
+{"id": 234, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 235, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 236, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 237, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 238, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 239, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 240, "true": false, "borderline": false, "logic_only": true, "why": "0x4080 is the value stack, not a function-pointer table"}
+{"id": 241, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 242, "true": true, "borderline": false, "logic_only": false, "why": ""}
+{"id": 243, "true": false, "borderline": false, "logic_only": false, "why": "\"store full\" is printed only when put() fails, not on every set line"}
+{"id": 244, "true": true, "borderline": false, "logic_only": true, "why": ""}
