@@ -47,7 +47,7 @@ def make(out: str, tied: bool = False, layers: int = 8, hidden: int = 64, vocab:
                          num_attention_heads=4, num_key_value_heads=2, head_dim=16, vocab_size=n,
                          layer_types=types, full_attention_interval=4, linear_num_key_heads=2,
                          linear_num_value_heads=4, linear_key_head_dim=16, linear_value_head_dim=16,
-                         linear_conv_kernel_dim=4, tie_word_embeddings=tied, max_position_embeddings=4096,
+                         linear_conv_kernel_dim=4, tie_word_embeddings=tied, max_position_embeddings=65536,
                          rope_parameters={"mrope_interleaved": True, "mrope_section": [1, 1, 0],
                                           "rope_type": "default", "rope_theta": 10000000,
                                           "partial_rotary_factor": 0.25}),

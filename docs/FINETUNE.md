@@ -10,6 +10,32 @@ produces thousands of such claims graded without a person. This folder turns the
 fine-tune that runs on one 8 GB card, and measures it on the hand-graded banks, which it
 never trains on.
 
+## Your own model
+
+Anyone can fine-tune their own local model with maid; nothing here needs our data. One command goes
+from nothing to a tuned GGUF that `maid serve` loads, measured against the untuned one:
+
+```bash
+pip install -e .            # maid itself, then the training packages (step 0 below)
+bench/finetune/train-own.sh Qwen/Qwen3.5-4B ~/my-model --llama-cpp ~/llama.cpp --programs 120 \
+    [--sources my-projects.json] [-- --kinds judge --max-len 4096]
+maid serve ~/my-model/gguf/qwen3.5-4b-maid-Q4_K_M.gguf
+```
+
+It converts the base model to a GGUF, generates `--programs` self-play programs with answer keys,
+fetches and builds your own projects (`--sources`, recipes in `bench/corpus/sources.json`'s format;
+CORPUS.md, "Your own projects"), lets the untuned model analyse every build with recording on,
+grades its claims, builds the data (`data.py`), trains, exports the tuned GGUF next to the control,
+and judges both on the held-out programs (`compare.md`). Every step resumes. Any Hugging Face causal
+LM works ("Another base model"); arguments after `--` go to `train.py`, so the low-memory settings
+below apply. Graded programs need source: a binary with no source has no answer key, so it can be
+analysed but not trained on.
+
+Everything lands in the output folder, which the script refuses to put inside a git work tree.
+`.gitignore` covers weights, adapters and fine-tuning folders, and `tests/test_no_training_files.py`
+fails if any are tracked: maid ships the tools, never a trained model or its data. Ours stay on
+the machine that made them, and so do yours.
+
 ## What is trained
 
 | Role | Example | Target | Why it is safe to learn |
@@ -74,7 +100,8 @@ If the 9B cannot fit at a useful length, the fallbacks are: the 4B on the PC (sa
 
 ## Steps
 
-All GPU steps run on Heather's PC through the build thread's queue.
+The steps `train-own.sh` runs, one by one, as we ran them for the 9B (on our PC, through its job
+queue). Its malware pool is ours and local: its recipes are in a gitignored `sources.local.json`.
 
 ```bash
 # 0. software (once): PyTorch for the ROCm version installed on the PC (AMD's "Install PyTorch for

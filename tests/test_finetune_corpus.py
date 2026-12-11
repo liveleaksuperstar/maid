@@ -111,6 +111,7 @@ def test_inflation_follows_the_recipes_capabilities(key):
 
 
 def test_recipes_are_pinned_and_split_units_are_named():
+    """Tracked recipes plus, on the analysis PC, the local malware-pool ones (sources.local.json)."""
     xs = corpus.load_sources()
     assert len({x["name"] for x in xs}) == len(xs)
     for x in xs:
@@ -118,8 +119,28 @@ def test_recipes_are_pinned_and_split_units_are_named():
         assert x["lang"] in ("c", "cxx", "go", "rust")
         if x["pool"] == "malware":
             assert x.get("caps"), x["name"]
-    assert any(x.get("holdout") for x in xs if x["pool"] == "malware")
+    if os.path.exists(corpus.LOCAL_SOURCES):
+        assert any(x.get("holdout") for x in xs if x["pool"] == "malware")
     assert any(x.get("holdout") for x in xs if x["pool"] == "opensource")
+
+
+def test_malware_recipes_are_not_tracked():
+    """Our malware-pool recipes stay on the analysis PC (sources.local.json, gitignored)."""
+    with open(corpus.SOURCES) as f:
+        assert all(x["pool"] != "malware" for x in json.load(f)["sources"])
+
+
+def test_users_add_their_own_recipes(tmp_path, monkeypatch):
+    """corpus.py --sources FILE adds a user's own projects; a local file overrides by name."""
+    mine = {"name": "mytool", "group": "mytool", "pool": "opensource", "lang": "c", "license": "MIT",
+            "git": "https://example.org/me/mytool", "rev": "a" * 40, "programs": [{"name": "mytool"}]}
+    f = tmp_path / "mine.json"
+    f.write_text(json.dumps({"sources": [mine, dict(mine, name="lua", group="lua2")]}))
+    monkeypatch.setattr(corpus, "LOCAL_SOURCES", str(tmp_path / "absent.json"))
+    xs = {x["name"]: x for x in corpus.load_sources(files=[str(f)])}
+    assert xs["mytool"]["git"] == mine["git"] and xs["lua"]["group"] == "lua2"
+    assert "_from" not in xs["mytool"]
+    assert len(corpus.load_sources(only="mytool", files=[str(f)])) == 1
 
 
 def test_build_configurations_are_stable_and_distinct():
@@ -130,9 +151,14 @@ def test_build_configurations_are_stable_and_distinct():
 
 
 def test_malware_needs_consent_and_a_private_folder(tmp_path, monkeypatch):
+    stub = tmp_path / "stub.json"   # a made-up malware-pool recipe: the real ones are not tracked
+    stub.write_text(json.dumps({"sources": [{"name": "stub", "group": "stub", "pool": "malware", "lang": "c",
+                                             "git": "https://example.org/x/stub", "rev": "0" * 40}]}))
+
     class A:
         pool, only, malware_ok = "malware", None, False
         src = str(tmp_path / "src")
+        sources = [str(stub)]
     assert corpus.cmd_fetch(A()) == 2 and not (tmp_path / "src").exists()
     (tmp_path / "repo" / ".git").mkdir(parents=True)
     assert "git work tree" in corpus.unsafe_place(str(tmp_path / "repo" / "corpus"))
@@ -303,6 +329,7 @@ def test_held_out_programs_never_enter_training(tmp_path, monkeypatch):
     src.write_text(json.dumps({"sources": [{"name": "spice", "group": "spice", "pool": "opensource",
                                             "git": "https://git.code.sf.net/p/ngspice/ngspice"}]}))
     monkeypatch.setattr(corpus, "SOURCES", str(src))
+    monkeypatch.setattr(corpus, "LOCAL_SOURCES", str(tmp_path / "absent.json"))
     with pytest.raises(SystemExit, match="ngspice"):
         corpus.load_sources()
     data = _mod("ft_data3", "bench/finetune/data.py")

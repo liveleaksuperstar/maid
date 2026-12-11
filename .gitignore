@@ -12,3 +12,27 @@ maid-bench/
 bench/heldout/build/
 build/
 bench/diverse/build/
+
+# Fine-tuning output stays on the machine that made it, never in git or a release (docs/FINETUNE.md,
+# "Your own model"); tests/test_no_training_files.py fails if any of it is tracked.
+*.safetensors
+*.gguf
+*.gguf.part
+*.ckpt
+*.pt
+*.pth
+*.onnx
+adapter_config.json
+adapter_model.*
+train.jsonl
+test.jsonl
+train_log.jsonl
+trainer_state.json
+ft-data/
+ft-run/
+ft-gguf/
+ft-eval/
+ft9b-*/
+ft4b-*/
+train-own/
+bench/corpus/sources.local.json

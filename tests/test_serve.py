@@ -40,11 +40,20 @@ def test_second_model_in_ram_is_refused_by_default(tmp_path):
 
 def test_capped_runs_in_a_scope_with_no_swap(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/systemd-run")
+    monkeypatch.setattr("maid.serve.user_scopes", lambda: True)
     cmd = capped(["llama-server"], 3 * GiB, "maid-llama-8081")
     assert cmd[:4] == ["systemd-run", "--user", "--scope", "--quiet"]
     assert f"MemoryMax={3 * GiB}" in cmd and "MemorySwapMax=0" in cmd and cmd[-1] == "llama-server"
     monkeypatch.setattr("shutil.which", lambda n: None)
     assert capped(["llama-server"], GiB, "x") == ["llama-server"]  # macOS: no systemd, budget only
+
+
+def test_no_user_manager_means_supervision(monkeypatch):
+    """systemd-run present but no user bus (a container, ssh without lingering): run directly, so
+    serve() caps by supervising the process instead of failing to start."""
+    monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/systemd-run")
+    monkeypatch.setattr("maid.serve.user_scopes", lambda: False)
+    assert capped(["llama-server"], GiB, "x") == ["llama-server"]
 
 
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
