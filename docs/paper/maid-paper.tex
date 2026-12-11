@@ -4,6 +4,7 @@
 \usepackage{lmodern}
 \usepackage[margin=0.8in]{geometry}
 \usepackage{booktabs}
+\usepackage{graphicx}
 \usepackage{xcolor}
 \usepackage{microtype}
 \usepackage{enumitem}
@@ -244,12 +245,21 @@ to what the author writes, and replays on banks that informed the change are in-
 
 \subsection{Valid citations, untrue claims}
 
-Table~\ref{tab:main} gives the headline measurement. Citation validity, the share of all
+Table~\ref{tab:main} and Figure~\ref{fig:cited} give the headline measurement. Citation validity, the share of all
 accepted claims whose citations check out, was 0.981 for the 4B run and 0.973 for the 9B run;
 for model-written claims alone, quote validity was 0.908 and 0.886\src{LOG}. Raw truth was
 70/100 and 89/100\src{BANK}. Every claim counted here had already passed the validator: it
 cited real records, quoted real lines, and named only addresses and symbols present in its
 evidence. Thirty of the 4B's hundred were nonetheless false.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/cited-vs-true}
+\caption{Nearly every claim is validly cited; far fewer are true. One run per model on
+\texttt{combo}\src{BANK,LOG}. The line on the last pair is the 95\% interval of
+Table~\ref{tab:main}.}
+\label{fig:cited}
+\end{figure}
 
 \begin{table}[t]
 \centering\small
@@ -283,30 +293,22 @@ register detail misread (9), and purpose inflated, for example ``an exfiltration
 \subsection{The judge is a weak, costly filter}
 \label{sec:judge}
 
-Pooling the four hand-graded 4B runs gives 370 distinct claims. Table~\ref{tab:auroc} ranks
+Pooling the four hand-graded 4B runs gives 370 distinct claims. Figure~\ref{fig:auroc} ranks
 them by several scores. The gate's keep-or-strike decision reaches AUROC 0.65. Counting words
 reaches 0.62 with an overlapping interval. The writer's stated confidence is near chance. A
 claim the judge struck was true 96 times in 181 (53\%), in a population that is 66\%
 true\src{ACC}.
 
-\begin{table}[t]
-\centering\small
-\begin{tabular}{@{}lcc@{}}
-\toprule
-Score & AUROC & 95\% interval \\
-\midrule
-Gate decision (judge and critic) & 0.65 & 0.60--0.70 \\
-Shortness (fewer words)          & 0.62 & 0.53--0.70 \\
-Writer's stated confidence       & 0.53 & 0.48--0.58 \\
-Gate and shortness combined      & 0.70 & 0.63--0.77 \\
-\bottomrule
-\end{tabular}
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/auroc}
 \caption{How well each score ranks true above false on 370 distinct hand-graded 4B claims
-from four runs on \texttt{combo}\src{ACC}.}
-\label{tab:auroc}
-\end{table}
+from four runs on \texttt{combo}\src{ACC}. *The probe of \S\ref{sec:more} is a different
+measurement: trained on self-play claims and tested on 368 of these claims\src{PR}.}
+\label{fig:auroc}
+\end{figure}
 
-The cost shows in Table~\ref{tab:main}: for the 4B, the gate removed 24 of 30 false claims
+The cost shows in Table~\ref{tab:main} and Figure~\ref{fig:gate}: for the 4B, the gate removed 24 of 30 false claims
 and 31 of 70 true ones. The judge's stated reasons for striking true claims were its own
 misreadings (for example calling \texttt{lea eax,[rdi+rsi]} ``an address, not a sum'') and
 objections that the evidence ``does not explicitly state'' a fair summary\src{ACC}.
@@ -316,6 +318,15 @@ not help: claims behind both kinds were true about half the time (35/62 and
 claims but disputed 29 of 100 true ones; the 9B disputed 7 and caught 40\src{ACC}. Taking two
 judge votes and striking only on agreement reduced true claims struck (20/72 to 7/72 on one
 bank) but lowered kept truth on both banks tested\src{ACC}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/gate-split}
+\caption{What the gate did with each run's sampled claims. Solid is what the report keeps;
+hatched is what it strikes. The held-out rows are the totals of
+Table~\ref{tab:heldout}\src{BANK,HO,HO9}.}
+\label{fig:gate}
+\end{figure}
 
 Three cautions apply. The comparison with word count is ``not shown to be better'', not
 ``equal''. AUROC flatters a ranking over a binary verdict. And the length effect is partly
@@ -339,7 +350,7 @@ Everything above concerns \texttt{combo}, whose sources shaped the rules and pro
 small programs that nothing was tuned on (a hash-table store, a run-length coder, a
 loader-like beacon and a postfix calculator; 58 functions in total\src{HO}) were run once
 with each model at the same settings. One grader graded every sampled claim of both models,
-knowing which model wrote it (Table~\ref{tab:heldout}). Triage claims, which state the file
+knowing which model wrote it (Table~\ref{tab:heldout}, Figure~\ref{fig:heldout}). Triage claims, which state the file
 format, entry point, entropy and imports, are left out of this comparison: the 4B sample
 had ten and the 9B sample none.
 
@@ -372,6 +383,16 @@ grader for both\src{HO,HO9}. The last rows repeat Table~\ref{tab:main}\src{BANK}
 (95\%) resample functions across the four programs.}
 \label{tab:heldout}
 \end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/heldout-drop}
+\caption{From the benchmark to held-out programs. Raw truth falls for both models; kept
+truth ends in a tie. Thin lines are the 95\% intervals of Tables~\ref{tab:main}
+and~\ref{tab:heldout}; the report gives none for raw truth on
+\texttt{combo}\src{BANK,HO,HO9}.}
+\label{fig:heldout}
+\end{figure}
 
 \textbf{The writer is worse on unseen code.} Raw truth fell from 70\% to 47\% for the 4B and
 from 89\% to 61\% for the 9B. On code it was not tuned for, the 4B was wrong more often than
