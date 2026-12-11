@@ -7,6 +7,18 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## [Unreleased]
 
+### Documentation
+
+- README rewritten to be read top-down: what maid does in four steps, an annotated excerpt of a
+  real report on a held-out program with each model claim's grade, and the raw model against the
+  gated report on the four held-out programs (61% against 72% true, with intervals).
+  A section near the top points to `train-own.sh` for tuning your own model on its mistakes,
+  with a marked place for the measured tuned-against-untuned gain, which is not measured yet.
+- "Safe by construction" replaced with a Security and risk section: memory-safe parsing,
+  static-only by default and the caps lower the risk; untrusted input reaching CPython's C code,
+  resource exhaustion, prompt injection and the missing OS sandbox remain. The same caveats are
+  in docs/ARCHITECTURE.md (Memory safety), and docs/FORMATS.md now names the opt-in `--emulate`.
+
 ### Fixed
 
 - Windows x64 code was read with the System V argument registers by the symbolic executor (it

@@ -1,45 +1,118 @@
 # maid
 
 **M**ulti-**a**gent **i**nstrumented **d**issection: a static reverse-engineering toolkit for
-x86 and x86-64 binaries that runs on a small local model.
+x86 and x86-64 binaries (PE, ELF, Mach-O) that runs on a small local model.
 
-A coordinator splits the binary into small tasks on a kanban board. Workers with fixed roles
-pick the tasks up without ever clashing, an independent verifier checks each result, and the
-run stops only when a coverage rule written in code says every function, every executable byte
-and every referenced global has passed review. Every claim in the report cites concrete tool
-output (an address, a disassembly line, a string, a table) that code has checked: the cited text
-exists and names what the claim names. That stops invented addresses and names, not wrong
-readings: a model can cite a real line and still draw the wrong conclusion from it (about one
-kept claim in six on the accuracy bench, [ACCURACY.md](docs/ACCURACY.md)).
+## What it does
 
-Coverage is not understanding, so the report grades every function, region and data object as
-**verified** (the model's reading was also checked deterministically and held), **interpreted**
-(a model reading passed review), **accounted for** (structural facts only) or **unresolved**
-(nothing passed review), and lists every call site whose target is decided at run time.
+Give maid a binary and it hands back a report in which every statement points at the tool
+output it rests on: an address, a disassembly line, a string, a call-graph edge.
 
-- **Formats:** PE, ELF, Mach-O (thin and fat) and COFF objects, including stripped Go
-  binaries. Files pumped with padding past the size limit are cut at the padding, not refused.
-- **Analysis:** a static call graph: direct calls, imports and switch tables resolved,
-  function-pointer tables and C++ virtual calls as candidate targets, and every call through a
-  register, a structure field or a dynamically resolved API listed as unresolved;
-  branch logic and switch tables; structure fields, pooled across functions; strings,
-  imports, entropy, padding, overlay and resources; crypto and packer signatures; demangled
-  C++ names; collapsed junk-code clusters; Go function names from the pclntab, even when
-  stripped, with the Go runtime and standard library grouped into a few tasks.
-- **Malware triage:** timing, language, VM and debugger checks ranked by distance from the
-  entry point, the checks that end the program, in-place XOR decode loops with a breakpoint
-  address, and the most-called helpers.
-- **Models:** Qwen3.5-9B (default) or 4B (faster, less memory) behind llama.cpp or any OpenAI-compatible server, with an
-  optional second model as judge. Works fully offline without a model.
-- **Diff and story:** `maid diff` matches the functions of two builds or samples and reports only
-  what changed, cited on both sides; `story.md` tells the run as a cited timeline from the entry
-  point, tagged with what each step does.
-- **Interfaces:** CLI, MCP server and Claude Code plugin; Markdown and JSON reports with every
-  citation linked to the tool output behind it.
-- **Safe by construction:** Python with no third-party native parser (pyelftools and pefile
-  are pure Python, the decoder is Rust); CPython's own C code still touches sample bytes
-  (zlib for sample ZIPs, `re`, `hashlib`, SQLite). The target is never executed, model servers are started inside a memory budget, and a crashed or killed run
-  picks up where it stopped.
+1. **Rules first.** Plain code reads the file: functions, calls, strings, imports, branches,
+   switch tables, structure fields. These facts need no model and take seconds.
+2. **A small model reads the rest.** A local model (Qwen3.5-9B by default) works through the
+   functions one small task at a time and writes claims about what the code does, each with
+   citations.
+3. **A gate checks every claim.** Code checks that each quote exists and names what the claim
+   names, a symbolic checker tests claims about values and branches, and a judge model asks
+   whether the cited text supports the sentence. Claims that fail are struck, and stay visible
+   in the report.
+4. **The report says how far to trust each part.** Every function is graded **verified**,
+   **interpreted**, **accounted for** or **unresolved**, so a reader can see what was only
+   located and what was actually read.
+
+A valid citation is not a true claim: the model can quote a real line and still draw the wrong
+conclusion. The gate catches some of those, not all, and the numbers below say how many.
+
+## What a report looks like
+
+An excerpt from a real run of the 9B on `rle`, a 13-function run-length coder in
+[`bench/heldout/`](bench/heldout/) that nothing in maid was tuned on. Each model claim was
+graded afterwards against the C source
+([docs/paper/data/heldout-9b-rle-graded.jsonl](docs/paper/data/heldout-9b-rle-graded.jsonl)).
+Lines are shortened and re-wrapped, struck claims (crossed out in the Markdown report) are
+marked `[struck]`, and the `>>` lines are annotations, not part of the report.
+
+```text
+### flow_155d — done
+- In sub_14ee, fread@plt at 0x155d reads input into the buffer rdi points to, set at
+  0x155a.  (relation, medium, by rules)
+    ev:e00d3ee12048 @ 0x155a: mov rdi, r12
+      >> A rules fact: read straight from the instructions, no model involved.
+- sub_14ee allocates two heap buffers (0x10000 and 0x20000 bytes) at 0x1538 and 0x1545,
+  then reads 0x10000 bytes into the first buffer via fread@plt at 0x155d.
+  (behavior, high, by model)
+    ev:e00d3ee12048: 0x1538: call malloc@plt {args: 1st edi = 0x10000}
+    ev:e00d3ee12048: 0x1545: call malloc@plt {args: 1st edi = 0x20000}
+      >> Written by the model, kept by the gate. Graded TRUE.
+- [struck] sub_14ee passes the read input buffer (r12) and the file pointer (r14) to
+  sub_1280 at 0x1588 ...  (disputed by the entailment check: ... the claim states the
+  file pointer is passed ...)
+      >> Written by the model, struck by the judge. Graded FALSE: the call passes
+      >> r12, r13, rbp and 0x20000 (in, n, out, cap), not the FILE*.
+
+### sub_144e [0x144e, 0x14ee) — done · interpreted
+- In sub_144e, when rbx <=u 0xf it goes to 0x147e, which calls printf@plt.
+  (behavior, high, by rules)
+- The loop terminates when the index rbx exceeds the length of the buffer (rbp), or
+  when the index exceeds 15 (0xf), ensuring at most 16 bytes are printed.
+  (behavior, high, by model)
+    ev:04aedd81f2bd: cmp rbx, rbp / cmp rbx, 0xf / jbe short 0x147e
+      >> Kept. Graded TRUE: the source loop is `i < n && i < 16`.
+- If the input pointer rsi is null, the function skips the loop and prints a newline
+  character.  (behavior, high, by model)
+    ev:04aedd81f2bd: test rsi, rsi / je short 0x14c8 / mov edi, 0xa
+      >> Kept, but graded FALSE: rsi is the length n, not a pointer. Real quotes,
+      >> right control flow, wrong reading of what the register holds.
+```
+
+Every `ev:` id opens the full tool output behind it (`maid evidence --db out/maid.db ev:...`, or
+the linked file in `out/evidence/`). The last claim is the kind of mistake that remains: every
+quote is real and the control flow is right, but the model named the register's role wrongly,
+and nothing in the gate caught it.
+
+## Raw model against the gated report
+
+On the four held-out programs in [`bench/heldout/`](bench/heldout/) (a hash-table store, the
+run-length coder, a loader-like beacon and a postfix calculator; none used to tune prompts,
+rules or the gate), with Qwen3.5-9B, 109 model claims were graded by hand from the C source:
+
+| | claims | true | 95% interval |
+|---|---|---|---|
+| everything the model wrote | 109 | 66 (61%) | 51 to 69% |
+| what the report keeps after the gate | 64 | 46 (72%) | 60 to 81% |
+
+The gate struck 25 of the 43 false claims and 20 of the 66 true ones; struck claims stay in the
+report, marked. With the 4B on the same programs the kept rate was 30 of 40 (75%, 60 to 86%),
+from 47% true as written. Four small programs is a small sample: read these as "roughly three
+kept claims in four are right on code maid has not seen", not as a precise rate. maid scores
+higher on the program its rules and prompts were developed against, and that number does not
+carry over. Every measurement, with its interval and data, is in
+[docs/ACCURACY.md](docs/ACCURACY.md); the grading was spot-checked by a person, who agreed on
+30 of 30 claims.
+
+The rules' own facts (calls, strings, branches, boundaries) are much more reliable; see
+[Results](#results).
+
+## Make it better: train your own model on its mistakes
+
+The model is the weak link, and maid can teach it. `train-own.sh` generates practice programs
+with answer keys, runs maid on them, grades every claim automatically, and fine-tunes a LoRA on
+the model's own mistakes (guessed purposes, swapped argument roles, misread arithmetic), on one
+8 GB card. It ends with a GGUF that `maid serve` loads and a comparison against the untuned
+model on graded claims it never trained on. Nothing in it needs our data:
+
+```bash
+bench/finetune/train-own.sh Qwen/Qwen3.5-4B ~/my-model --llama-cpp ~/llama.cpp --programs 120
+maid serve ~/my-model/gguf/qwen3.5-4b-maid-Q4_K_M.gguf
+```
+
+Add `--sources my-projects.json` to train on builds of your own code as well, so the model learns
+the kind of programs you actually read. Setup, hardware and choices:
+[docs/FINETUNE.md](docs/FINETUNE.md#your-own-model).
+
+**Measured gain:** not yet measured on the held-out programs. A tuned-against-untuned run of the
+9B on `bench/heldout/` is queued; its kept-true rate, with interval, goes here when it is graded.
 
 ## Install
 
@@ -107,6 +180,30 @@ From Claude Code or any MCP client:
 claude mcp add maid -- maid mcp
 ```
 
+## What is inside
+
+- **Formats:** PE, ELF, Mach-O (thin and fat) and COFF objects, including stripped Go
+  binaries. Files pumped with padding past the size limit are cut at the padding, not refused.
+- **Analysis:** a static call graph: direct calls, imports and switch tables resolved,
+  function-pointer tables and C++ virtual calls as candidate targets, and every call through a
+  register, a structure field or a dynamically resolved API listed as unresolved;
+  branch logic and switch tables; structure fields, pooled across functions; strings,
+  imports, entropy, padding, overlay and resources; crypto and packer signatures; demangled
+  C++ names; collapsed junk-code clusters; Go function names from the pclntab, even when
+  stripped, with the Go runtime and standard library grouped into a few tasks.
+- **Malware triage:** timing, language, VM and debugger checks ranked by distance from the
+  entry point, the checks that end the program, in-place XOR decode loops with a breakpoint
+  address, and the most-called helpers.
+- **Models:** Qwen3.5-9B (default) or 4B (faster, less memory) behind llama.cpp or any OpenAI-compatible server, with an
+  optional second model as judge. Works fully offline without a model.
+- **Diff and story:** `maid diff` matches the functions of two builds or samples and reports only
+  what changed, cited on both sides; `story.md` tells the run as a cited timeline from the entry
+  point, tagged with what each step does.
+- **Interfaces:** CLI, MCP server and Claude Code plugin; Markdown and JSON reports with every
+  citation linked to the tool output behind it.
+- **Recovery:** a crashed or killed run, or a model server that goes away, picks up where it
+  stopped.
+
 ## Results
 
 What the rules and the parsers get right, scored against builds with symbols:
@@ -121,27 +218,46 @@ What the rules and the parsers get right, scored against builds with symbols:
 
 Score maid yourself against a build with symbols: `maid eval prog.stripped prog`.
 
-## Accuracy: how many claims are true
+## Accuracy history
 
-A valid citation is not a true claim. The validator checks that every quote is in the evidence
-it cites and that the addresses and names match; it does not check that the sentence follows.
-That is the judge's job, and on a small model the judge makes mistakes both ways. So maid tracks
-a second number: of the model claims the report keeps, how many are actually true, graded by
-hand against the program's source ([docs/ACCURACY.md](docs/ACCURACY.md)).
+The headline numbers are in [Raw model against the gated report](#raw-model-against-the-gated-report).
+[docs/ACCURACY.md](docs/ACCURACY.md) logs every measurement since the first baseline (4B,
+37 of 52 kept claims true), how claims are graded, and which numbers are in-sample (measured on
+the program the change was written against) and so overstate what to expect on new code.
 
-On the 42-function test program in `bench/accuracy/` with Qwen3.5-4B as author and judge:
+## Security and risk
 
-| measurement | kept claims true | false claims kept | true claims struck |
-|---|---|---|---|
-| baseline, before the accuracy work | 37 of 52 (71%) | 15 | 23 of 60 |
-| full run after PR 27 | 43 of 50 (86%) | 7 | 28 of 71 |
-| full run after PR 30, two judge votes | 49 of 61 (80%) | 12 | 15 of 64 |
+maid is built to lower the risk of opening a hostile file, not to remove it. What it does:
 
-Read these with care. They come from one small test program, graded by Claude (Opus) against
-its C source, and a sample of about 100 claims, so a few claims move the rate by several points.
-The rules' own claims (calls, strings, branches, signatures) are not in the sample; they are
-mechanical and were near 100% valid in every run, but are not hand-graded either. The 9B has not
-been graded this way yet.
+- **Memory-safe parsing.** maid is Python, and the third-party code that parses the file is pure
+  Python (pyelftools, pefile, maid's own Mach-O, COFF, demangler and pclntab parsers) or Rust
+  (the iced-x86 decoder). There is no ctypes, cffi, mmap, pickle or eval, and
+  `tests/test_memory_safety.py` enforces that.
+- **Static only by default.** The target is never executed. The one exception is opt-in:
+  `--emulate` interprets decode loops in maid's own confined Python model of x86, and only after
+  you confirm it on the terminal.
+- **Caps.** maid's own process is capped at 4 GiB by default (`--max-memory`), files with more
+  than 16,384 sections or 2,000,000 symbols are refused, padding past the size limit is cut,
+  `--timeout` bounds a run, and `maid serve` starts a model server only inside a memory budget,
+  under a hard cap. A crashed or killed run resumes with `--resume`.
+- **Text from the sample is fenced.** Strings from the binary reach the model only inside marked
+  data blocks, and a model cannot make maid act: user-only actions need your confirmation on
+  the terminal or a grant you made ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#permissions)).
+
+What remains:
+
+- **Untrusted input still reaches C code.** CPython's own C runs on sample bytes (zlib for
+  sample ZIPs, `re`, `hashlib`, SQLite), and a bug in Python or a dependency could still be
+  reachable from a crafted file. Dependencies are pinned by hash in `requirements.lock`, which
+  limits supply-chain surprises but not bugs in the pinned versions.
+- **Resource exhaustion.** A crafted file can still make parsing slow or memory-hungry. The caps
+  above turn that into a failed run instead of a frozen machine; they do not make it fast.
+- **Prompt injection.** Text in a sample can still try to steer the model's wording. The fence
+  and phrase checks are a signal, not a control; what limits the damage is that every claim must
+  be cited and validated, and that the model has no power to act.
+- **Same user, same machine.** maid runs as you, with no OS sandbox yet
+  ([docs/SANDBOX.md](docs/SANDBOX.md) is a design). For real malware, use a disposable VM or a
+  separate machine with no access to anything you care about.
 
 ## Limits
 
