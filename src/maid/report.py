@@ -88,7 +88,26 @@ def collect(con: sqlite3.Connection) -> dict:
             "ledger": ledger.rows(con), "knowledge": grades.summarize(con, out), "callgraph": summary,
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out),
             "keep_gate": _keep_gate(con), "judge_self": get_meta(con, "judge_self") == "yes",
-            "limits": _limits(con)}
+            "limits": _limits(con), "dynamic": _dynamic(con)}
+
+
+def _dynamic(con) -> str:
+    """What the risky-or-unknown switch did in this run (risk.py, trace.py), in one sentence."""
+    try:
+        r = json.loads(get_meta(con, "risk") or "{}")
+    except ValueError:
+        r = {}
+    if not r:
+        return ""
+    if r.get("risky", True):
+        return ("Dynamic checks: off. The program was treated as risky or unknown software (the default), "
+                "so it was never run; every check here is static.")
+    t = r.get("traced")
+    if not t:
+        return f"Dynamic checks: off. {r.get('why', 'The program was not run.')}"
+    return (f"Dynamic checks: on. You marked this exact file as trusted, so it ran {t['runs']} time(s) confined "
+            f"(no network, own namespaces, temporary folder, limits; {t['complete']} run(s) finished, "
+            f"{t['functions_called']} functions called), and claims were also checked against what it did.")
 
 
 def _keep_gate(con) -> dict | None:
@@ -404,6 +423,7 @@ def markdown(data: dict) -> str:
         + (" The judge was the model that wrote the claims, not a second one."
            if data.get("judged") and data.get("judge_self") else ""),
         *([f"Size limits of this run: {data['limits']}."] if data.get("limits") else []),
+        *([data["dynamic"]] if data.get("dynamic") else []),
         "Each citation names the evidence record, the address, and the exact text quoted from the tool output.",
         *([f"Keep threshold: {(data['keep_gate'] or {}).get('statement')} Claims under it are listed as held back."]
           if data.get("keep_gate") else []),
@@ -426,7 +446,9 @@ def markdown(data: dict) -> str:
         if t["state"] != "done" and t["last_review"] and not t["last_review"].get("approved"):
             lines.append(f"_Last review: {_md('; '.join(t['last_review'].get('reasons', [])))}_")
         for c in t["claims"]:
-            proved = ", verified by symbolic execution" if (c.get("check") or {}).get("result") == "proved" else ""
+            chk = c.get("check") or {}
+            proved = ((", verified by running the program" if chk.get("by") == "trace" else
+                       ", verified by symbolic execution") if chk.get("result") == "proved" else "")
             proved += f", keep score {c['keep_score']:.2f}" if isinstance(c.get("keep_score"), (int, float)) else ""
             ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
             nj = (f", **unjudged**: the entailment check gave no verdict ({_md(c.get('judge_reason') or '')})"

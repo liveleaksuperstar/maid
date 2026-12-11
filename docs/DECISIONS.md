@@ -1665,3 +1665,30 @@ the whole command, since its runs share one process), instead of failing at the 
 calls answered by a provider's server-side fallback model (28 of 300 here) are now counted per model
 (`fallback_by:<model>` in usage, named in the report's cost line) and priced as that model when maid
 knows its price.
+
+## Run-and-trace checks, behind a risky-or-unknown switch (2026-12-11)
+
+Heather asked for claims checked by running the program, with a checkbox for risky or unknown
+software. The switch is **on by default**: maid never runs a program unless the run says
+`--no-risky` (MCP `"risky": false`) **and** the user marked that exact file trusted on a terminal
+(`maid trust add`, a signed record bound to its sha256) **and** no malware signal matches (malware
+lists and pool, sample archives, debugger/VM checks, hidden payloads), checked again at every run.
+Turning the box off is a request; trusting a file is the permission, and it cannot come from a model
+or an MCP client. Malware stays static-only until the sandbox (SANDBOX.md) is built and drilled.
+
+The run is confined with util-linux `unshare` (user, network, PID, mount namespaces) rather than
+Python's `os.unshare`: gdb forks a probe before the program, which as PID 1 ended the namespace, and a
+PID namespace without its own /proc made gdb read the wrong process's memory. `unshare --fork
+--mount-proc` solves both. gdb, not ptrace through ctypes, does the tracing: ctypes is forbidden by
+the memory-safety rule, and gdb is the program's tracer either way. The confinement does not hide
+the user's files from the program; that is why only software the user would run anyway qualifies.
+
+Trace verdicts go into the existing `check` field as `by: "trace"` and are treated like the symbolic
+checks: refuted is struck with the run's counterexample, proved skips the judge. Shapes refute only on
+a counterexample a run saw (a return value outside the claimed set, a call a "never calls" claim
+denies, a network or file effect a "does not" claim denies) and prove only what a run establishes
+(given-input claims, calls from the function's own call instruction, effects). On 1,355 in-sample and
+215 unseen graded claims: 0 true refuted, 0 false refuted, 0 proved (docs/TRACE.md). Today's claims
+are not in testable shapes, so `--trace-evidence on` (a `trace.view` record per function, and a
+prompt line asking for claims like "sub_X(5) returns 120") is the next measurement; off until a
+graded GPU run shows it helps.

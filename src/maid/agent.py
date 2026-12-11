@@ -191,6 +191,12 @@ def build_messages(ctx: TaskContext) -> list[dict]:
                      "value each call receives and where it comes from, which stack buffers are written, what "
                      "the function returns. rdi0 is rdi on entry. Where your reading of the instructions "
                      "differs from it, the record is right; quote its line when a claim rests on it.")
+    if any(ctx.store.get(ev)["tool"] == "trace.view" for ev, _ in shown):
+        parts.append("The trace.view record shows what this function did when the program was actually run: "
+                     "real arguments and return values. A run is checked against your claims, so prefer claims "
+                     "it can test, such as 'sub_X(5) returns 120' or 'called with rdi=0x0 it returns -1', and "
+                     "quote the trace line they rest on. A run shows only the inputs it was given: do not say "
+                     "'always' from it.")
     parts.append("EVIDENCE:\n" + "\n\n".join(fence(ev, p) for ev, p in shown))
     if left_out:  # say what is missing, so the model neither guesses at it nor cites it (M1)
         parts.append(f"NOT SHOWN, to fit the prompt: {len(left_out)} record(s) ({', '.join(left_out[:6])}"
@@ -208,7 +214,7 @@ def build_messages(ctx: TaskContext) -> list[dict]:
             {"role": "user", "content": "\n\n".join(parts)}]
 
 
-PIN_TOOLS = ("func.decompile", "disasm.range", "rules.proven", "values.view")
+PIN_TOOLS = ("func.decompile", "disasm.range", "rules.proven", "values.view", "trace.view")
 DECOMPILE_PIN_CHARS = 5000  # the pseudo-C's share of the pinned budget: a long function keeps room for its disassembly
 
 

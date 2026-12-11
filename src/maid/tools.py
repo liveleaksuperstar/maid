@@ -131,6 +131,11 @@ class Tools:
             self.values = get_meta(store.con, "values") == "on"
         except Exception:  # noqa: BLE001
             self.values = False
+        try:  # `maid run --no-risky --trace-evidence on`: what the trusted program's runs showed (trace.py)
+            self.trace_evidence = get_meta(store.con, "trace_evidence") == "on"
+        except Exception:  # noqa: BLE001
+            self.trace_evidence = False
+        self._trace = None
         from .limits import Limits, load
         try:  # the run's size limits (`maid run --limits`, limits.py)
             self.limits = load(store.con)
@@ -533,6 +538,44 @@ class Tools:
         if not lines:
             return None
         return self.store.put("values.view", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines), result, f.lo, f.hi)
+
+    def trace_view(self, addr: int) -> str | None:
+        """What the runs of the user's trusted program showed for the function at addr: calls with their
+        arguments and return values, what it called, its effects. None without a trace or a call."""
+        import json as _json
+
+        from .db import get_meta
+        from .trace import Trace, VERSION as TRACE_VERSION
+        f = function_at(self.b, addr)
+        if f is None or f.kind != "func":
+            return None
+        try:
+            if self._trace is None:
+                raw = get_meta(self.store.con, "trace") or ""
+                self._trace = Trace.of(_json.loads(raw)) if raw else False
+        except Exception:  # noqa: BLE001 - optional evidence
+            self._trace = False
+        ft = self._trace.funcs.get(f.lo) if self._trace else None
+        if ft is None or not ft.calls:
+            return None
+        lines = [f"; trace of {f.name} in runs of the program (it was run, confined, because you trusted it): "
+                 f"{ft.calls} call(s)" + (" (only the first ones recorded)" if ft.capped else "")]
+        shown = 0
+        for a, r in ft.args:
+            if shown >= 12:
+                break
+            ret = "did not return" if r is None else f"returned {_u32(r)}"
+            lines.append(f"call: rdi={a[0]:#x} rsi={a[1]:#x} rdx={a[2]:#x} -> {ret}")
+            shown += 1
+        if ft.returns:
+            lines.append("return values seen: " + ", ".join(f"{_u32(v)} x{n}" for v, n in ft.returns.most_common(8)))
+        outs = sorted({n for n, _ in ft.calls_out})
+        if outs:
+            lines.append("called while it ran: " + ", ".join(outs[:20]))
+        if ft.effects:
+            lines.append("effects while it was on the stack: " + ", ".join(sorted(ft.effects)))
+        return self.store.put("trace.view", TRACE_VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines),
+                              {"calls": ft.calls}, f.lo, f.hi)
 
     def xrefs_to(self, addr: int) -> str:
         lines = [f"; references to {addr:#x}" + (f" <{self.name(addr)}>" if self.name(addr) else "")]
@@ -1167,3 +1210,11 @@ def _readable_prefix(plain: bytes, block: int = 16) -> int:
         if cipherref.printable(head) >= 0.85 and sum(chr(c).isalpha() for c in head if c < 128) >= 4:
             return m
     return 0
+
+
+def _u32(v: int) -> str:
+    """A register value as a reader writes it: small values in decimal (signed 32-bit), others in hex."""
+    lo = v & 0xFFFFFFFF
+    if v >> 32 in (0, 0xFFFFFFFF) and (lo < 0x10000 or lo >= 0xFFFF0000):
+        return str(lo - (1 << 32) if lo >> 31 else lo)
+    return f"{v:#x}"

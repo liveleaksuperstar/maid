@@ -39,7 +39,7 @@ from typing import Any
 VERSION = 1
 GRID = tuple(round(0.45 + 0.05 * k, 2) for k in range(10))  # fixed before seeing data: 0.45 ... 0.9
 MODES = ("claims", "functions")
-VERIFIED_TOOLS = frozenset({"note.write", "rules.proven", "sig.match", "config.extract", "symex.check",
+VERIFIED_TOOLS = frozenset({"note.write", "rules.proven", "sig.match", "config.extract", "symex.check", "trace.check",
                             "blind.check", "kb.match"})
 CODE_TOOLS = frozenset({"disasm.range", "cfg.view", "vm.handlers", "decompiled"})
 HEDGE_RE = re.compile(r"(?i)\b(?:likely|probably|possibly|may|might|appears?|seems?|suggests?|perhaps|could)\b")
@@ -249,7 +249,7 @@ def usable(rows: list[dict]) -> list[dict]:
         if r.get("true") is None or r.get("by") == "rules" or "signals" not in r:
             continue
         why = r.get("replay_why") or ""
-        if why.startswith(("validator:", "symbolic:", "blind:")):
+        if why.startswith(("validator:", "symbolic:", "trace:", "blind:")):
             continue
         out.append(r)
     return out

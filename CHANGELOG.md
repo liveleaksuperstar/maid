@@ -7,6 +7,16 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## [Unreleased]
 
+### Added
+
+- Run-and-trace checks for trusted software (docs/TRACE.md). Every analysis has a risky-or-unknown
+  switch, on by default (nothing runs). `--no-risky` (MCP `"risky": false`) runs a program the user
+  marked with `maid trust add` (a terminal code, bound to the file's sha256), confined (no network;
+  user, PID and mount namespaces; temp folder; limits; timeout), under gdb, unless a malware signal
+  matches. Claims are checked against the calls, return values and effects the runs showed
+  (`check.by = "trace"`); the report says whether the program ran. New commands `maid trust` and
+  `maid trace`; `--trace-runs`, `--trace-timeout`, `--trace-evidence` (off until measured).
+
 ### Documentation
 
 - README positions maid as an evidence-backed binary analysis automation framework, and says

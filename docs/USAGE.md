@@ -505,7 +505,8 @@ maid audit             # check the audit log of user-only actions
 ```
 
 Some actions belong to you alone: `execute-sample`, `emulate-code`, `sandbox-enable`, `live-detonation`, `register-drill`, `memory-limits`,
-`big-model-pass`, `delete-data`, `ghidra-script`, `remote-endpoint` and `analyst-verdict`. When maid needs one it
+`big-model-pass`, `delete-data`, `ghidra-script`, `remote-endpoint`, `analyst-verdict` and `trust-target`
+(`maid trust add`, confirmed where it is used and never granted ahead). When maid needs one it
 shows a six-digit code on the controlling terminal and waits for you to type it; a model, a
 script or a pipe on stdin cannot answer. For a run without a terminal (the MCP server, a
 scheduled job), run `maid grant ACTION` on a terminal first: it makes one signed grant for one
@@ -518,6 +519,28 @@ host resolves to is loopback, so `x.localhost` pointing elsewhere still needs yo
 refuses a model server's redirect. Grants and log appends hold a lock, so two processes cannot
 spend one grant or fork the chain, and `audit.head` records the newest entry, so a log cut short
 at the end shows too.
+
+## maid trust, maid trace
+
+```bash
+maid trust add ./mytool          # you know this program: type the code shown to mark this exact file trusted
+maid trust check ./mytool        # would --no-risky run it, and if not, why
+maid trust list | maid trust remove ./mytool
+maid trust add ./mytool --note "my own build of zlib's minigzip"   # kept with the record
+maid trace ./mytool --no-risky --trace-runs runs.json --trace-timeout 20 --out trace.json
+maid run ./mytool --no-risky --trace-runs runs.json --trace-evidence on
+```
+
+Every analysis has a **risky or unknown software** switch, on by default (`--risky`): the program is
+never run. `--no-risky` asks maid to run it, confined (no network, its own user, PID and mount
+namespaces, a temporary folder, memory/CPU/file limits, a timeout), and check claims against what it
+did. That happens only for a file you marked with `maid trust add` (a code typed on the terminal,
+bound to the file's sha256) and that shows no sign of malware: a hash on a malware list, a file in
+the malware pool, a sample read from an archive, or debugger or VM checks in maid's triage refuse it
+whatever you trusted. `--trace-runs` gives the runs (a JSON list of `{"args", "stdin", "files"}`),
+`--trace-timeout` the seconds each may take, and `--trace-evidence on` shows the writer what each
+function did and asks for claims a run can test (off by default until measured). Details, limits
+and numbers: [TRACE.md](TRACE.md).
 
 ## maid doctor
 

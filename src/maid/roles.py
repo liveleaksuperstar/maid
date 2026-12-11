@@ -90,7 +90,7 @@ def _func_gather(tools: Tools, t: dict) -> list[str]:
         return notes + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _cfg(tools, t)
     ev = tools.disasm_range(t["lo"], t["hi"])
     # the pseudo-C, when imported, comes first: the prompt shows records in this order (agent.PIN_TOOLS)
-    return (_decompiled(tools, t) + ev + _values(tools, t) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
+    return (_decompiled(tools, t) + ev + _values(tools, t) + _traced(tools, t) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
             + _kb(tools, t) + _keys(tools, t) + _cfg(tools, t) + _emulate(tools, t, ev))
 
 
@@ -99,6 +99,14 @@ def _values(tools: Tools, t: dict) -> list[str]:
     if not getattr(tools, "values", False):
         return []
     ev = tools.values_view(t["lo"])
+    return [ev] if ev else []
+
+
+def _traced(tools: Tools, t: dict) -> list[str]:
+    """What runs of the user's trusted program showed (`--no-risky --trace-evidence on`, trace.py)."""
+    if not getattr(tools, "trace_evidence", False):
+        return []
+    ev = tools.trace_view(t["lo"])
     return [ev] if ev else []
 
 

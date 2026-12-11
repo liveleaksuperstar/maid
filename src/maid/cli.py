@@ -272,6 +272,76 @@ def _depth_line(report_json: str) -> str:
     return out
 
 
+def _dynamic(args, binary, log) -> tuple[dict, object]:
+    """The risky switch and, when it allows a run, the trace (trace.decide_and_trace)."""
+    from . import trace
+    try:
+        runs = trace.load_runs(getattr(args, "trace_runs", None))
+    except (OSError, ValueError) as e:
+        print(f"maid: --trace-runs: {e}", file=sys.stderr)
+        runs = None
+        if not getattr(args, "risky", True):
+            from . import risk
+            st = risk.decide(binary, risky=True).as_dict()
+            st.update(risky=False, why=f"not traced: --trace-runs: {e}")
+            return st, None
+    return trace.decide_and_trace(binary, risky=getattr(args, "risky", True), runs=runs,
+                                  timeout=getattr(args, "trace_timeout", trace.TIMEOUT), log=log,
+                                  warn=lambda m: print(f"maid: {m}", file=sys.stderr))
+
+
+def cmd_trust(args) -> int:
+    import time
+    from .authority import Refused
+    from . import risk
+    if args.action == "list":
+        for r in risk.trusted_list():
+            print(f"{r['sha256']}  {r.get('name', '?')}  added {time.strftime('%Y-%m-%d', time.localtime(r['added']))}"
+                  + (f"  ({r['note']})" if r.get("note") else ""))
+        return 0
+    if not args.target:
+        print("maid trust: name the program file", file=sys.stderr)
+        return 2
+    if args.action == "remove":
+        what = open_binary(args.target).sha256 if os.path.isfile(args.target) else args.target
+        n = risk.untrust(what)
+        print(f"removed {n} trusted file(s)")
+        return 0 if n else 1
+    b = open_binary(args.target)
+    if args.action == "check":
+        print(json.dumps(risk.decide(b, risky=False).as_dict(), indent=1))
+        return 0
+    try:
+        rec = risk.trust(b, note=args.note or "")
+    except Refused as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 2
+    print(f"trusted {rec['name']} (sha256 {rec['sha256']}): `maid run {args.target} --no-risky` may now run it, "
+          "confined, to check claims")
+    return 0
+
+
+def cmd_trace(args) -> int:
+    """Run a trusted program, confined, and print what the runs showed (no model, no board)."""
+    from . import risk, trace
+    b = open_binary(args.binary)
+    d = risk.decide(b, risky=args.risky)
+    if not d.run:
+        print(f"maid: {d.why}", file=sys.stderr)
+        return 2
+    try:
+        t = trace.run(b, trace.load_runs(args.trace_runs), d, timeout=args.trace_timeout, log=print)
+    except (trace.NotAllowed, OSError, ValueError) as e:
+        print(f"maid: not traced: {e}", file=sys.stderr)
+        return 2
+    print(t.summary())
+    if args.out:
+        with open(args.out, "w") as f:
+            json.dump(t.as_dict(), f, indent=1)
+        print(f"wrote {args.out}")
+    return 0
+
+
 def cmd_run(args) -> int:
     try:
         binary = open_binary(args.binary)
@@ -375,6 +445,7 @@ def cmd_run(args) -> int:
             print(f"maid: {e}", file=sys.stderr)
             return 2
         emulate = "on"
+    risk_status, traced = _dynamic(args, binary, log)
     coord = Coordinator(db, binary, model, workers, lease=args.lease, procs=procs,
                         timeout=args.timeout, strict=_judge(args), log=log,
                         judge_model=_judge_model(args), model_wait=args.model_wait,
@@ -389,6 +460,8 @@ def cmd_run(args) -> int:
         from .limits import META as LIMITS_META, dumps as dump_limits
         set_meta(coord.con, LIMITS_META, dump_limits(lim))  # every worker reads them (Tools.limits)
         set_meta(coord.con, "judge_self", "yes" if same_judge else "no")  # the report says so
+    from .trace import store as store_trace
+    store_trace(coord.con, binary, risk_status, traced, getattr(args, "trace_evidence", "off"))
     if not args.quiet:
         if not lim.default:
             print(f"limits: {lim.prompt_chars} characters of evidence a prompt, {lim.claims} claims a task, "
@@ -1398,6 +1471,20 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--symbolic", choices=["on", "off"], default="on",
                         help="check the model's claims about constants, arithmetic, branches and pointers by "
                              "symbolic execution of the cited code, and strike the ones it refutes (default on)")
+        sp.add_argument("--risky", action=argparse.BooleanOptionalAction, default=True,
+                        help="the risky-or-unknown-software switch, ON by default: maid never runs the program "
+                             "and analyses it statically. --no-risky asks to run it, confined (no network, own "
+                             "namespaces, temp folder, limits), to check claims against what it does; that only "
+                             "happens for a file you marked with `maid trust add FILE` and that shows no sign of "
+                             "malware (docs/TRACE.md)")
+        sp.add_argument("--trace-runs", metavar="FILE",
+                        help="with --no-risky: a JSON list of runs, each {\"args\": [...], \"stdin\": \"...\", "
+                             "\"files\": {name: text}} (default: one run, no arguments, empty stdin)")
+        sp.add_argument("--trace-timeout", type=float, default=20.0, help="seconds a traced run may take (default 20)")
+        sp.add_argument("--trace-evidence", choices=["on", "off"], default="off",
+                        help="with a trace: each function task also gets a trace.view record (the calls, arguments "
+                             "and return values a run saw) and the writer is asked for claims a run can test "
+                             "(\"sub_X(5) returns 120\"). Off until a graded run measures it")
         sp.add_argument("--synth-endpoint", help="a larger model for the final summary only (the big-model pass); "
                                                  "needs your confirmation every run (maid grant big-model-pass)")
         sp.add_argument("--synth-model-name")
@@ -1720,9 +1807,23 @@ def main(argv: list[str] | None = None) -> int:
     sv.set_defaults(fn=lambda a: __import__("maid.serve").serve.serve(
         a.model, a.port, a.gpu, a.ctx, a.cache_ram, a.server, a.allow_second, a.dry_run, a.extra, a.engine))
 
-    from .authority import USER_ONLY
+    tr = sub.add_parser("trust", help="mark a program you know as trusted, so --no-risky may run it confined")
+    tr.add_argument("action", choices=["add", "list", "remove", "check"])
+    tr.add_argument("target", nargs="?", default="", help="the program file (remove: the file or its sha256)")
+    tr.add_argument("--note", help="add: why you trust it, kept with the record")
+    tr.set_defaults(fn=cmd_trust)
+    tc = sub.add_parser("trace", help="run a trusted program, confined, and show what its functions did")
+    tc.add_argument("binary")
+    tc.add_argument("--risky", action=argparse.BooleanOptionalAction, default=True,
+                    help="on by default: nothing runs; --no-risky runs a file `maid trust add` marked")
+    tc.add_argument("--trace-runs", metavar="FILE", help="JSON list of runs (args, stdin, files)")
+    tc.add_argument("--trace-timeout", type=float, default=20.0)
+    tc.add_argument("--out", help="write the trace as JSON")
+    tc.set_defaults(fn=cmd_trace)
+
+    from .authority import USER_ONLY, NOT_GRANTABLE
     gr = sub.add_parser("grant", help="allow one use of a user-only action (asks on this terminal)")
-    gr.add_argument("action", choices=sorted(USER_ONLY))
+    gr.add_argument("action", choices=sorted(set(USER_ONLY) - NOT_GRANTABLE))
     gr.add_argument("--for", dest="for_", help="the exact target the grant allows (remote-endpoint: the URL)")
     gr.add_argument("--uses", type=int, default=1,
                     help="remote-endpoint only: allow this many runs (a teacher batch, maid frontier), up to 1000")

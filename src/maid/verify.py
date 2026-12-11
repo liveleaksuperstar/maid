@@ -179,14 +179,16 @@ def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: Evidence
             kept.append(c)
             continue
         addrs = sorted({a for f in res.facts for a in f.addrs})
-        ev = store.put("symex.check", CK_VERSION, {"task": task.get("id"), "claim": c["claim"]},
-                       f"symbolic check of: {c['claim']}\n" + res.text(),
+        by = getattr(res, "by", "symbolic")
+        tool, what = ("trace.check", "a run of the program") if by == "trace" else ("symex.check", "a symbolic check")
+        ev = store.put(tool, CK_VERSION, {"task": task.get("id"), "claim": c["claim"]},
+                       f"check by {what} of: {c['claim']}\n" + res.text(),
                        {"result": res.result, "facts": [vars(f) for f in res.facts]},
                        min(addrs) if addrs else None, max(addrs) + 1 if addrs else None)
-        chk = {"by": "symbolic", "result": res.result, "ev": ev, "facts": [f.line() for f in res.facts]}
+        chk = {"by": by, "result": res.result, "ev": ev, "facts": [f.line() for f in res.facts]}
         if res.result == "refuted":
             why = "; ".join(f"{f.says}: {f.found}" for f in res.facts if f.result == "refuted")
-            refuted.append(dict(c, check=chk, judge_reason=f"refuted by a symbolic check: {why}"[:600],
+            refuted.append(dict(c, check=chk, judge_reason=f"refuted by {what}: {why}"[:600],
                                 judge_line=ev))
         else:
             kept.append(dict(c, check=chk))

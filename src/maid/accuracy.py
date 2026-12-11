@@ -178,7 +178,7 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
             r["replay_check"] = {"result": res.result, "facts": [f.line() for f in res.facts]} if res.facts else None
             if res.result == "refuted":
                 r["replay_kept"] = False
-                r["replay_why"] = "symbolic: " + "; ".join(f"{f.says}: {f.found}" for f in res.facts
+                r["replay_why"] = ("trace: " if getattr(res, "by", "symbolic") == "trace" else "symbolic: ") + "; ".join(f"{f.says}: {f.found}" for f in res.facts
                                                            if f.result == "refuted")
                 continue
             r["_sig"] = {"check": res.result if res.facts else ""}
@@ -225,7 +225,7 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
         r["signals"] = signals(r["claim"], store, sig.get("judge", ""), sig.get("check", ""), sig.get("blind", ""),
                                r.get("agreement"))
         if gate is not None and r.get("by", "model") != "rules" and not (r.get("replay_why") or "").startswith(
-                ("symbolic:", "blind:")):
+                ("symbolic:", "trace:", "blind:")):
             keep, s = gate.keeps(r["claim"], r["signals"])
             r["score"] = round(s, 4)
             if r.get("replay_kept") != keep:
