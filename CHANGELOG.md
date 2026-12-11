@@ -27,6 +27,13 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- `--limits small|large` and `--prompt-chars`, `--max-claims`, `--part-insns`, `--judge-chars`: the four
+  sizes that were constants for a 16K-token model are run settings, stored on the board. The defaults
+  are the old values. `--judge-self refuse` stops a run in which the writer would judge its own claims;
+  otherwise the run and the report say when it does.
+- Model servers other than llama-server: the context size is read from `/v1/models` (`max_model_len`)
+  when there is no `/props`, and a request field a stricter server refuses (`cache_prompt`,
+  `chat_template_kwargs`) is left out and the request sent again.
 - `--judge-abstain on|off`: the abstaining judge as a recorded run setting instead of an environment
   variable. `--ledger-disputes off` keeps judge disputes out of the refuted ledger. `--values on`
   gives each function task a `values.view` record computed by symbolic execution. All three are off

@@ -267,7 +267,7 @@ class Worker(threading.Thread):
         if type(model) is not HeuristicModel and not stub:  # a real model (or a test double) adds claims
             ctx.heuristic_done = False
             if res.accepted:  # facts are covered: the model may only interpret, briefly
-                ctx.kinds, ctx.max_claims = INTERPRETIVE, 4
+                ctx.kinds, ctx.max_claims = INTERPRETIVE, getattr(getattr(tools, "limits", None), "claims", 4)
                 # the proven claims as one citable record, so an interpretation can quote what it builds on
                 cites = list(dict.fromkeys(ci["ev"] for c in res.accepted for ci in c["cites"]))
                 ctx.evidence.append(tools.store.put(

@@ -1530,6 +1530,75 @@ what could be measured here (no GPU) and what is built and waits for the PC.
 - **Lint beyond undefined names.** CI gains a job for syntax errors and undefined names; six unused
   imports and variables in src are left.
 
+## Size limits as settings, and the writer as its own judge (11 December 2026)
+
+Heather asked what maid would need to run with a large open-weights model served in a data centre
+instead of a 9B on an 8 GB card, then asked for the small-model limits to become settings, for the
+checks to stay as they are, and for the fixes that came out of the question.
+
+**The four limits.** Four constants existed because the default model has 16K tokens of context:
+16,000 characters of evidence in a prompt (`agent.PROMPT_BUDGET_CHARS`), 4 claims the model may add
+to a task after the rules (`worker._work`), 128 instructions in a part of a long function
+(`chunks.PART`), and 16,000 characters of evidence in a judge call (`llm.JUDGE_EVIDENCE_CHARS`).
+They are `limits.Limits` now: `--limits small|large` and one option each. The defaults are the old
+values, and a default run stores the defaults, prints nothing new and builds the same prompts.
+
+- **Where they live.** In the board's meta table, like `values` and the keep gate: worker threads
+  and `--procs` processes read the same row through `Tools.limits`, so a part is never planned at
+  one size and shown at another. The two that sit on the model object (the judge's evidence cap,
+  the reply's token room) are set from the same resolved value. `maid worker` takes no limit
+  options: it reads the board.
+- **A part must be shown whole.** Review C1 was a function shown in part and graded as read. A
+  longer part with the old prompt would bring that back, so `Limits.problem()` refuses a part the
+  pinned share of the prompt cannot hold (about 125 characters of prompt an instruction: the
+  defaults show 128 in 9,600) and says the prompt size it needs. A stored row that does not fit
+  loads as the defaults.
+- **Resume.** A resumed run keeps the stored limits unless the command names others, and the part
+  size cannot change: the chunk tasks are already on the board.
+- **Derived sizes.** A function is split past a part and a quarter (160 at the default, as before).
+  The reply gets 512 tokens a claim and never less than the old 2,048. The pseudo-C's share of the
+  prompt grows with the budget; a disassembly page stays 64 instructions.
+- **The context check.** With limits other than the defaults, the run asks the server for its
+  context and stops at the start when the prompt cannot fit. Before, an oversized prompt was an
+  HTTP 400 on every task. The default path makes no new request.
+- **`large` is arithmetic, not a measurement.** 768 instructions a part, the 96,000 characters that
+  show it whole, and 8 claims (the per-step cap the schema already had). Nobody has graded a run
+  at these sizes. More evidence in a prompt can lower accuracy as easily as raise it (the 9B's
+  attention is the reason for the bottom-up notes), and 8 claims a task doubles what the judge
+  reads. The arms to run are in the hand-off note for the PC session.
+- **Not lifted.** The number of callee and member notes a task gathers (`roles.MODULE_NOTES`,
+  `ROLLUP_NOTES`), the cites a claim (4), the steps a task (6), and the 4,000 characters of any one
+  record. They are not context limits in the same way, and each changes what the writer sees.
+
+**The checks are unchanged.** The validator, the symbolic checker, the blind questions and the
+citation rule do not read these numbers. With a stronger writer they matter more, not less: the
+claims get more ambitious, and these are what say which were verified.
+
+**The writer as its own judge.** Without a second model the writer judges its own claims. That is
+the only choice on an 8 GB card, so it stays the default, but it was silent. The run now prints
+one line, the report says "The judge was the model that wrote the claims", and `--judge-self
+refuse` makes it an error for setups that have a second model to give. `_same_judge` counts a
+judge as the writer when provider, endpoint and model name are the same. Nothing measured says a
+larger model fixes this: the judge's AUROC of 0.65 was measured with the writer judging itself, and
+a judge that reads the code the way the writer did agrees with its mistakes at any size.
+
+**Servers other than llama-server.** A large model is served by vLLM or SGLang, not llama.cpp.
+Two things in `OpenAICompatModel` assumed llama-server: the context came from `/props` only, so
+the judge's evidence was never sized to the context of another server (it is read from
+`/v1/models` `max_model_len` now, when `/props` is absent), and every request carries
+`cache_prompt` and `chat_template_kwargs`. A server that validates its request and names the field
+in a 400 or 422 gets the request again without it, remembered for the model object; a refusal that
+names neither is an error as before. This is tested against a stand-in server written from the
+documented behaviour, not against vLLM or SGLang: there is no GPU here. Worker counts still come
+from `/props` slots; for another server pass `--workers`.
+
+**Not done.**
+
+- **The unflattened view for the writer** (docs/OBFUSCATION.md). It waits for the 9B run on the
+  obfuscated builds, which says whether the drop is in the writer at all.
+- **P2 and P3** of the third review: both change which model claims are kept and want a graded
+  sample.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

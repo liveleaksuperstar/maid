@@ -131,6 +131,13 @@ CHARS_PER_TOKEN = 2.0  # disassembly and hex tokenize poorly (a guess on the saf
 MIN_JUDGE_CHARS = 2000
 
 
+def judge_cap(model) -> int:
+    """The most evidence one judge call holds: the run's setting, placed on the model that judges
+    (cli._votes: `--judge-chars`, `--limits`), else the default."""
+    n = getattr(model, "judge_evidence_chars", None)
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else JUDGE_EVIDENCE_CHARS
+
+
 SUMMARY_KINDS = ("module", "special", "rollup")
 
 
@@ -202,6 +209,9 @@ DEFAULT_MODEL = "qwen3.5-9b"  # 2026-12-09: the 9B's raw claims are true about 1
 # the 4B's, for about 25 minutes a run instead of 15; the 4B stays an option for speed and low memory
 
 
+OPTIONAL_FIELDS = ("cache_prompt", "chat_template_kwargs")  # what a stricter server may refuse
+
+
 class OpenAICompatModel:
     def __init__(
         self,
@@ -271,9 +281,11 @@ class OpenAICompatModel:
             "seed": self.seed if seed is None else seed,
             "cache_prompt": True,  # llama-server reuses the KV cache for the prompt's unchanged prefix (M2.3)
         }
+        for k in getattr(self, "_refused", ()):  # fields this server turned down once (see _post_tolerant)
+            body.pop(k, None)
         try:
             t0 = time.monotonic()
-            r = self._post(body)
+            r = self._post_tolerant(body)
             reply = r.json()
             self._count(purpose, reply, time.monotonic() - t0)
             choice = reply["choices"][0]
@@ -305,6 +317,25 @@ class OpenAICompatModel:
             v = u.get(k)
             return v if isinstance(v, int) and v >= 0 else 0
         self.usage.add(purpose, n("prompt_tokens"), n("completion_tokens"), seconds)
+
+    def _post_tolerant(self, body: dict) -> requests.Response:
+        """_post, for servers stricter than llama-server. `cache_prompt` is llama-server's own field
+        and `chat_template_kwargs` is not in OpenAI's API: a server that validates its request
+        answers 400 or 422 and names the field. Such a field is left out, for this model object from
+        then on, and the request sent once more; a refusal that names neither is raised as before
+        (a prompt past the context is a 400 too, and dropping fields would not help it)."""
+        while True:
+            try:
+                return self._post(body)
+            except requests.HTTPError as e:
+                r = e.response
+                text = (r.text or "")[:2000] if r is not None and r.status_code in (400, 422) else ""
+                named = [k for k in OPTIONAL_FIELDS if k in body and k in text]
+                if not named:
+                    raise
+                self._refused = tuple(dict.fromkeys((*getattr(self, "_refused", ()), *named)))
+                for k in named:
+                    body.pop(k)
 
     def _post(self, body: dict) -> requests.Response:
         """POST with retries for transient failures; ModelUnavailable when the server stays away."""
@@ -356,9 +387,11 @@ class OpenAICompatModel:
         body = {"model": self.model, "messages": msgs, "temperature": self.temperature,
                 "max_tokens": REASON_TOKENS, "chat_template_kwargs": {"enable_thinking": False},
                 "seed": self.seed, "cache_prompt": True}
+        for k in getattr(self, "_refused", ()):
+            body.pop(k, None)
         try:
             t0 = time.monotonic()
-            reply = self._post(body).json()
+            reply = self._post_tolerant(body).json()
             self._count(purpose + "-reason", reply, time.monotonic() - t0)
             text = reply["choices"][0]["message"]["content"]
         except ModelUnavailable:
@@ -436,23 +469,39 @@ class OpenAICompatModel:
         return res
 
     def context_tokens(self) -> int | None:
-        """The server's context per slot (/props default_generation_settings.n_ctx), read once."""
+        """The server's context per slot, read once: /props default_generation_settings.n_ctx
+        (llama-server, maidmlx), else the served model's max_model_len in /v1/models (vLLM, SGLang).
+        None when the server states neither."""
         if not hasattr(self, "_n_ctx"):
             gen = (self.props() or {}).get("default_generation_settings") or {}
             n = gen.get("n_ctx") if isinstance(gen, dict) else None
+            if not (isinstance(n, int) and not isinstance(n, bool) and n > 0):
+                n = self._max_model_len()
             self._n_ctx = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
         return self._n_ctx
+
+    def _max_model_len(self) -> int | None:
+        try:
+            r = self.session.get(self.base_url + "/models", timeout=5, allow_redirects=False)
+            data = r.json().get("data") if r.ok else None
+        except (requests.RequestException, ValueError, AttributeError):
+            return None
+        cards = [m for m in data if isinstance(m, dict)] if isinstance(data, list) else []
+        mine = [m for m in cards if m.get("id") == self.model] or (cards if len(cards) == 1 else [])
+        return mine[0].get("max_model_len") if mine else None
 
     def judge_chars(self, out_tokens: int, claim_chars: int) -> int:
         """Characters of evidence the judge prompt can hold. Sized from the server's context when it
         says (review A2): hex-heavy disassembly runs 2 to 3 characters a token, so a 16,000
-        character constant overflows an 8K context. Never more than JUDGE_EVIDENCE_CHARS."""
+        character constant overflows an 8K context. Never more than the run's judge_chars
+        (limits.py; JUDGE_EVIDENCE_CHARS unless the run set another)."""
+        cap = judge_cap(self)
         n_ctx = self.context_tokens()
         if not n_ctx:
-            return JUDGE_EVIDENCE_CHARS
+            return cap
         fixed = len(JUDGE_SYSTEM) // 3 + claim_chars // 3 + 200  # system prompt, claims, framing
         room = int((n_ctx - out_tokens - fixed) * CHARS_PER_TOKEN)
-        return max(MIN_JUDGE_CHARS, min(JUDGE_EVIDENCE_CHARS, room))
+        return max(MIN_JUDGE_CHARS, min(cap, room))
 
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         return [v for v, _, _ in self.judge_explained(claims, evidence)]
@@ -518,7 +567,7 @@ class FallbackModel:
     def judge_chars(self, out_tokens: int, claim_chars: int) -> int:
         """The smallest evidence budget among the models that state one: whichever answers must fit it."""
         return min((m.judge_chars(out_tokens, claim_chars) for m in self.models if hasattr(m, "judge_chars")),
-                   default=JUDGE_EVIDENCE_CHARS)
+                   default=judge_cap(self))
 
     def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
         if all(hasattr(m, "judge_explained") for m in self.models):

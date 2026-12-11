@@ -232,6 +232,8 @@ class Coordinator:
             self._enrich(task, "call-graph limits", limits)
             func_ids: dict[int, int] = {}
             chunked = getattr(self.model, "name", "heuristic") != "heuristic"
+            from .limits import load as load_limits
+            part_insns = load_limits(self.con).part_insns  # the run's part size (limits.py)
             for it in items:
                 if it["kind"] == "func" and it["lo"] in members:
                     continue
@@ -243,7 +245,7 @@ class Coordinator:
                 payload = {"name": it["name"], "section": it["section"], "source": it["source"]}
                 deps: list[int] = []
                 if it["kind"] == "func" and chunked:  # too long for one prompt: read in parts (chunks.py)
-                    parts = chunks.plan(self.binary, it["lo"], it["hi"])
+                    parts = chunks.plan(self.binary, it["lo"], it["hi"], part=part_insns)
                     for k, (plo, phi) in enumerate(parts, 1):
                         deps.append(self.board.add("chunk", f"{it['lo']:#x}/{k}", plo, phi, pri + 1,
                                                    {"name": f"sub_{it['lo']:x} part {k} of {len(parts)}",

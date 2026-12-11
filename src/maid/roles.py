@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import bottomup, specialists
-from .agent import TaskContext
+from .agent import MAX_CLAIMS, PROMPT_BUDGET_CHARS, TaskContext
 from .authority import fence
 from .demangle import demangle
 from .tools import USER_GATED, ToolError, Tools
@@ -349,6 +349,7 @@ DEFAULT_WORKERS = {"triage": 1, "disasm": 1, "strings": 1, "function": 3, "verif
 
 def make_context(tools: Tools, task: dict, feedback: str = "") -> TaskContext:
     spec = KINDS[task["kind"]]
+    lim = getattr(tools, "limits", None)  # the run's size limits (limits.py); a test double has none
     return TaskContext(
         task=task,
         card=spec.card(task),
@@ -359,4 +360,6 @@ def make_context(tools: Tools, task: dict, feedback: str = "") -> TaskContext:
                                    else spec.allowed_tools)
                        if n not in USER_GATED or getattr(tools, USER_GATED[n], False)],  # the user's switch
         feedback=feedback,
+        budget=getattr(lim, "prompt_chars", PROMPT_BUDGET_CHARS),
+        max_claims=max(MAX_CLAIMS, getattr(lim, "claims", 0)),
     )

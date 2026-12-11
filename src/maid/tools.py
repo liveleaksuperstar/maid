@@ -131,6 +131,8 @@ class Tools:
             self.values = get_meta(store.con, "values") == "on"
         except Exception:  # noqa: BLE001
             self.values = False
+        from .limits import load
+        self.limits = load(store.con)  # the run's size limits (`maid run --limits`, limits.py)
         self._symex = None
 
     # ------------------------------------------------------------------ dispatch

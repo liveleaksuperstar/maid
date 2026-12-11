@@ -14,18 +14,21 @@ Only runs with a model are chunked: the rules read every instruction whatever th
 
 from __future__ import annotations
 
-PART = 128  # two disassembly pages (tools.PAGE_INSNS): what the prompt shows of a function in full
+PART = 128  # two disassembly pages (tools.PAGE_INSNS): what the default prompt shows of a function in full
 LONG = 160  # longer than this, a function is read in parts
+# Both are the defaults of a setting (limits.py: part_insns, and long_insns derived from it): a
+# model with more context reads longer parts, and a function that fits one of them is not split.
 MAX_PARTS = 24  # past this, the parts grow instead: one function never floods the board
 
 
-def plan(b, lo: int, hi: int) -> list[tuple[int, int]]:
+def plan(b, lo: int, hi: int, part: int = PART, long: int | None = None) -> list[tuple[int, int]]:
     """The parts [(lo, hi)] of the function at [lo, hi), in address order and covering it; []
-    when it fits one prompt or cannot be decoded."""
+    when it fits one prompt or cannot be decoded. part: instructions a part holds at most; long:
+    the length past which a function is split (a part and a quarter unless given)."""
     insns = [i for i in b.decode(lo, hi) if not i.pad]
-    if len(insns) <= LONG:
+    if len(insns) <= (long if long is not None else part * 5 // 4):
         return []
-    size = max(PART, -(-len(insns) // MAX_PARTS))
+    size = max(part, -(-len(insns) // MAX_PARTS))
     starts = {lo}
     for k, ins in enumerate(insns):
         if ins.flow in ("jump", "cjump") and ins.target is not None and lo <= ins.target < hi:

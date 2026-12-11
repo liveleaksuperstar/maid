@@ -78,6 +78,7 @@ class TaskContext:
     heuristic_done: bool = False  # used by HeuristicModel
     kinds: tuple[str, ...] = KINDS  # claim kinds this step may emit
     max_claims: int = MAX_CLAIMS
+    budget: int = PROMPT_BUDGET_CHARS  # evidence characters in the prompt (limits.py: prompt_chars)
     tools_closed: bool = False  # set by the stall breaker: the model must submit claims now
     refuted: list[str] = field(default_factory=list)  # ledger: claims about this code that were refuted
     refuted_cites: dict[str, set[str]] = field(default_factory=dict)  # what each refuted claim cited
@@ -206,7 +207,7 @@ def build_messages(ctx: TaskContext) -> list[dict]:
             {"role": "user", "content": "\n\n".join(parts)}]
 
 
-PIN_SHARE = 0.6  # of the budget, at most, for the task's own pages; the rest goes to the newest records
+from .limits import PIN_SHARE  # noqa: E402 - of the budget, at most, for the task's own pages; the newest records get the rest
 PIN_TOOLS = ("func.decompile", "disasm.range", "rules.proven", "values.view")
 DECOMPILE_PIN_CHARS = 5000  # the pseudo-C's share of the pinned budget: a long function keeps room for its disassembly
 
@@ -228,15 +229,19 @@ def _pinned(ctx: TaskContext) -> list[str]:
     return sorted(out, key=lambda ev: ctx.store.get(ev)["tool"] != "func.decompile")
 
 
-def shown_evidence(ctx: TaskContext, budget: int = PROMPT_BUDGET_CHARS) -> tuple[list[tuple[str, str]], list[str]]:
+def shown_evidence(ctx: TaskContext, budget: int | None = None) -> tuple[list[tuple[str, str]], list[str]]:
     """([(ev, preview)] in the task's order, [ev left out]). The pinned records come first, up to
     PIN_SHARE of the budget, the first page always; the newest of the rest fill what remains. The
-    schema offers exactly the IDs shown, so the model cites only what it saw."""
+    schema offers exactly the IDs shown, so the model cites only what it saw. The budget is the
+    task's (ctx.budget, the run's prompt_chars) unless one is given."""
     previews: dict[str, str] = {}
     pinned = _pinned(ctx)
+    budget = ctx.budget if budget is None else budget
+    # the pseudo-C's share grows with the budget; a disassembly page is 64 instructions whatever it is
+    decompile_cap = max(DECOMPILE_PIN_CHARS, DECOMPILE_PIN_CHARS * budget // PROMPT_BUDGET_CHARS)
     pin_budget = int(budget * PIN_SHARE)
     for ev in pinned:
-        cap = DECOMPILE_PIN_CHARS if ctx.store.get(ev)["tool"] == "func.decompile" else 4000
+        cap = decompile_cap if ctx.store.get(ev)["tool"] == "func.decompile" else 4000
         p = ctx.store.preview(ev, limit=min(cap, max(pin_budget, 0)))
         if len(p) > pin_budget and previews:
             break
