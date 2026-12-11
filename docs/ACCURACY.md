@@ -615,6 +615,18 @@ draft refuted a true strncmp claim at gcc -O2 and a "string" that was a double c
 and tested. The shapes are narrow: most kept false claims are about purpose or about arithmetic the
 claim words loosely (sub_18ea "adds" what it multiplies), which these do not read.
 
+## A frontier writer on the held-out programs (2026-12-11)
+
+`maid frontier --arms claude` (claude-opus-5-5, effort medium, main fc532ac, $11.31 for the four
+held-out programs and combo). On the held-out programs Claude kept 94 of 94 claims true (96 to 100%)
+with the judge on, and 132 of its 135 claims were true before review (98%, 94 to 99%), which is what a
+hosted writer now keeps with the judge off by default. A second grader, given only the sources and the
+244 held-out claims of both models shuffled, with no model, verdict or earlier grade: Claude 134 of 135
+true, 9B 65 of 109; it agreed with the first grader on 133 of 135 Claude claims and 106 of 109 9B
+claims. Both graders are Claude models and the writing style can hint at the model; no person has
+checked the hosted claims. Small `-O1` C programs only. Data: [paper/data/frontier/](paper/data/frontier/);
+the judge decision is in DECISIONS.md.
+
 ## Return values, call counts, lengths and loops by computation (2026-12-11)
 
 More shapes in `claimcheck2.py`, and two fixes to `claimcheck.py`:
