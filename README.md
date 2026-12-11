@@ -3,13 +3,20 @@
 **Hand maid a binary, get back a reverse-engineering report you can check line by line: every
 claim cites the evidence behind it. It runs offline, on an ordinary PC or laptop.**
 
-maid is a local assistant that shows its work. On its own small model it is right most of the
-time, not always, and every claim carries the evidence you need to check it. An opt-in hosted
-mode sends the binary to a frontier model and is right nearly always on the programs measured so
-far. Both are measured below, with their limits.
+maid is an evidence-backed binary analysis automation framework for x86 and x86-64 programs
+(PE, ELF, Mach-O). Explaining a page of assembly is something any capable language model can do;
+maid's value is the system around the model. It extracts evidence from the whole binary
+systematically, works through every function without an analyst orchestrating each step, checks
+every claim against that evidence, tracks what is verified, only interpreted or still unknown,
+and leaves an analysis anyone can audit.
 
-**M**ulti-**a**gent **i**nstrumented **d**issection: a static reverse-engineering toolkit for
-x86 and x86-64 binaries (PE, ELF, Mach-O) that runs on a small local model.
+It runs on a small local model by default, which is right most of the time, not always; an opt-in
+hosted mode sends the binary to a frontier model and is right nearly always on the programs
+measured so far. Both are measured below, with their limits. A head-to-head against a well-built
+Ghidra-plus-LLM workflow, on the same binaries and budget, is in progress; until it is done, maid
+has not been shown to beat that workflow.
+
+(The name: **M**ulti-**a**gent **i**nstrumented **d**issection.)
 
 ## What it does
 
@@ -140,6 +147,32 @@ Data: [docs/paper/data/frontier/](docs/paper/data/frontier/).
 - **Purpose is the hard part.** Most of maid's checks test low-level facts (values, branches,
   arguments). Claims about what a function is for ("the licence check") rest mostly on the
   model and the judge, and that is where the local model's mistakes concentrate.
+
+## Correct it: mark claims right or wrong
+
+You are the final grader. Every claim in the report has an ID (`c:` and 12 hex digits); mark it
+right or wrong from the command line, from Ghidra (**Tools > maid > Mark claim**), or from an
+MCP client, and maid feeds the verdict back:
+
+```bash
+maid feedback list --db out/maid.db                       # claims with their IDs
+maid feedback mark c:1a2b3c4d5e6f wrong --db out/maid.db \
+    --why "it reads argv, not a file" --correct "It parses the command line." --name parse_args
+maid feedback mark c:1a2b3c4d5e6f right --db out/maid.db
+maid feedback import out/report.verdicts.jsonl --db out/maid.db   # the file Ghidra writes
+maid report --db out/maid.db                              # the report with your verdicts
+```
+
+- A wrong claim moves to the report's struck claims and the ledger's refuted ones; a true claim the judge struck comes back; your correction becomes a claim of its own, citing what
+  you wrote.
+- Verdicts and names on functions go into a local knowledge base, so a later run on any binary
+  with a matching function starts from what you said.
+- `maid feedback export` turns your verdicts into a graded bank for measuring accuracy.
+
+maid asks for a code on your terminal before it applies verdicts, so a model or text in a
+sample cannot apply one; over MCP a verdict is only proposed until you accept it. Details:
+[docs/USAGE.md](docs/USAGE.md#maid-feedback) and
+[integrations/ghidra](integrations/ghidra/README.md).
 
 ## Make it better: train your own model on its mistakes
 
