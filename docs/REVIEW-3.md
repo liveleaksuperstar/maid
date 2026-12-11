@@ -131,6 +131,17 @@ kept (F3). That is the honest size of the measurable effect; see "Accuracy" belo
 - **`maid accuracy score --log` (`accuracy.py:280`).** Appended the row at the end of the file,
   under the table's footnote. It now goes into the table.
 
+### F10. The suite fails on a clean install, and CI is not running
+
+- **Evidence.** `tests/test_finetune_corpus.py::test_train_helpers_need_no_gpu` calls
+  `train.synthetic`, which imports numpy (`bench/finetune/train.py:483`). numpy is not a dependency
+  of maid or of `maid[dev]`, which is all `ci.yml` installs. In a fresh Python 3.11 environment:
+  1 failed, 861 passed. It passes only where numpy happens to be installed.
+- **Nobody saw it** because no CI job has started since at least 10 December: every run on main and
+  on this branch ends in two seconds with "The job was not started because recent account payments
+  have failed or your spending limit needs to be increased". That is an account setting, not code.
+- **Fix.** The test skips without numpy. With it, a fresh 3.11 environment passes.
+
 ### F12. An address typed beside a quote counts as "inside the function"
 
 - **Evidence.** `verify.py:125`. The validator checks a cite's address only against a record with a

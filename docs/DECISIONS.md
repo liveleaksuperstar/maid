@@ -1455,6 +1455,10 @@ tests/test_audit3.py that fails at 93299d1.
 - **F9, F12.** An extra judge vote uses a copy of the judge instead of moving the shared seed; 408
   and 429 are retried like a 5xx; `maid accuracy score --log` writes its row into the table; a
   cite's address counts toward "inside the function" only when its record confirms it.
+- **F10, the suite on a clean install.** One fine-tune test needed numpy, which neither maid nor its
+  dev extra installs, so the suite failed wherever numpy was absent (the CI image); it now skips.
+  CI itself has not started a job since 10 December (an account billing message), so the two CI
+  jobs were run by hand: Python 3.13 and 3.11 with gcc, and the clang job's files with clang.
 - **Measured.** Replay on the five graded banks: 228/254 to 229/255 kept true (89.8% both), true
   claims struck 126 to 125, nothing else moves. The banks cannot show more: see docs/REVIEW-3.md.
 - **Left as proposals** (they change what the writer sees or writes, so they need a graded run):

@@ -177,6 +177,7 @@ def test_data_splits_by_group_and_honours_holdout(tmp_path, monkeypatch):
 
 
 def test_train_helpers_need_no_gpu():
+    pytest.importorskip("numpy")  # not a dependency of maid or of its dev extra: CI installs neither (REVIEW-3 F10)
     train = _mod("ft_train", "bench/finetune/train.py")
     ex = {"ids": list(range(100)), "start": 90, "kind": "judge", "program": "p"}
     s = train.synthetic(ex, 1000)
