@@ -17,7 +17,7 @@ from . import bottomup, critic, ledger
 from .agent import AgentResult, run_agent
 from .binary import Binary
 from .board import Board, Conflict
-from .db import connect
+from .db import connect, tx
 from .evidence import EvidenceStore
 from .heuristic import HeuristicModel
 from .llm import ModelUnavailable
@@ -267,7 +267,7 @@ class Worker(threading.Thread):
         if type(model) is not HeuristicModel and not stub:  # a real model (or a test double) adds claims
             ctx.heuristic_done = False
             if res.accepted:  # facts are covered: the model may only interpret, briefly
-                ctx.kinds, ctx.max_claims = INTERPRETIVE, 4
+                ctx.kinds, ctx.max_claims = INTERPRETIVE, getattr(getattr(tools, "limits", None), "claims", 4)
                 # the proven claims as one citable record, so an interpretation can quote what it builds on
                 cites = list(dict.fromkeys(ci["ev"] for c in res.accepted for ci in c["cites"]))
                 ctx.evidence.append(tools.store.put(
@@ -285,24 +285,30 @@ class Worker(threading.Thread):
             res.tool_errors += more.tool_errors
             res.steps += more.steps
             res.repeats += more.repeats
-        board.post(task["id"], self.name, "evidence", {"attempt": attempt, "ev": ctx.evidence})
-        for c in res.accepted:
-            board.post(task["id"], self.name, "claim", {"attempt": attempt, "claim": c,
-                                                        "by": "rules" if c["claim"] in by_rules else "model"})
-        for k, r in enumerate(res.rejected):
-            board.post(task["id"], self.name, "rejected", {"attempt": attempt, **r,
-                                                           "by": "rules" if k < rules_rejected else "model"})
-            if ledger.refutable(r["errors"]):
-                ledger.refute(board.con, task, r["claim"], "; ".join(r["errors"]), "validator")
-        for r in res.dropped:
-            board.post(task["id"], self.name, "dropped", {"attempt": attempt, **r})
-        for e in res.tool_errors:
-            board.post(task["id"], self.name, "error", {"attempt": attempt, "error": e})
-        board.submit(task["id"], self.name, {
-            "attempt": attempt, "accepted": len(res.accepted), "rejected": len(res.rejected), "steps": res.steps,
-            "repeats": res.repeats,
-            "inventory": _inventory(tools, ctx) if task["kind"] == "sweep" else None,
-        })
+        # The attempt's posts and its hand-over to review are one transaction, and only for the worker
+        # that still owns the task. Posted one by one, a kill between two posts left half an attempt in
+        # the thread, and a worker that had lost its lease posted next to the new owner's claims: review
+        # reads every post that carries the attempt's number.
+        with tx(board.con):
+            board.must_hold(task["id"], self.name)
+            board.post(task["id"], self.name, "evidence", {"attempt": attempt, "ev": ctx.evidence})
+            for c in res.accepted:
+                board.post(task["id"], self.name, "claim", {"attempt": attempt, "claim": c,
+                                                            "by": "rules" if c["claim"] in by_rules else "model"})
+            for k, r in enumerate(res.rejected):
+                board.post(task["id"], self.name, "rejected", {"attempt": attempt, **r,
+                                                               "by": "rules" if k < rules_rejected else "model"})
+                if ledger.refutable(r["errors"]):
+                    ledger.refute(board.con, task, r["claim"], "; ".join(r["errors"]), "validator")
+            for r in res.dropped:
+                board.post(task["id"], self.name, "dropped", {"attempt": attempt, **r})
+            for e in res.tool_errors:
+                board.post(task["id"], self.name, "error", {"attempt": attempt, "error": e})
+            board.submit(task["id"], self.name, {
+                "attempt": attempt, "accepted": len(res.accepted), "rejected": len(res.rejected), "steps": res.steps,
+                "repeats": res.repeats,
+                "inventory": _inventory(tools, ctx) if task["kind"] == "sweep" else None,
+            })
 
     def _callee_notes(self, board: Board, tools: Tools, task: dict, cap: int = 12) -> list[str]:
         targets = []
@@ -350,44 +356,53 @@ class Worker(threading.Thread):
             judge = None
             ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, None, "off",
                                                    self.checker(), *self.keep_gate(board.con))
-        if judge is None and self.judge_mode != "off":
-            board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "degraded": "judge unavailable",
-                                                          "text": "reviewed without the entailment check"})
-        for c in disputed:
-            by = c.pop("struck_by", None)  # blind, calibration; the judge and a symbolic check post without one
-            board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c,
-                                                           **({"by": by} if by else {})})
-            why = c.get("judge_reason") or ""
-            if by == "calibration":
-                continue  # a low score is not a refutation: the claim may be restated on better evidence
-            if (c.get("check") or {}).get("result") == "refuted" or by == "blind":
-                ledger.refute(board.con, task, c, why, self.name)
-            else:
-                ledger.refute(board.con, task, c, "disputed by the entailment check" + (f": {why}" if why else ""),
-                              self.name)
+        # What review decided goes to the thread and the ledger only while this reviewer still holds the
+        # task, each step as one transaction: a reviewer whose lease ran out used to post its disputes,
+        # refute claims in the ledger and post an approval before `approve` found the task taken.
+        with tx(board.con):
+            board.must_hold(task["id"], self.name, review=True)
+            if judge is None and self.judge_mode != "off":
+                board.post(task["id"], self.name, "comment", {"attempt": task["attempts"],
+                                                              "degraded": "judge unavailable",
+                                                              "text": "reviewed without the entailment check"})
+            for c in disputed:
+                by = c.pop("struck_by", None)  # blind, calibration; the judge and a symbolic check post without one
+                board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c,
+                                                               **({"by": by} if by else {})})
+                why = c.get("judge_reason") or ""
+                if by == "calibration":
+                    continue  # a low score is not a refutation: the claim may be restated on better evidence
+                if (c.get("check") or {}).get("result") == "refuted" or by == "blind":
+                    ledger.refute(board.con, task, c, why, self.name)
+                elif not self.ledger_disputes(board.con):
+                    continue  # --ledger-disputes off: the judge's opinion stays in this thread
+                else:
+                    ledger.refute(board.con, task, c, "disputed by the entailment check" + (f": {why}" if why else ""),
+                                  self.name)
         if ok and judge is not None and self.critic != "off":
             ok, reasons, claims = self._critique(board, store, task, claims, judge)
-        if ok:
-            for c in claims:
-                if c.get("kind") == "hypothesis":
-                    ledger.hypothesis(board.con, task, c, self.name)
-                if ledger.reopen(board.con, task, c):
-                    board.post(task["id"], self.name, "comment", {"attempt": task["attempts"],
-                                                                  "ledger": "reopened a refuted claim on new evidence"})
-                done = ledger.resolve(board.con, task, c)
-                if done:
-                    board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "ledger": done})
-            notes = write_notes(task, claims, store)
-            board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": True,
-                                                         "notes": notes, "judge": self.judge_mode
-                                                         if judge is not None else "off",
-                                                         "marks": marks(claims)})
-            board.approve(task["id"], self.name)
-        else:
-            board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": False,
-                                                         "reasons": reasons})
-            board.reject(task["id"], self.name, reasons)
-
+        with tx(board.con):
+            board.must_hold(task["id"], self.name, review=True)
+            if ok:
+                for c in claims:
+                    if c.get("kind") == "hypothesis":
+                        ledger.hypothesis(board.con, task, c, self.name)
+                    if ledger.reopen(board.con, task, c):
+                        board.post(task["id"], self.name, "comment", {"attempt": task["attempts"],
+                                                                      "ledger": "reopened a refuted claim on new evidence"})
+                    done = ledger.resolve(board.con, task, c)
+                    if done:
+                        board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "ledger": done})
+                notes = write_notes(task, claims, store)
+                board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": True,
+                                                             "notes": notes, "judge": self.judge_mode
+                                                             if judge is not None else "off",
+                                                             "marks": marks(claims)})
+                board.approve(task["id"], self.name)
+            else:
+                board.post(task["id"], self.name, "review", {"attempt": task["attempts"], "approved": False,
+                                                             "reasons": reasons})
+                board.reject(task["id"], self.name, reasons)
 
     def keep_gate(self, con) -> tuple:
         """(blind checker, calibrated keep gate) for review, from the run's "keep_gate" meta that `maid run`
@@ -407,6 +422,18 @@ class Worker(threading.Thread):
                 gate = KeepGate(conf["calibration"], conf.get("target"), conf.get("confidence"), conf.get("mode"))
             self._keep = (blind, gate)
         return self._keep
+
+    def ledger_disputes(self, con) -> bool:
+        """Whether a judge dispute goes to the refuted ledger (the run's "keep_gate" meta; on unless
+        `--ledger-disputes off`)."""
+        if getattr(self, "_ledger_disputes", None) is None:
+            from .db import get_meta
+            try:
+                conf = json.loads(get_meta(con, "keep_gate") or "{}")
+            except ValueError:
+                conf = {}
+            self._ledger_disputes = bool(conf.get("ledger_disputes", True))
+        return self._ledger_disputes
 
     def checker(self):
         """The symbolic claim checker for this worker's binary, built once (it caches paths)."""
@@ -428,16 +455,18 @@ class Worker(threading.Thread):
         tools = Tools(self.binary, store)
         kept, refuted, downgraded, log = critic.run(task, claims, by_rules, store, tools, self.model,
                                                     self.judge_model or judge, self.critic)
-        for entry in log:
-            board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "critic": entry})
-        for c in downgraded:  # the report reads the thread, so a downgrade must be written there
-            board.post(task["id"], self.name, "comment", {"attempt": task["attempts"],
-                                                          "downgraded": {"claim": c["claim"], "kind": c["kind"],
-                                                                         "confidence": c["confidence"]}})
-        for c, why in refuted:
-            board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c,
-                                                           "by": "critic", "alternative": why})
-            ledger.refute(board.con, task, c, f"refuted by the critic: {why}", self.name)
+        with tx(board.con):
+            board.must_hold(task["id"], self.name, review=True)
+            for entry in log:
+                board.post(task["id"], self.name, "comment", {"attempt": task["attempts"], "critic": entry})
+            for c in downgraded:  # the report reads the thread, so a downgrade must be written there
+                board.post(task["id"], self.name, "comment", {"attempt": task["attempts"],
+                                                              "downgraded": {"claim": c["claim"], "kind": c["kind"],
+                                                                             "confidence": c["confidence"]}})
+            for c, why in refuted:
+                board.post(task["id"], self.name, "disputed", {"attempt": task["attempts"], "claim": c,
+                                                               "by": "critic", "alternative": why})
+                ledger.refute(board.con, task, c, f"refuted by the critic: {why}", self.name)
         if not kept:
             return False, ["the critic refuted every claim"], kept
         return True, [], kept

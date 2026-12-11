@@ -634,6 +634,8 @@ class Machine:
         a = self.get(ins, 0, bits)
         c = (self.get(ins, 1, 8) if ins.op_count > 1 else 1) & (0x3F if bits == 64 else 0x1F)
         r = self.shift_value(mn, a, c, bits)
+        if r is None and zero_extends(self, ins, bits):
+            r = a  # a 32-bit register is written even when the count is 0: its upper half is cleared
         if r is not None:
             self.put(ins, 0, r, bits)
 
@@ -914,6 +916,13 @@ class Machine:
 
 
 _FMT = ix.Formatter(ix.FormatterSyntax.INTEL)
+
+
+def zero_extends(m: "Machine", ins, bits: int) -> bool:
+    """A 32-bit operation on a register in 64-bit code clears the register's upper half whatever it
+    computes, a shift by a count of 0 included: the flags stay, the write still happens. Leaving the
+    register alone kept stale upper bits (found by comparing with symex.py on random code)."""
+    return bits == 32 and m.bits == 64 and ins.op0_kind == ix.OpKind.REGISTER
 
 
 def ix_mnemonic(ins) -> str:

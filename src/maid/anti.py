@@ -84,10 +84,19 @@ def _hv_test(insns, k):
 
 def _imm_before(insns, k, regs=("ecx", "edi", "rcx", "rdi")):
     """The immediate last moved into an argument register in the few instructions before insns[k]."""
+    fams = {"ecx": ("ecx", "rcx", "cx", "cl", "ch"), "rcx": ("ecx", "rcx", "cx", "cl", "ch"),
+            "edi": ("edi", "rdi", "di", "dil"), "rdi": ("edi", "rdi", "di", "dil")}
+    later: list[str] = []  # the first operands written after the instruction under the loop
     for p in reversed(insns[max(0, k - 5):k]):
-        m = re.match(r"mov (\w+), (0x[0-9a-f]+|\d+)$", p[2][2])
+        text = p[2][2]
+        m = re.match(r"mov (\w+), (0x[0-9a-f]+|\d+)$", text)
         if m and m[1] in regs:
+            if any(r in fams[m[1]] for r in later):
+                return None, None  # `mov edi, 0x1e; shl edi, cl`: the call gets 30 << n, not the immediate
             return p, int(m[2], 0)
+        w = re.match(r"(\w+) (\w+)", text)
+        if w and w[1] not in ("cmp", "test", "push", "call", "jmp"):
+            later.append(w[2])
     return None, None
 
 

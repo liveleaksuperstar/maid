@@ -69,12 +69,50 @@ def resolve_providers(args) -> None:
         args.judge_endpoint = default_endpoint(args.judge_provider)
 
 
+LIMIT_OPTS = {"prompt_chars": "prompt_chars", "claims": "max_claims", "part_insns": "part_insns",
+              "judge_chars": "judge_chars"}  # limits.Limits field -> option
+
+
+def _limits(args, stored=None):
+    """The run's size limits (limits.py), resolved once and kept on args: the options, over --limits,
+    over what a resumed board stores, over the defaults. ValueError when they do not fit together."""
+    from .limits import resolve
+    given = {f: getattr(args, opt, None) for f, opt in LIMIT_OPTS.items()}
+    lim = getattr(args, "_limits", None)
+    if lim is None or stored is not None:
+        lim = args._limits = resolve(getattr(args, "limits", None), stored, **given)
+    return lim
+
+
+def _same_judge(args) -> bool:
+    """Does the model that writes the claims also judge them? True when a model writes, the judge is
+    on, and no second model is named or the one named is the writer's own."""
+    if args.model == "heuristic" or getattr(args, "replay_dir", None) or _judge(args) == "off":
+        return False
+    jp = getattr(args, "judge_provider", None) or getattr(args, "provider", "local")
+    if jp != getattr(args, "provider", "local"):
+        return False
+    end, name = getattr(args, "endpoint", None) or "", getattr(args, "model_name", None)
+    same_place = (getattr(args, "judge_endpoint", None) or end).rstrip("/") == end.rstrip("/")
+    return same_place and (getattr(args, "judge_model_name", None) or name) == name
+
+
 def _votes(model, args):
     """The judge's vote count travels with the model that judges (verify.judge_claims reads it), and the
     writer's self-consistency sample count with the model that writes (vote.py, agent.run_agent)."""
     if model is not None:
         model.judge_votes = max(1, getattr(args, "judge_votes", 1) or 1)
         model.author_votes = max(1, min(9, getattr(args, "author_votes", 1) or 1))
+        abstain = getattr(args, "judge_abstain", None)
+        if abstain in ("on", "off"):  # the judging model answers, so the setting sits on it and on each
+            for m in (model, *getattr(model, "models", ())):  # model a fallback wrapper holds
+                m.judge_abstain = abstain == "on"
+        lim = _limits(args)
+        if not lim.default:  # the size limits that live on the model: the judge's evidence, the reply's room
+            for m in (model, *getattr(model, "models", ())):
+                m.judge_evidence_chars = lim.judge_chars
+                if isinstance(getattr(m, "max_tokens", None), int):
+                    m.max_tokens = max(m.max_tokens, lim.reply_tokens)
     return model
 
 
@@ -84,6 +122,11 @@ def _model(args):
 
 def _author_model(args):
     _check_endpoints(args)
+    if getattr(args, "replay_dir", None):  # answers from a recording (replaymodel.py): no server, no egress
+        from .replaymodel import ReplayModel
+        m = ReplayModel(args.replay_dir)
+        m.reason_first = bool(getattr(args, "reason_first", False))
+        return m
     if args.model == "heuristic":
         return HeuristicModel()
     from .hosted import make_model
@@ -169,6 +212,7 @@ def _workers(spec: str | None) -> dict[str, int]:
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
 _PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "critic", "symbolic", "judge_votes",
+              "judge_abstain", "ledger_disputes",
               "author_votes", "judge_endpoint",
               "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
@@ -239,12 +283,41 @@ def cmd_run(args) -> int:
         for suffix in ("", "-wal", "-shm"):
             if os.path.exists(db + suffix):
                 os.remove(db + suffix)
+    try:  # a resumed run keeps the limits it started with unless this command names others
+        stored = None
+        if args.resume and os.path.exists(db):
+            from .limits import load as load_limits
+            con = connect(db)
+            stored = load_limits(con)
+            con.close()
+        lim = _limits(args, stored)
+    except ValueError as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+    if stored is not None and lim.part_insns != stored.part_insns:
+        print(f"maid: this run was planned with parts of {stored.part_insns} instructions; --part-insns "
+              "cannot change on --resume (start a new run with --force or another --out)", file=sys.stderr)
+        return 2
+    same_judge = _same_judge(args) and getattr(args, "agents", "multi") != "single"
+    if same_judge and getattr(args, "judge_self", "allow") == "refuse":
+        print("maid: --judge-self refuse: the model that writes the claims would also judge them. Name a "
+              "second model (--judge-endpoint, --judge-model-name or --judge-provider) or pass --judge off.",
+              file=sys.stderr)
+        return 2
     model = _model(args)
     gone = None if getattr(args, "skip_model_check", False) else _unreachable(model)
     if gone:
         print(f"maid: the model server {gone}. Start it (maid serve MODEL), check --endpoint, or pass "
               "--skip-model-check to start anyway and wait for it (--model-wait).", file=sys.stderr)
         return 2
+    if not lim.default and hasattr(model, "context_tokens") and not getattr(args, "skip_model_check", False):
+        n_ctx = model.context_tokens()  # a prompt past the context is an HTTP 400 on every task
+        if n_ctx and lim.prompt_tokens() > n_ctx:
+            print(f"maid: these limits need about {lim.prompt_tokens()} tokens of context a request "
+                  f"({lim.prompt_chars} characters of evidence, {lim.reply_tokens} tokens of reply); the model "
+                  f"server offers {n_ctx}. Lower --prompt-chars or serve the model with more context.",
+                  file=sys.stderr)
+            return 2
     workers = _workers(args.workers)
     single = getattr(args, "agents", "multi") == "single"
     if single:  # the baseline: one agent does every task, review is code alone (docs/AGENTS.md)
@@ -277,7 +350,8 @@ def cmd_run(args) -> int:
     except ValueError as e:
         print(f"maid: {e}", file=sys.stderr)
         return 2
-    keep = {"blind": getattr(args, "blind", "on") != "off"}
+    keep = {"blind": getattr(args, "blind", "on") != "off",
+            "ledger_disputes": getattr(args, "ledger_disputes", "on") != "off"}
     if getattr(args, "calibration", None):
         try:
             gate = _keep_gate(args)
@@ -306,6 +380,17 @@ def cmd_run(args) -> int:
         set_meta(coord.con, "agents", "single" if single else "multi")
         set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
         set_meta(coord.con, "keep_gate", json.dumps(keep))  # review reads it (worker.keep_gate), --procs too
+        set_meta(coord.con, "values", getattr(args, "values", "off") or "off")  # tools read it (Tools.values)
+        from .limits import META as LIMITS_META, dumps as dump_limits
+        set_meta(coord.con, LIMITS_META, dump_limits(lim))  # every worker reads them (Tools.limits)
+        set_meta(coord.con, "judge_self", "yes" if same_judge else "no")  # the report says so
+    if not args.quiet:
+        if not lim.default:
+            print(f"limits: {lim.prompt_chars} characters of evidence a prompt, {lim.claims} claims a task, "
+                  f"parts of {lim.part_insns} instructions, {lim.judge_chars} characters a judge call")
+        if same_judge:
+            print("judge: the model that writes the claims also judges them (name a second model with "
+                  "--judge-endpoint or --judge-provider; --judge-self refuse makes this an error)")
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -577,6 +662,30 @@ def cmd_thread(args) -> int:
     return 0
 
 
+def cmd_gatebench(args) -> int:
+    """Mutate the rules' accepted claims of a run and count what the gate still passes (gatebench.py)."""
+    from . import gatebench
+    try:
+        con = existing_run(args.db)
+    except FileNotFoundError as e:
+        print(f"maid: {e.strerror}: {e.filename}", file=sys.stderr)
+        return 2
+    names, checker = None, None
+    if args.binary:
+        from .claimcheck import Checker
+        b = open_binary(args.binary)
+        names, checker = b.known_names(), Checker(b)
+    res = gatebench.run(con, names, seed=args.seed, checker=checker)
+    if args.json:
+        print(json.dumps(res, indent=1))
+        return 0
+    print(gatebench.table(res))
+    for k in gatebench.KINDS:
+        for t in res[k]["survivors"][:args.show]:
+            print(f"survivor ({k}): {t}")
+    return 0
+
+
 def cmd_worker(args) -> int:
     binary = open_binary(args.binary)
     from .db import get_meta
@@ -587,6 +696,13 @@ def cmd_worker(args) -> int:
     if sha != binary.sha256:  # a worker on the wrong file would cite evidence the board's file lacks
         print(f"maid: {args.db} is not a board for {args.binary}", file=sys.stderr)
         return 2
+    if getattr(args, "limits", None) or any(getattr(args, o, None) is not None for o in LIMIT_OPTS.values()):
+        print("maid worker: a worker takes its size limits from the board (set them on maid run)", file=sys.stderr)
+        return 2
+    from .limits import load as load_limits
+    con = connect(args.db)
+    args._limits = load_limits(con)  # what the run was started with: the tools read the same row
+    con.close()
     stop = threading.Event()
     from .worker import Outage
 
@@ -1291,6 +1407,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--fallback-endpoint", default=os.environ.get("MAID_FALLBACK_ENDPOINT"),
                         help="a second server used while the first is unavailable (e.g. a 4B on the CPU)")
         sp.add_argument("--fallback-model-name", default=os.environ.get("MAID_FALLBACK_MODEL"))
+        sp.add_argument("--replay-dir", help="answer every model request from the recording in DIR (made with "
+                                             "--record-dir) instead of a server: replays a recorded run through "
+                                             "today's code; a request the recording lacks counts as a bad reply")
         sp.add_argument("--record-dir", help="append every model request and reply to DIR/<pid>.jsonl, for "
                                              "fine-tuning data (docs/FINETUNE.md); the files hold the sample's text")
         sp.add_argument("--model-wait", type=float, default=600.0,
@@ -1299,6 +1418,42 @@ def main(argv: list[str] | None = None) -> int:
                         help="start even when the model server does not answer yet (tasks wait --model-wait)")
         sp.add_argument("--retry-blocked", action="store_true", help="with --resume: give blocked tasks another try")
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
+        sp.add_argument("--limits", choices=["small", "large"], default=os.environ.get("MAID_LIMITS") or None,
+                        help="the sizes that fit the model (limits.py). small (default): a 9B with 16K tokens of "
+                             "context: 16000 characters of evidence a prompt, 4 claims a task, 128 instructions "
+                             "a part. large: a model with 64K tokens or more: 96000 characters, 8 claims, 768 "
+                             "instructions (sized by arithmetic, not yet by a graded run). The four options "
+                             "below set one each; a resumed run keeps what it started with. $MAID_LIMITS")
+        sp.add_argument("--prompt-chars", type=int, help="characters of evidence in the writer's prompt (16000)")
+        sp.add_argument("--max-claims", type=int,
+                        help="claims the model may add to a task after the rules' own (4)")
+        sp.add_argument("--part-insns", type=int,
+                        help="instructions in one part of a long function (128); a function up to a quarter "
+                             "longer is read whole")
+        sp.add_argument("--judge-chars", type=int,
+                        help="characters of evidence in one judge call, at most (16000; less when the judge's "
+                             "server states a smaller context)")
+        sp.add_argument("--judge-self", choices=["allow", "refuse"],
+                        default=os.environ.get("MAID_JUDGE_SELF") or "allow",
+                        help="allow (default): when no second model is named, the model that writes the claims "
+                             "also judges them, and the run and its report say so. refuse: do not start such a "
+                             "run; name a judge with --judge-endpoint, --judge-model-name or --judge-provider, "
+                             "or turn the judge off. A model shares its blind spots with itself whatever its "
+                             "size. $MAID_JUDGE_SELF")
+        sp.add_argument("--judge-abstain", choices=["on", "off"],
+                        default={"1": "on", "true": "on", "yes": "on", "on": "on"}.get(
+                            os.environ.get("MAID_JUDGE_ABSTAIN", "").strip().lower(), "off"),
+                        help="on: the judge answers supported, contradicted or not shown, and only a shown "
+                             "contradiction strikes a claim; a claim it calls not shown stays, marked unjudged. "
+                             "off (default): supported or not, and 'not' strikes (docs/ACCURACY.md, iteration 7)")
+        sp.add_argument("--values", choices=["on", "off"], default="off",
+                        help="on: each function task also gets a values.view record computed by symbolic "
+                             "execution (what each call receives and from where, the stack buffers written, the "
+                             "return values), for the writer to read and cite. Off until a graded run measures it")
+        sp.add_argument("--ledger-disputes", choices=["on", "off"], default="on",
+                        help="off: a claim the judge disputed stays out of the refuted ledger, so later tasks are "
+                             "not told it was refuted (only computed refutations and the critic's are). A judge "
+                             "strike is true about half the time (docs/REVIEW-3.md, P1)")
         sp.add_argument("--blind", choices=["on", "off"], default="on",
                         help="answer blind questions for each role claim (does this code print, use the network, "
                              "run a command...?) from the binary alone, and strike a claim the answer contradicts")
@@ -1437,6 +1592,15 @@ def main(argv: list[str] | None = None) -> int:
     jb.add_argument("--binary", help="with --critic-bench: the analysed file, so the critic's read-only check can run")
     model_opts(jb)
     jb.set_defaults(fn=cmd_judgebench)
+
+    gb = sub.add_parser("gatebench", help="measure the code-side gate: mutate a run's true rule claims and "
+                                          "count the mutants the validator and the symbolic checks still pass")
+    gb.add_argument("--db", required=True, help="a finished run's maid.db")
+    gb.add_argument("--binary", help="the analysed file: adds its names to the validator and runs the symbolic checks")
+    gb.add_argument("--seed", type=int, default=1)
+    gb.add_argument("--show", type=int, default=3, help="surviving mutants printed per kind")
+    gb.add_argument("--json", action="store_true")
+    gb.set_defaults(fn=cmd_gatebench)
 
     ac = sub.add_parser("accuracy", help="truth rate of kept claims: sample to grade, score, replay the gate")
     ac.add_argument("action", choices=["sheet", "score", "replay", "compare", "signals", "split", "graders", "plan",
@@ -1584,6 +1748,14 @@ def main(argv: list[str] | None = None) -> int:
 
     args = p.parse_args(argv)
     resolve_providers(args)
+    # a command with model options: the size limits must fit together (a resumed run checks them
+    # against what the board stores, in cmd_run)
+    if hasattr(args, "limits") and not getattr(args, "resume", False):
+        try:
+            _limits(args)
+        except ValueError as e:
+            print(f"maid: {e}", file=sys.stderr)
+            return 2
     if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
         from .llm import RECORD_ENV
         os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)

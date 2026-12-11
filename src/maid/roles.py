@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from . import bottomup, specialists
-from .agent import TaskContext
+from .agent import MAX_CLAIMS, PROMPT_BUDGET_CHARS, TaskContext
 from .authority import fence
 from .demangle import demangle
 from .tools import USER_GATED, ToolError, Tools
@@ -90,8 +90,16 @@ def _func_gather(tools: Tools, t: dict) -> list[str]:
         return notes + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _cfg(tools, t)
     ev = tools.disasm_range(t["lo"], t["hi"])
     # the pseudo-C, when imported, comes first: the prompt shows records in this order (agent.PIN_TOOLS)
-    return (_decompiled(tools, t) + ev + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _keys(tools, t)
-            + _cfg(tools, t) + _emulate(tools, t, ev))
+    return (_decompiled(tools, t) + ev + _values(tools, t) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
+            + _kb(tools, t) + _keys(tools, t) + _cfg(tools, t) + _emulate(tools, t, ev))
+
+
+def _values(tools: Tools, t: dict) -> list[str]:
+    """Computed values (values.py), when the run turned them on (`--values on`)."""
+    if not getattr(tools, "values", False):
+        return []
+    ev = tools.values_view(t["lo"])
+    return [ev] if ev else []
 
 
 def _chunk_gather(tools: Tools, t: dict) -> list[str]:
@@ -341,6 +349,7 @@ DEFAULT_WORKERS = {"triage": 1, "disasm": 1, "strings": 1, "function": 3, "verif
 
 def make_context(tools: Tools, task: dict, feedback: str = "") -> TaskContext:
     spec = KINDS[task["kind"]]
+    lim = getattr(tools, "limits", None)  # the run's size limits (limits.py); a test double has none
     return TaskContext(
         task=task,
         card=spec.card(task),
@@ -351,4 +360,6 @@ def make_context(tools: Tools, task: dict, feedback: str = "") -> TaskContext:
                                    else spec.allowed_tools)
                        if n not in USER_GATED or getattr(tools, USER_GATED[n], False)],  # the user's switch
         feedback=feedback,
+        budget=getattr(lim, "prompt_chars", PROMPT_BUDGET_CHARS),
+        max_claims=max(MAX_CLAIMS, getattr(lim, "claims", 0)),
     )

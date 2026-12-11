@@ -1416,6 +1416,189 @@ limit: 2,048 tokens per example fit, at about 10 s per step. Held-out programs (
 diverse, stem; KiCad, Eigen, ERFA, ngspice) are refused by binary, source and project name.
 Training takes any Hugging Face causal LM (`retrain.sh`), and resumes after a crash.
 
+## Third review fixes (11 December 2026)
+
+A review at 93299d1 (docs/REVIEW-3.md, item IDs F1 to F12) looked for places where a deterministic
+check gives a wrong verdict, since those are trusted over the judge. Each fix has a test in
+tests/test_audit3.py that fails at 93299d1.
+
+- **F1, an opaque predicate is pruned only with a proof.** `Executor.never` pruned a branch when no
+  sampled input satisfied it. `(a >> 8) == 2` and `n + n/2 + 1 == 0` (in /usr/bin/sort) have
+  witnesses the sampler does not draw, so real code was lost and a true "returns 1" was refuted with
+  "every path returns 0". `symex.decide` now exhausts the low bits a condition depends on and
+  `never` needs its answer. Rejected: a wider witness search (values built from the condition's
+  shifts and constants). It fixed the known cases and left the rule "not found means absent" in
+  place; it also cost 14 times the run time before caching. Rejected: keeping the sampled pruning
+  and marking verdicts that rest on it. With the proof, every branch pruned on the tuning set and on
+  the held-out obfuscated builds is still pruned, so nothing was left for a second class to cover.
+  Lost: predicates the proof cannot settle (remainder by a number that is not a power of two, more
+  than 14 input bits) keep both sides.
+- **F2, one object per expression across threads.** Hash-consing looked up and inserted in two
+  steps while two verifier threads share the table; the miss path now locks.
+- **F3, F4, the symbolic checker abstains where its reading is not the claim's.** A 64-bit register
+  named for a 32-bit operation gets no verdict (it was refuted, against the grading convention), and
+  a statement inside a negated clause gets none ("never sleeps for 600 seconds" was proved by the
+  `sleep(600)` it denies). Rejected: reading negations and inverting the verdict. "Does not sleep
+  for 700 seconds" would then be proved by any other sleep, and "never" has more than one scope.
+- **F5, F6, the validator.** A number counts as a shift product (33 as shl 5 plus an add) only for
+  the amount of a cited shift instruction, not for any number in the record. An identity claim
+  keeps its kind only when the cited records name the algorithm it names, and a signature scan with
+  no match is not a signature.
+- **F7, an attempt is posted whole, by its owner.** The posts of a finished attempt and its move to
+  review are one transaction that starts with `Board.must_hold`; review's posts, ledger rows and
+  verdict likewise. `db.tx` joins a transaction already open. Before, a worker whose lease had run
+  out posted beside the new owner under the same attempt number (giveback, recover and a reaped
+  lease under a live worker all hand the number back). Not done: the comments a worker posts while
+  it works (claimed by, share shown) stay outside; they carry no claim.
+- **F8, the judge's evidence is shared out, not cut at the end.** `judge_claims` asks the judge for
+  its budget (`judge_chars`) and gives every cited record a share around its quotes.
+- **F9, F12.** An extra judge vote uses a copy of the judge instead of moving the shared seed; 408
+  and 429 are retried like a 5xx; `maid accuracy score --log` writes its row into the table; a
+  cite's address counts toward "inside the function" only when its record confirms it.
+- **F10, the suite on a clean install.** One fine-tune test needed numpy, which neither maid nor its
+  dev extra installs, so the suite failed wherever numpy was absent (the CI image); it now skips.
+  CI itself has not started a job since 10 December (an account billing message), so the two CI
+  jobs were run by hand: Python 3.13 and 3.11 with gcc, and the clang job's files with clang.
+- **Measured.** Replay on the five graded banks: 228/254 to 229/255 kept true (89.8% both), true
+  claims struck 126 to 125, nothing else moves. The banks cannot show more: see docs/REVIEW-3.md.
+- **Left as proposals** (they change what the writer sees or writes, so they need a graded run):
+  judge disputes out of the refuted ledger, a repair turn for the single-instruction gate, the
+  calling convention passed to the validator.
+
+## Accuracy work after the third review (11 December 2026)
+
+Heather asked for every recommendation of the third review to be built. What follows is split by
+what could be measured here (no GPU) and what is built and waits for the PC.
+
+**Measured here.**
+
+- **Four more shapes in the symbolic checker** (docs/SYMBOLIC.md): which compare argument holds the
+  caller's input ("comparing each against the input string in rsi"), whether a copy goes "into the
+  same stack buffer" an earlier call filled, the range and the count of a switch's cases, and on
+  which side of a constant a function returns a value. Each refutes only on a closed case: the
+  swapped register only when the other argument is the input, the buffer only when both are fixed
+  frame offsets, the range only for a table an argument indexes from 0, the threshold only when the
+  return value follows the comparison on every sample. In-sample they strike 6 more false claims on
+  the five banks and no true one (229/255 to 229/249 kept true, 89.8% to 92.0%; false kept 26 to
+  20). They were written from those claims, so that number is not evidence they generalise. The
+  out-of-sample check is `tests/fixtures/shapes.c`, written afterwards: on 6 builds (gcc and clang,
+  -O0 to -O2) no true claim is refuted and no false one proved.
+- **A gate bench by mutation** (`maid gatebench`, gatebench.py). One fact changed in each of the
+  rules' true claims. On combo: address 365/365, callee 90/90, string 46/46, name 19/19, pairing
+  4/4 caught, and count 0/7 until the case-count shape was added (7/7 with `--binary`). Its test,
+  run over several seeds, then found a survivor: "goes to 0x1189, which calls sub_11e0" passed when
+  sub_11e0 is called in another block of the cited record. Validator rule 6c now reads the block.
+- **The rules' judgement claims, graded for the first time.** 46 claims on the four held-out
+  programs built here (stubs, main, regions, hand-offs, capability and anti-analysis hypotheses,
+  specialist notes): 41 true (89%, Wilson 77 to 95%). The 5 false ones are two rule faults, fixed
+  (REVIEW-3 F18). Sheet: docs/paper/data/heldout-rules-graded.jsonl. The mechanical branch and call
+  claims were not hand-graded; the mutation bench is their check. Looking at rule claims on
+  bench/heldout does not spend it for model claims, which nothing here read; both faults were
+  reproduced on a synthetic listing and a generic label before the fix.
+- **Tests that found faults** (REVIEW-3, F13 to F17): symex against emulate.py on random code, a
+  recorded run replayed through the pipeline (`--replay-dir`, replaymodel.py), the board under many
+  workers, worker processes and SIGKILL at arbitrary moments, the checker on a Windows x64 fixture.
+
+**Built, off or unmeasured until a graded run** (`bench/ab/ab.sh` runs the arms):
+
+- **`--judge-abstain on|off`.** The abstaining judge was an environment variable; it is now a flag
+  on every model command, carried to worker processes and written to the model pin, so the two arms
+  of an A/B differ in one recorded setting. Default off, as before. Rejected: making it the default
+  on the strength of the 53% figure. That figure says the current judge strikes badly, not that the
+  abstaining one strikes well; the replay job on the PC is the measurement.
+- **`--values on|off`** (values.py). A `values.view` record per function from symbolic execution:
+  what each call receives and where it comes from, which stack buffers are written, what eax holds
+  at return. Only values the executor knows are stated; an argument register is listed only when
+  the code set it since the last call, because a leftover register is not an argument. Default off:
+  it changes what the writer reads. Rejected: adding the facts as rule claims. A rule claim is kept
+  as true, and "eax at return" is true only for the paths followed.
+- **`--ledger-disputes on|off`.** Off keeps a judge dispute out of the refuted ledger (P1). Default
+  on: the change needs the `ledger-off` arm.
+- **The 4B as an abstaining judge for the 9B** needs no code: `--judge-endpoint` with
+  `--judge-abstain on`, the `judge4b-abstain` arm.
+
+**Not done.**
+
+- **More held-out programs.** The review said the held-out bench was four programs. There are
+  seventeen: bench/heldout (4), bench/diverse (10) and bench/stem (3). None is spent for model
+  claims, so adding programs was the wrong fix; running the arms over all three sets is the right
+  one, and the PE, Rust and Go builds need toolchains the PC has.
+- **Held-out run databases in the repository.** They are on the PC. `ab.sh` records every run, so
+  the next ones can be replayed.
+- **A repair turn for the single-instruction gate and the calling convention in the validator**
+  (P2, P3): both strike or keep model claims and want a graded sample.
+- **Lint beyond undefined names.** CI gains a job for syntax errors and undefined names; six unused
+  imports and variables in src are left.
+
+## Size limits as settings, and the writer as its own judge (11 December 2026)
+
+Heather asked what maid would need to run with a large open-weights model served in a data centre
+instead of a 9B on an 8 GB card, then asked for the small-model limits to become settings, for the
+checks to stay as they are, and for the fixes that came out of the question.
+
+**The four limits.** Four constants existed because the default model has 16K tokens of context:
+16,000 characters of evidence in a prompt (`agent.PROMPT_BUDGET_CHARS`), 4 claims the model may add
+to a task after the rules (`worker._work`), 128 instructions in a part of a long function
+(`chunks.PART`), and 16,000 characters of evidence in a judge call (`llm.JUDGE_EVIDENCE_CHARS`).
+They are `limits.Limits` now: `--limits small|large` and one option each. The defaults are the old
+values, and a default run stores the defaults, prints nothing new and builds the same prompts.
+
+- **Where they live.** In the board's meta table, like `values` and the keep gate: worker threads
+  and `--procs` processes read the same row through `Tools.limits`, so a part is never planned at
+  one size and shown at another. The two that sit on the model object (the judge's evidence cap,
+  the reply's token room) are set from the same resolved value. `maid worker` takes no limit
+  options: it reads the board.
+- **A part must be shown whole.** Review C1 was a function shown in part and graded as read. A
+  longer part with the old prompt would bring that back, so `Limits.problem()` refuses a part the
+  pinned share of the prompt cannot hold (about 125 characters of prompt an instruction: the
+  defaults show 128 in 9,600) and says the prompt size it needs. A stored row that does not fit
+  loads as the defaults.
+- **Resume.** A resumed run keeps the stored limits unless the command names others, and the part
+  size cannot change: the chunk tasks are already on the board.
+- **Derived sizes.** A function is split past a part and a quarter (160 at the default, as before).
+  The reply gets 512 tokens a claim and never less than the old 2,048. The pseudo-C's share of the
+  prompt grows with the budget; a disassembly page stays 64 instructions.
+- **The context check.** With limits other than the defaults, the run asks the server for its
+  context and stops at the start when the prompt cannot fit. Before, an oversized prompt was an
+  HTTP 400 on every task. The default path makes no new request.
+- **`large` is arithmetic, not a measurement.** 768 instructions a part, the 96,000 characters that
+  show it whole, and 8 claims (the per-step cap the schema already had). Nobody has graded a run
+  at these sizes. More evidence in a prompt can lower accuracy as easily as raise it (the 9B's
+  attention is the reason for the bottom-up notes), and 8 claims a task doubles what the judge
+  reads. The arms to run are in the hand-off note for the PC session.
+- **Not lifted.** The number of callee and member notes a task gathers (`roles.MODULE_NOTES`,
+  `ROLLUP_NOTES`), the cites a claim (4), the steps a task (6), and the 4,000 characters of any one
+  record. They are not context limits in the same way, and each changes what the writer sees.
+
+**The checks are unchanged.** The validator, the symbolic checker, the blind questions and the
+citation rule do not read these numbers. With a stronger writer they matter more, not less: the
+claims get more ambitious, and these are what say which were verified.
+
+**The writer as its own judge.** Without a second model the writer judges its own claims. That is
+the only choice on an 8 GB card, so it stays the default, but it was silent. The run now prints
+one line, the report says "The judge was the model that wrote the claims", and `--judge-self
+refuse` makes it an error for setups that have a second model to give. `_same_judge` counts a
+judge as the writer when provider, endpoint and model name are the same. Nothing measured says a
+larger model fixes this: the judge's AUROC of 0.65 was measured with the writer judging itself, and
+a judge that reads the code the way the writer did agrees with its mistakes at any size.
+
+**Servers other than llama-server.** A large model is served by vLLM or SGLang, not llama.cpp.
+Two things in `OpenAICompatModel` assumed llama-server: the context came from `/props` only, so
+the judge's evidence was never sized to the context of another server (it is read from
+`/v1/models` `max_model_len` now, when `/props` is absent), and every request carries
+`cache_prompt` and `chat_template_kwargs`. A server that validates its request and names the field
+in a 400 or 422 gets the request again without it, remembered for the model object; a refusal that
+names neither is an error as before. This is tested against a stand-in server written from the
+documented behaviour, not against vLLM or SGLang: there is no GPU here. Worker counts still come
+from `/props` slots; for another server pass `--workers`.
+
+**Not done.**
+
+- **The unflattened view for the writer** (docs/OBFUSCATION.md). It waits for the 9B run on the
+  obfuscated builds, which says whether the drop is in the writer at all.
+- **P2 and P3** of the third review: both change which model claims are kept and want a graded
+  sample.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).
@@ -1435,3 +1618,14 @@ the paper is reproduced from them. The malware-pool recipes left `sources.json` 
 weights and fine-tuning folders, and `tests/test_no_training_files.py` fails if any weight file,
 data.py chat file, fine-tuning folder or file over 5 MiB is tracked. `train-own.sh` is the
 one-command path for a user's own model.
+
+## gcc 16 -O0 builds `pick` without a jump table (11 December 2026)
+
+Landing `feat/limits-settings` on the PC (gcc 16.2.1) failed two cases of
+`test_new_shapes_never_refute_a_true_claim_or_prove_a_false_one`: the false "switch with 12 cases" and
+"range [0, 6)" claims about `pick` came back `unknown` at `-O0`, not `refuted`. gcc 16 at `-O0` builds the
+seven-case switch as a chain of compares (gcc 13, gcc 16 at `-O1`/`-O2` and clang 23 at every level use a
+jump table), and the switch shapes read the jump table only. `unknown` is the honest answer there: no
+wrong verdict. The test now requires the refutation for `pick` only on builds where `pick` dispatches
+through an indirect jump, and still requires that no false claim is proved on any build. Reading a
+compare-chain switch is left for later; it would need its own test on this build.

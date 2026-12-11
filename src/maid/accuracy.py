@@ -278,8 +278,14 @@ def log_row(s: dict, label: str, model: str, binary: str, date: str | None = Non
 
 
 def append_log(path: str, row: str) -> None:
-    """Append a row under the log table's header (the table is the last thing in the file)."""
+    """Add a row at the end of the file's last table. The log table in docs/ACCURACY.md is followed
+    by a footnote, so a row appended to the file landed under the footnote, outside the table."""
     with open(path) as f:
-        text = f.read()
-    with open(path, "a") as f:
-        f.write(("" if text.endswith("\n") else "\n") + row + "\n")
+        lines = f.read().split("\n")
+    last = max((k for k, ln in enumerate(lines) if ln.startswith("|")), default=None)
+    if last is None:
+        lines = lines + ([""] if lines and lines[-1] else []) + [row]
+    else:
+        lines.insert(last + 1, row)
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + ("" if lines[-1] == "" else "\n"))

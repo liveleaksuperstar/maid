@@ -810,6 +810,8 @@ class HeuristicModel:
         if not hit:
             return []
         name, desc, line = hit
+        if name == "frame_dummy" and not any(".init_array" in r["text"] for r in recs if r["tool"] == "xrefs.to"):
+            return []  # one jump is also any tail-call thunk; frame_dummy is the one .init_array points to
         ev = next(d["ev_id"] for d in pages if line in d["text"])
         addr = line.split(":")[0]
         cites = [_cite(ev, line.split("  ;")[0], addr)]

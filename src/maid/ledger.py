@@ -23,7 +23,7 @@ from .db import from_db, to_db
 ADDR_RE = re.compile(r"\b0x[0-9a-f]+\b")
 NAME_RE = re.compile(r"`([^`]+)`|\b(sub_[0-9a-f]+)\b")
 # validator errors that mean the claim says something the evidence contradicts, not a citing slip
-FALSE_ERRORS = ("is not on the cited line for", "no cited call or jump names")
+FALSE_ERRORS = ("is not on the cited line for", "no cited call or jump names", "does not call")
 MAX_SHOWN = 12
 
 

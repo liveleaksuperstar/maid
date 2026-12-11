@@ -100,6 +100,9 @@ def describe(model) -> dict:
                       "seed": getattr(model, "seed", None),
                       "thinking": False, "output": "json_schema",
                       **({"reason_first": True} if getattr(model, "reason_first", False) else {})}
+    from .llm import judge_abstains
+    if judge_abstains(model):  # which arm of the abstaining-judge A/B this run was
+        out["request"]["judge_abstain"] = True
     if (getattr(model, "author_votes", 1) or 1) > 1:  # self-consistency samples: N - 1 more answers per claim batch
         from .vote import SAMPLE_TEMPERATURE
         out["request"]["author_votes"] = model.author_votes

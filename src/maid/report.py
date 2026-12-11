@@ -87,7 +87,8 @@ def collect(con: sqlite3.Connection) -> dict:
             "stall_reason": get_meta(con, "stall_reason"),
             "ledger": ledger.rows(con), "knowledge": grades.summarize(con, out), "callgraph": summary,
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out),
-            "keep_gate": _keep_gate(con)}
+            "keep_gate": _keep_gate(con), "judge_self": get_meta(con, "judge_self") == "yes",
+            "limits": _limits(con)}
 
 
 def _keep_gate(con) -> dict | None:
@@ -191,6 +192,16 @@ def model_only(data: dict) -> str:
 
 
 MOVED = ("imports", "strings", "region", "data")  # enumerations: their own files, linked from report.md (U2)
+
+
+def _limits(con) -> str | None:
+    """The run's size limits in words when they are not the defaults (limits.py), else None."""
+    from .limits import load
+    lim = load(con)
+    if lim.default:
+        return None
+    return (f"{lim.prompt_chars} characters of evidence a prompt, {lim.claims} claims a task, parts of "
+            f"{lim.part_insns} instructions, {lim.judge_chars} characters a judge call")
 
 
 def unjudged(data: dict) -> int:
@@ -389,7 +400,10 @@ def markdown(data: dict) -> str:
         "Every claim below passed the validator twice: when it was made, and again at review, where each",
         "cited record is also checked to still hash to its ID. Review then checks the task's scope and",
         "disassembly coverage" + (", and a model judged whether the cited lines support the claims it was asked about"
-                                  if data.get("judged") else "; no model judged the claims in this run") + ".",
+                                  if data.get("judged") else "; no model judged the claims in this run") + "."
+        + (" The judge was the model that wrote the claims, not a second one."
+           if data.get("judged") and data.get("judge_self") else ""),
+        *([f"Size limits of this run: {data['limits']}."] if data.get("limits") else []),
         "Each citation names the evidence record, the address, and the exact text quoted from the tool output.",
         *([f"Keep threshold: {(data['keep_gate'] or {}).get('statement')} Claims under it are listed as held back."]
           if data.get("keep_gate") else []),

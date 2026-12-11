@@ -17,6 +17,7 @@ Passing claims are written back as derived evidence (note.write) that later task
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 from .evidence import EvidenceStore
@@ -122,7 +123,8 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
     if task["kind"] in ("func", "region", "chunk") and task["lo"] is not None:
         lo, hi = task["lo"], task["hi"]
         in_scope = any(
-            ci.get("addr") and lo <= int(ci["addr"], 16) < hi for c in checked for ci in c["cites"]
+            ci.get("addr") and lo <= int(ci["addr"], 16) < hi and _confirms(store.get(ci["ev"]), int(ci["addr"], 16))
+            for c in checked for ci in c["cites"]
         ) or parts and any(  # a function read in parts: its parts' notes are its own code's
             (rec := store.get(ci["ev"])) and rec["tool"] == "note.write" and (rec["args"] or {}).get("task") in parts
             for c in checked for ci in c["cites"]
@@ -141,6 +143,17 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         if not parts and not covered(ranges, lo, hi):  # a function read in parts: the parts covered it
             reasons.append(f"disassembly evidence does not cover all of [{lo:#x}, {hi:#x})")
     return (not reasons, reasons, checked, disputed)
+
+
+def _confirms(rec: dict | None, addr: int) -> bool:
+    """The record vouches for a cite's address: its range covers it or its text names it. The validator
+    can check an address only against a record that has a range or a line for it, so an address typed
+    beside a quote from a note or a list was taken on trust, and put the claim "inside" the function."""
+    if rec is None:
+        return False
+    if rec["lo"] is not None and rec["hi"] is not None:
+        return rec["lo"] <= addr < rec["hi"]
+    return any(int(h, 16) == addr for h in HEX_RE.findall(rec["text"]))
 
 
 def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: EvidenceStore,
@@ -256,9 +269,17 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     texts = cited_lines(store, ask)  # the cited lines in context, never a prefix that cuts them off (M2.5)
     cited = {ci.get("ev") for c in ask for ci in c.get("cites", [])}
     extra = [ev for ev in dict.fromkeys(context or []) if ev not in cited and store.get(ev)]
+    room = judge_room(judge, ask)
+    facts = 2500
+    if room is not None and sum(len(t) + 2 for t in texts) + (facts if extra else 0) > room:
+        # More cited text than the judge's prompt holds. The judge cuts what it is sent at its budget,
+        # from the end, so the records of the last claims were dropped whole and those claims judged on
+        # nothing ("the evidence does not show ..."). Give every record a share around its quotes instead.
+        facts = min(facts, room // 4) if extra else 0
+        texts = cited_lines(store, ask, limit=max(MIN_RECORD_CHARS, (room - facts) // max(1, len(texts)) - 2))
     if extra:
         texts = texts + ["; facts proven by code for this task (not claims under review):\n"
-                         + "\n".join(store.preview(ev, 2500) for ev in extra)]
+                         + "\n".join(store.preview(ev, facts) for ev in extra)[:max(facts, 200)]]
     if hasattr(judge, "judge_explained"):  # one call, with a reason per verdict (M2.6)
         out = judge.judge_explained(ask, texts)
         verdicts, reasons = [v for v, _, _ in out], [(r, ln) for _, r, ln in out]
@@ -271,6 +292,22 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     else:
         verdicts = [judge.judge(c, cited_lines(store, [c])) for c in ask]
     return verdicts, [("", "")] * len(ask)
+
+
+MIN_RECORD_CHARS = 300  # a cited record's share of a crowded judge prompt is never cut below this
+
+
+def judge_room(judge: Any, ask: list[dict]) -> int | None:
+    """Characters of evidence the judge's prompt holds for these claims (llm.judge_chars: sized from
+    the server's context), or None for a judge that does not say."""
+    fn = getattr(judge, "judge_chars", None)
+    if fn is None:
+        return None
+    listed = sum(len(c.get("claim", "")) + 20 + 16 * len(c.get("cites", [])) for c in ask)
+    try:
+        return int(fn(48 + 150 * len(ask), listed))
+    except Exception:  # noqa: BLE001 - a judge that cannot say is treated as one that does not
+        return None
 
 
 def combine(v: bool | None, w: bool | None) -> bool | None:
@@ -296,12 +333,11 @@ def _vote(judge: Any, ask: list[dict], texts: list[str], k: int) -> list:
         order.reverse()
     seed = getattr(judge, "seed", None)
     if isinstance(seed, int):
+        # a copy with its own seed, sharing the session and the usage counters: the judge is one object
+        # for every verifier thread, and setting its seed here and back moved the other thread's too
+        judge = copy.copy(judge)
         judge.seed = seed + k
-    try:
-        out = judge.judge_explained([ask[i] for i in order], texts)
-    finally:
-        if isinstance(seed, int):
-            judge.seed = seed
+    out = judge.judge_explained([ask[i] for i in order], texts)
     back = [None] * n
     for pos, i in enumerate(order):
         back[i] = out[pos] if pos < len(out) else (None, "", "")

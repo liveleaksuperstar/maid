@@ -34,7 +34,18 @@ jobs:
           python-version: "3.13"
       - run: sudo apt-get update && sudo apt-get install -y gcc-multilib clang lld llvm upx-ucl
       - run: pip install -e '.[dev]'
-      - run: pytest -q tests/test_e2e.py tests/test_coverage_gaps.py tests/test_forged_names.py tests/test_blocked_deps.py tests/test_selfplay.py tests/test_rule_fixes_selfplay.py tests/test_payload.py tests/test_configs.py
+      - run: pytest -q tests/test_e2e.py tests/test_coverage_gaps.py tests/test_forged_names.py tests/test_blocked_deps.py tests/test_selfplay.py tests/test_rule_fixes_selfplay.py tests/test_payload.py tests/test_configs.py tests/test_audit3.py tests/test_review4.py tests/test_symex_diff.py tests/test_limits.py
+  # Undefined names and syntax errors only: the checks that are never a matter of taste. The Ghidra
+  # scripts run under Jython with Ghidra's globals, so they are not checked.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install ruff
+      - run: ruff check --select E9,F63,F7,F82 src tests bench scripts
   fuzz:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
