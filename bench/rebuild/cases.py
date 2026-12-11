@@ -307,8 +307,119 @@ def bracket(r: random.Random):
     return c
 
 
+# ---- real tools (bench/rebuild REAL): inputs from their documented command lines; no file arguments,
+# no benchmark modes, nothing that reads the clock
+
+def cmark(r: random.Random):
+    c = []
+    frags = ["# Title", "## Sub *em*", "Setext\n===", "para with **strong** and `code` and a [link](http://x.y \"t\")",
+             "- item\n- item two\n  - nested", "1. one\n2. two", "> quote\n> more", "```c\nint x;\n```",
+             "    indented code", "<div>html</div>", "a  \nhard break", "&amp; &copy; &#35; &bogus;", "***",
+             "![img](a.png)", "auto <http://example.com>", "\"smart\" -- quotes...", "[ref]\n\n[ref]: /url",
+             "line\\\nbreak", "_under_ __strong__", "| a | b |\n|---|---|", "<script>x</script>", "* * *", "text"]
+    opts = [[], ["--to", "xml"], ["--to", "man"], ["--to", "commonmark"], ["--to", "latex"], ["--smart"],
+            ["--sourcepos"], ["--hardbreaks"], ["--unsafe"], ["--nobreaks"], ["--to", "commonmark", "--width", "30"],
+            ["--to", "html", "--safe"]]
+    for _ in range(N - 4):
+        doc = "\n\n".join(r.choice(frags) for _ in range(r.randint(1, 8)))
+        _case(c, "normal", doc + "\n", r.choice(opts))
+    _case(c, "edge", "")
+    _case(c, "edge", "*" * 50 + "\n" + "[" * 30 + "\n")
+    _case(c, "error", "x\n", ["--to", "bogus"])
+    _case(c, "error", "x\n", ["--nonsense"])
+    return c
+
+
+def xxhsum(r: random.Random):
+    c = []
+    for _ in range(N - 6):
+        data = bytes(r.randrange(256) for _ in range(r.choice([0, 1, 3, 4, 8, 15, 16, 17, 31, 32, 64, 100, 240, 241, 1000, 3000])))
+        args = [r.choice(["-H0", "-H1", "-H2", "-H3", "-H32", "-H64", "-H128"])]
+        if r.random() < 0.3: args.append("--tag")
+        if r.random() < 0.3: args.append("--little-endian")
+        _case(c, "normal", data, args + ["-"])
+    _case(c, "edge", b"", ["-"])
+    _case(c, "edge", b"abc", ["-H3", "--tag", "--little-endian", "-"])
+    _case(c, "error", b"x", ["-H9", "-"])
+    _case(c, "error", b"x", ["--nonsense"])
+    _case(c, "edge", b"0123456789abcdef  missing-file\nnot a line\n", ["-c", "-"])
+    _case(c, "edge", b"", ["-V"])
+    return c
+
+
+def jo(r: random.Random):
+    c = []
+    keys = ["a", "name", "n", "ok", "list[]", "list[]", "obj[x]", "obj[y]", "e", "pi"]
+    vals = ["1", "-2", "3.5", "1e3", "true", "false", "null", "hello", "", "\"q\"", "0x10", "[1,2]", "{\"k\":1}",
+            "007", "  spaced", "ünï"]
+    for _ in range(N - 6):
+        flags = [f for f in ("-p", "-B", "-e", "-n", "-D") if r.random() < 0.2]
+        if r.random() < 0.25:
+            args = flags + ["-a"] + [r.choice(vals) for _ in range(r.randint(0, 6))]
+        else:
+            args = flags + [f"{r.choice(keys)}={r.choice(vals)}" for _ in range(r.randint(1, 6))]
+        _case(c, "normal", "", args)
+    _case(c, "edge", "a=1\nb=two\n", [])                 # words from stdin when there are no arguments
+    _case(c, "edge", "", ["-a"])
+    _case(c, "edge", "", ["-d", ".", "a.b.c=1", "a.b.d=2"])
+    _case(c, "error", "", ["=novalue"])
+    _case(c, "error", "", ["-z"])
+    _case(c, "edge", "", ["-v"])
+    return c
+
+
+def astyle(r: random.Random):
+    c = []
+    snippets = ["int main(){if(x){y();}else{z();}return 0;}", "for(int i=0;i<n;i++){a[i]=b[i]*2;}",
+                "switch(c){case 1:f();break;default:g();}", "class A{public:A();int f(int*p,int &q)const;};",
+                "namespace n{struct S{int x;};}", "while(x--)\n  if(y) z();\n  else w();",
+                "int *p=&x; int& r=y;", "/* comment */\nvoid f(void)\n{\n\treturn;\n}", "x=a+b*c-d/e;",
+                "if (a) b(); // trailing\n", "template<class T>T max(T a,T b){return a>b?a:b;}",
+                "do{x++;}while(x<10);", "enum E{A,B,C};", "#include <stdio.h>\n#define X(a) ((a)+1)"]
+    opts = ["--style=allman", "--style=java", "--style=kr", "--style=gnu", "--style=linux", "--style=google",
+            "--style=whitesmith", "--style=pico", "--indent=spaces=2", "--indent=tab", "--indent-switches",
+            "--indent-namespaces", "--pad-oper", "--pad-paren", "--unpad-paren", "--delete-empty-lines",
+            "--break-blocks", "--add-braces", "--remove-braces", "--convert-tabs", "--max-code-length=40",
+            "--align-pointer=type", "--align-pointer=name", "--mode=java", "--attach-return-type"]
+    for _ in range(N - 4):
+        code = "\n".join(r.choice(snippets) for _ in range(r.randint(1, 5))) + "\n"
+        _case(c, "normal", code, r.sample(opts, r.randint(0, 3)))
+    _case(c, "edge", "")
+    _case(c, "edge", "{{{{\n}}}}\n", ["--style=allman"])
+    _case(c, "error", "x\n", ["--style=nonesuch"])
+    _case(c, "error", "x\n", ["--no-such-option"])
+    return c
+
+
+def xq(r: random.Random):
+    c = []
+    def el(depth):
+        name = r.choice(["a", "b", "item", "x:y", "row"])
+        attrs = "".join(f' {k}="{r.randint(0, 9)}"' for k in r.sample(["id", "n", "k"], r.randint(0, 2)))
+        if depth > 3 or r.random() < 0.3:
+            body = r.choice(["", "text", "1.5", "&lt;&amp;", "<![CDATA[raw<>]]>", "<!-- c -->"])
+        else:
+            body = "".join(el(depth + 1) for _ in range(r.randint(1, 4)))
+        return f"<{name}{attrs}>{body}</{name}>"
+    exprs = ["//b", "//@id", "/a/*", "count(//*)", "//item[@n>3]", "sum(//@n)", "//b/text()", "name(/*)",
+             "//*[not(*)]", "string(//a)", "boolean(//row)", "//b[1]", "//comment()", "//item | //row",
+             "//*[@id=//b/@id]", "concat(name(/*), '-', count(//b))", "//a[last()]", "//*[starts-with(name(), 'r')]"]
+    for _ in range(N - 7):
+        doc = '<?xml version="1.0"?>' * (r.random() < 0.3) + el(0)
+        args = r.choice([["-p"], ["-c", r.choice(exprs)], [r.choice(exprs)], [r.choice(exprs)]])
+        _case(c, "normal", doc, args)
+    _case(c, "error", "<a><b></a>", ["//b"])
+    _case(c, "error", "", ["//b"])
+    _case(c, "error", "<a/>", ["//b["])
+    _case(c, "error", "<a/>", [])
+    _case(c, "edge", "<a/>", ["//b"])
+    _case(c, "edge", "<a>\u00e9\u20ac</a>", ["string(/a)"])
+    _case(c, "edge", "<a><b>1</b><b>2</b></a>", ["-p"])
+    return c
+
+
 GENERATORS = {f.__name__: f for f in (csvstat, huffman, dates, stackvm, glob, bigfact, lru, utf8, maze, ledger,
-                                      roman, bracket)}
+                                      roman, bracket, cmark, xxhsum, jo, astyle, xq)}
 
 
 def generate(name: str, seed: int = 1) -> list[dict]:

@@ -2,8 +2,8 @@
 
 The claim-truth numbers (docs/ACCURACY.md) say how often what maid states is right. They do not say
 how much of a program maid explains: a report can be 90% right and still skip half the program.
-This bench measures the second thing in two ways, on twelve new programs nothing in maid was written
-against:
+This bench measures the second thing in two ways, on seventeen programs nothing in maid was written
+against: twelve written for it, and five real open-source tools:
 
 1. **Rebuild and compare.** A model is given maid's report and asked to write a program that behaves
    the same. The rewrite is compiled and run on the same inputs as the original; the score is the
@@ -42,9 +42,33 @@ inlined: `coverage` reports those as inlined rather than missed.
 so no fine-tune trains on them. Same rule as `bench/heldout/README.md`: never tune a rule, note or
 prompt on a mistake found here; reproduce it elsewhere and tune there. Once tuned on, the set is spent.
 
+## Real tools (`REAL` in rebuild.py)
+
+| program | project, pinned commit | language, build | functions in the .full build |
+|---|---|---|---|
+| `jo` | jpmens/jo 4ab6e55 | C, -O2 | 70 |
+| `xxhsum` | Cyan4973/xxHash 2ec67ca | C, -O3 | 107 |
+| `cmark` | commonmark/cmark 67e0430 (0.31.2) | C, -O2 | 177 |
+| `xq` | zeux/pugixml b6fecd9, behind `real/pugixml/xq.cpp` (an XPath driver, the only part written here) | C++, -O3 | 244 |
+| `astyle` | saalen/astyle 5543ebd (Artistic Style) | C++, -O2 | 590 |
+
+All stripped, all dynamically linked, none in `bench/corpus` (the fine-tune corpus) or any other
+training set, and all named in `bench/finetune/heldout.py` (by project, so a corpus recipe for any of
+them is refused). `rebuild.py build` clones each at its commit into `build/src/` and compiles it with
+gcc or g++ directly: none of the projects' own build scripts runs. cmark needs two generated
+headers; `real/cmark/` holds small hand-written ones. The sources are not committed here.
+
+Real tools have no hand-written key. Coverage counts every own function of the `.full` build
+(start-up code, the C++ standard library's instantiations and language runtimes left out), and the
+blind facet sheet samples 25 functions per tool with four generic facets: what it takes, what it
+returns, what it changes or outputs, what it is for. Rebuilding cmark or astyle from any report is a
+long shot for any model; their main figures are coverage and claim truth, and their rebuild scores
+show where the ceiling is. The `source` arm is for progs/ only.
+
 ## Cases (`cases.py`)
 
-Forty seeded inputs per program: ordinary inputs, edge cases (empty input, limits, wrap-around,
+Forty seeded inputs per program (for the real tools, built from their documented options; no file
+arguments, benchmark modes or clock): ordinary inputs, edge cases (empty input, limits, wrap-around,
 ties) and error cases (bad usage, malformed input). The expected output is never written by hand:
 `rebuild.py cases` runs the original build on each input and stores what it printed and its exit
 status. So the key is the program itself.
@@ -82,8 +106,15 @@ frontier rewriter is the stronger test and costs money, so it waits.
   outputs, effects). Keyword-based and generous; the graded figure comes from `blind.py`.
 - `blind.py make/score`: claims of every arm pooled and shuffled, function names made neutral
   (`f_1289` for both `sub_1289` and Ghidra's `FUN_00101289`) and citations left out, since only
-  maid's arm has them. Grade against the source and the `.full` build's disassembly. Scores: true
-  share with a Wilson interval, true claims per keyed function, and facets stated correctly.
+  maid's arm has them. Grade against the source and the `.full` build's disassembly. Scores, per arm
+  and per suite (own programs, real tools): true share with a Wilson interval for all claims, for
+  **purpose claims** ("this is the licence check", found by maid's own role list in `purpose.py`
+  plus a few intent phrasings) and for the rest apart, since purpose claims are the valuable ones
+  and rest on the weakest check; and **facets explained**, the share of key facets (inputs, outputs,
+  effects, purpose) the arm's claims state correctly, with the purpose facet apart.
+
+Read the true share and the explained share together. Saying less raises the first and lowers the
+second, so a cautious report cannot look better than it is.
 
 ## Safety
 
@@ -106,12 +137,14 @@ bench/rebuild/rebuild.py score rebuilt/none rebuilt/report rebuilt/source
 ```
 
 `jobs/job-rebuild-v1-9b.sh` does all of it on the PC, resumably, with the prebuilt binaries (so the
-PC reads the same bytes as the cloud build that wrote the cases, and needs no rustc or go). Ghidra is
+PC reads the same bytes as the cloud build, checked against `SHA256SUMS`, and needs no rustc or go).
+The real tools' cases are written there: the cloud build never ran them. Ghidra is
 optional: without it the `code`, `report+code` and `baseline` arms are skipped.
 
 ## Limits
 
-- Twelve programs, all small command-line tools with text in and text out. Programs that talk to a
+- Seventeen programs, all command-line tools with text in and text out; five are real, and only
+  two of those (cmark, astyle) are large. Programs that talk to a
   network, a GUI or files other than stdin are out of reach of this kind of test.
 - A rewrite can pass by guessing from the file name; the `none` arm measures how much.
 - `source` scores below 1.00 when the rewriter, not the report, is the limit: read `report` against it.

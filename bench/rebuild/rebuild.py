@@ -48,6 +48,28 @@ PROGRAMS = {
     "ledger": ("cpp", "-O1"), "maze": ("cpp", "-O2"), "roman": ("rust", "2"), "bracket": ("go", ""),
 }
 EXT = {"c": ".c", "cpp": ".cpp", "rust": ".rs", "go": ".go"}
+# Real open-source tools, pinned, built from their sources by direct compiler calls (none of their
+# build scripts run). None is in bench/corpus (the fine-tune corpus) or any training set; all are
+# listed in bench/finetune/heldout.py. "files" are globs under the clone; "local" under real/.
+REAL = {
+    "cmark": {"git": "https://github.com/commonmark/cmark", "commit": "67e04302ad37a169f76fc2460ad54ccf6577f85f",
+              "lang": "c", "opt": "-O2", "files": ["src/*.c"], "inc": ["src"], "local_inc": ["cmark"],
+              "what": "CommonMark Markdown to HTML, XML, man, LaTeX and CommonMark"},
+    "xxhsum": {"git": "https://github.com/Cyan4973/xxHash", "commit": "2ec67caeb18ec15ae60c0853174331089acddfc0",
+               "lang": "c", "opt": "-O3", "files": ["cli/*.c", "xxhash.c"], "inc": ["."],
+               "what": "xxHash checksums (XXH32, XXH64, XXH3, XXH128), check mode"},
+    "jo": {"git": "https://github.com/jpmens/jo", "commit": "4ab6e556d754519747f165e2aab09e92f3e2596a",
+           "lang": "c", "opt": "-O2", "files": ["jo.c", "json.c", "base64.c"], "inc": ["."], "libs": ["-lm"],
+           "defs": ['PACKAGE_VERSION="1.9"', "HAVE_GETOPT_H=1", "HAVE_ERR_H=1"],
+           "what": "builds JSON objects and arrays from command-line words"},
+    "astyle": {"git": "https://gitlab.com/saalen/astyle", "commit": "5543ebd589fdaadef54305bfda43a871dce7b454",
+               "lang": "cpp", "opt": "-O2", "files": ["AStyle/src/*.cpp"], "inc": [],
+               "what": "Artistic Style, a C/C++/Java source formatter (C++, about 20,000 lines)"},
+    "xq": {"git": "https://github.com/zeux/pugixml", "commit": "b6fecd916b5907edcb830b4f392f230e16d07fe1",
+           "lang": "cpp", "opt": "-O3", "files": ["src/pugixml.cpp"], "local": ["pugixml/xq.cpp"], "inc": ["src"],
+           "what": "XPath queries over XML: the pugixml library (C++) behind a 60-line driver"},
+}
+ALL = list(PROGRAMS) + list(REAL)
 ARMS = ("report", "report+code", "code", "baseline", "source", "none")
 OUT_CAP = 1 << 20
 
@@ -112,7 +134,35 @@ def sandboxed(cmd: list[str], stdin: bytes = b"", *, timeout: float = 5, cpu: in
 
 # ---------------------------------------------------------------- build
 
-def build(out: str) -> None:
+def build_real(out: str) -> dict:
+    """Clone each real tool at its pinned commit into OUT/src and compile it with gcc/g++ directly."""
+    import glob as globmod
+    man = {}
+    for p, r in REAL.items():
+        d = os.path.join(out, "src", p)
+        if not os.path.isdir(os.path.join(d, ".git")):
+            subprocess.run(["git", "clone", "-q", "--filter=blob:none", r["git"], d], check=True)
+        subprocess.run(["git", "-C", d, "-c", "advice.detachedHead=false", "checkout", "-q", r["commit"]], check=True)
+        srcs = sorted(x for g in r["files"] for x in globmod.glob(os.path.join(d, g)))
+        srcs += [os.path.join(HERE, "real", x) for x in r.get("local", [])]
+        cc = os.environ.get("CXX", "g++") if r["lang"] == "cpp" else os.environ.get("CC", "gcc")
+        full, strip = os.path.join(out, p + ".full"), os.path.join(out, p + ".strip")
+        cmd = [cc, r["opt"], "-w", "-o", full] + [f"-I{os.path.join(d, i)}" for i in r.get("inc", [])] \
+            + [f"-I{os.path.join(HERE, 'real', i)}" for i in r.get("local_inc", [])] \
+            + [f"-D{x}" for x in r.get("defs", [])] + srcs + r.get("libs", [])
+        subprocess.run(cmd, check=True)
+        shutil.copy2(full, strip)
+        subprocess.run(["strip", strip], check=True)
+        h = hashlib.sha256()
+        for x in srcs:
+            h.update(open(x, "rb").read())
+        man[p] = {"lang": r["lang"], "opt": r["opt"], "real": True, "git": r["git"], "commit": r["commit"],
+                  "full": sha256(full), "strip": sha256(strip), "sources": h.hexdigest(), "files": len(srcs)}
+        print(f"{p}: {len(srcs)} source files")
+    return man
+
+
+def build(out: str, real: bool = True) -> None:
     os.makedirs(out, exist_ok=True)
     manifest = {}
     for p, (lang, opt) in PROGRAMS.items():
@@ -130,6 +180,8 @@ def build(out: str) -> None:
         shutil.copy2(full, strip)
         subprocess.run(["strip", strip], check=True)
         manifest[p] = {"lang": lang, "opt": opt, "full": sha256(full), "strip": sha256(strip), "source": sha256(src)}
+    if real:
+        manifest.update(build_real(out))
     tools = {}
     for t in ("gcc", "g++", "rustc", "go"):
         try:
@@ -139,7 +191,7 @@ def build(out: str) -> None:
             tools[t] = "missing"
     with open(os.path.join(out, "MANIFEST.json"), "w") as f:
         json.dump({"tools": tools, "programs": manifest}, f, indent=1)
-    print(f"built {len(PROGRAMS)} programs in {out}")
+    print(f"built {len(manifest)} programs in {out}")
 
 
 # ---------------------------------------------------------------- cases
@@ -151,10 +203,13 @@ def _stdin_bytes(c: dict) -> bytes:
     return s if isinstance(s, bytes) else s.encode()
 
 
-def write_cases(build_dir: str, out: str, seed: int) -> None:
+def write_cases(build_dir: str, out: str, seed: int, programs: list[str] | None = None) -> None:
     os.makedirs(out, exist_ok=True)
-    for p in PROGRAMS:
+    for p in programs or ALL:
         exe = os.path.join(build_dir, p + ".full")
+        if not os.path.exists(exe):
+            print(f"{p}: not built, skipped")
+            continue
         rows = []
         for c in casegen.generate(p, seed):
             data = _stdin_bytes(c)
@@ -182,6 +237,8 @@ FN = re.compile(r"@fn\s+(\S+)\s*\|\s*in:(.*?)\|\s*out:(.*?)\|\s*fx:(.*?)(?:\*/|$
 
 
 def parse_key(p: str) -> list[dict]:
+    if p in REAL:
+        return []          # a real tool has no hand-written key: see coverage() and blind.py
     out = []
     with open(src_of(p)) as f:
         for line in f:
@@ -227,13 +284,41 @@ CATS = {
 STRUCTURAL = re.compile(r"^Function \S+ occupies|^\S+ calls \S+ at 0x|^\S+ is probably the runtime stub")
 
 
+CRT = re.compile(r"^(_init|_fini|_start|frame_dummy|register_tm_clones|deregister_tm_clones|__do_global_dtors_aux|"
+                 r"__libc_csu_\w+|_dl_relocate_static_pie|std::|__gnu_cxx::|__cxx|operator |__static_initialization|"
+                 r"_GLOBAL__|__clang|runtime\.|internal/|sync\.|syscall\.|os\.|fmt\.|strconv\.|unicode|bufio\.|io\.|"
+                 r"errors\.|reflect\.|type:|go:|core::|alloc::|<)")
+
+
+def is_purpose(text: str) -> bool:
+    """A claim that gives code a role ("is the licence check", "parses the header"), by maid's own
+    role list (purpose.said, purpose.unlisted), plus a few phrasings that state intent."""
+    try:
+        from maid import purpose
+        if purpose.said(text) or purpose.unlisted(text):
+            return True
+    except Exception:  # noqa: BLE001 - the bench must work without maid importable
+        pass
+    return bool(re.search(r"\b(is responsible for|its purpose|is used (to|for)|acts as|serves as|implements|"
+                          r"is the \w+ (loop|handler|parser|check|routine|entry)|main loop|entry point)\b", text, re.I))
+
+
+def own_functions(full: str) -> dict[str, int]:
+    """The program's own functions in the .full build: symbols minus C start-up code, the C++
+    standard library's instantiations and the Go/Rust runtimes."""
+    return {n: a for n, a in symbols(full).items() if not CRT.match(n)}
+
+
 def coverage(run_dir: str, p: str, full: str, model_only: bool = True) -> dict:
-    """Per keyed function: present in the binary or inlined; which facet categories (inputs, outputs,
-    effects) at least one kept model claim speaks to (model_only=False also counts the rules'
-    structural facts, which say "calls X" and "goes to ..., which returns" about every function);
-    how many claims. Automatic and approximate
-    (keyword match): it says whether the report addresses a facet, not whether it is right. The
-    graded version is `coverage-sheet` (see README)."""
+    """How much of the program the report explains, beside how much of it is true (kept-true alone
+    rewards saying less). Per function: kept model claims, and whether they speak to its inputs,
+    outputs, effects and purpose (model_only=False also counts the rules' structural facts, which
+    say "calls X" and "goes to ..., which returns" about every function).
+
+    Own programs have a key (the @fn lines): those functions, with inlined ones listed apart. Real
+    tools have none: every own function of the .full build counts, with generic facets. Automatic
+    and approximate (keywords and maid's role list): it says whether the report addresses a facet,
+    not whether it is right. The graded version is blind.py's facet sheet."""
     with open(os.path.join(run_dir, "report.json")) as f:
         rep = json.load(f)
     by_lo: dict[int, list[dict]] = {}
@@ -241,16 +326,21 @@ def coverage(run_dir: str, p: str, full: str, model_only: bool = True) -> dict:
         if t.get("lo") is not None:
             by_lo.setdefault(t["lo"], []).extend(t.get("claims") or [])
     syms = symbols(full)
-    rows, tot = [], {"in": [0, 0], "out": [0, 0], "fx": [0, 0], "fn": [0, 0]}
-    for k in parse_key(p):
-        addr = locate(k["fn"], syms)
+    key = parse_key(p)
+    if key:
+        targets = [(k["fn"], locate(k["fn"], syms), k) for k in key]
+    else:
+        targets = [(n, a, {"in": ["?"], "out": ["?"], "fx": ["?"]}) for n, a in sorted(own_functions(full).items(),
+                                                                                         key=lambda x: x[1])]
+    rows, tot = [], {"in": [0, 0], "out": [0, 0], "fx": [0, 0], "purpose": [0, 0], "fn": [0, 0]}
+    for name, addr, k in targets:
         if addr is None:
-            rows.append({"fn": k["fn"], "present": False})
+            rows.append({"fn": name, "present": False})
             continue
         allc = [c for c in by_lo.get(addr, []) if not STRUCTURAL.search(c.get("claim", ""))]
         claims = [c for c in allc if c.get("by") != "rules"] if model_only else allc
         text = " ".join(c.get("claim", "") for c in claims)
-        row = {"fn": k["fn"], "present": True, "addr": hex(addr), "claims": len(claims),
+        row = {"fn": name, "present": True, "addr": hex(addr), "claims": len(claims),
                "rule_facts": sum(c.get("by") == "rules" for c in allc)}
         tot["fn"][1] += 1
         tot["fn"][0] += bool(claims)
@@ -260,9 +350,12 @@ def coverage(run_dir: str, p: str, full: str, model_only: bool = True) -> dict:
                 row[cat] = hit
                 tot[cat][1] += 1
                 tot[cat][0] += hit
+        row["purpose"] = any(is_purpose(c.get("claim", "")) for c in claims)
+        tot["purpose"][1] += 1
+        tot["purpose"][0] += row["purpose"]
         rows.append(row)
     summary = {c: (f"{a}/{b}" if b else "-") for c, (a, b) in tot.items()}
-    return {"program": p, "model_only": model_only, "functions": rows, "summary": summary,
+    return {"program": p, "keyed": bool(key), "model_only": model_only, "functions": rows, "summary": summary,
             "inlined": [r["fn"] for r in rows if not r["present"]]}
 
 
@@ -341,6 +434,8 @@ def material(arm: str, p: str, *, run_dir: str | None, code: str | None, baselin
         with open(baseline) as f:
             parts.append("## Function descriptions\n\n" + f.read())
     if arm == "source":
+        if p in REAL:
+            raise SystemExit("the source arm is for the programs in progs/, not the real tools")
         with open(src_of(p)) as f:
             parts.append("## Source code\n\n" + f.read())
     if arm == "none":
@@ -404,7 +499,9 @@ def do_rebuild(a) -> None:
         raise SystemExit("the endpoint is not on this machine: the material leaves it, and a hosted model "
                          "costs money. Pass --allow-remote to do that on purpose.")
     out = os.path.join(a.out, a.arm)
-    for p in a.programs or list(PROGRAMS):
+    for p in a.programs or ALL:
+        if a.arm == "source" and p in REAL:
+            continue                   # a whole real tool's source is not a prompt; the arm is for progs/
         d = os.path.join(out, p)
         if os.path.exists(os.path.join(d, "done.json")):
             print(f"{p}: done already")
@@ -507,7 +604,7 @@ def do_compare(a) -> None:
     out = {}
     for p in sorted(os.listdir(a.rebuilt)):
         d = os.path.join(a.rebuilt, p)
-        if p not in PROGRAMS or not os.path.isdir(d):
+        if p not in ALL or not os.path.isdir(d):
             continue
         out[p] = compare_one(d, load_cases(a.cases, p))
         r = out[p]
@@ -532,25 +629,33 @@ def do_score(a) -> None:
     for d in a.dirs:
         with open(os.path.join(d, "scores.json")) as f:
             s = json.load(f)["programs"]
-        name = os.path.basename(os.path.normpath(d))
-        arms[name] = {p: s.get(p, {}).get("rate", 0.0) for p in PROGRAMS}
-        gone = [p for p in PROGRAMS if p not in s]
-        if gone:
-            print(f"{name}: no rewrite for {', '.join(gone)} (scored 0)")
-    print(f"{'arm':14s} {'mean pass':>9s}  95% (programs resampled)  programs >= 90%")
-    for name, rates in arms.items():
-        v = list(rates.values())
-        lo, hi = _boot(v)
-        print(f"{name:14s} {sum(v) / len(v):9.2f}  {lo:.2f}-{hi:.2f}              {sum(x >= .9 for x in v)}/{len(v)}")
-    names = list(arms)
-    for i, x in enumerate(names):
-        for y in names[i + 1:]:
-            diffs = [arms[x][p] - arms[y][p] for p in PROGRAMS]
-            lo, hi = _boot(diffs)
-            print(f"{x} - {y}: {sum(diffs) / len(diffs):+.2f} ({lo:+.2f} to {hi:+.2f}), paired by program")
-    print("\nper program:", " ".join(f"{p}" for p in PROGRAMS))
-    for name, rates in arms.items():
-        print(f"{name:14s}", " ".join(f"{rates[p]:.2f}" for p in PROGRAMS))
+        arms[os.path.basename(os.path.normpath(d))] = {p: s[p].get("rate", 0.0) if p in s else None for p in ALL}
+    for suite, progs in (("own programs (progs/)", list(PROGRAMS)), ("real tools", list(REAL))):
+        if not any(arms[n][p] is not None for n in arms for p in progs):
+            print(f"\n== {suite}: no rewrites scored")
+            continue
+        print(f"\n== {suite}: mean pass rate over programs, 95% interval with programs resampled")
+        print(f"{'arm':14s} {'mean':>5s}  interval     >=90%  missing")
+        for name, rates in arms.items():
+            v = [rates[p] or 0.0 for p in progs]
+            gone = [p for p in progs if rates[p] is None]
+            if len(gone) == len(progs):
+                continue
+            lo, hi = _boot(v)
+            print(f"{name:14s} {sum(v) / len(v):5.2f}  {lo:.2f}-{hi:.2f}    {sum(x >= .9 for x in v):2d}/{len(v)}  "
+                  f"{', '.join(gone) or '-'}")
+        names = [n for n in arms if any(arms[n][p] is not None for p in progs)]
+        for i, x in enumerate(names):
+            for y in names[i + 1:]:
+                both = [p for p in progs if arms[x][p] is not None and arms[y][p] is not None]
+                if not both:
+                    continue
+                diffs = [arms[x][p] - arms[y][p] for p in both]
+                lo, hi = _boot(diffs)
+                print(f"  {x} - {y}: {sum(diffs) / len(diffs):+.2f} ({lo:+.2f} to {hi:+.2f}), paired on {len(both)} programs")
+        print(f"{'per program':14s}", " ".join(f"{p[:7]:>7s}" for p in progs))
+        for name in names:
+            print(f"{name:14s}", " ".join("      -" if arms[name][p] is None else f"{arms[name][p]:7.2f}" for p in progs))
 
 
 # ---------------------------------------------------------------- selftest
@@ -618,8 +723,10 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build"); b.add_argument("--out", default=os.path.join(HERE, "build"))
+    b.add_argument("--no-real", action="store_true", help="only the twelve programs in progs/")
     c = sub.add_parser("cases"); c.add_argument("--build", default=os.path.join(HERE, "build"))
     c.add_argument("--out", default=os.path.join(HERE, "build", "cases")); c.add_argument("--seed", type=int, default=1)
+    c.add_argument("--programs", nargs="*")
     k = sub.add_parser("key"); k.add_argument("--out", default=os.path.join(HERE, "build", "key.json"))
     cv = sub.add_parser("coverage"); cv.add_argument("--run", required=True); cv.add_argument("--prog", required=True)
     cv.add_argument("--build", default=os.path.join(HERE, "build"))
@@ -649,9 +756,9 @@ def main(argv=None) -> None:
     if os.geteuid() == 0 and a.cmd in ("compare", "selftest", "rebuild") and not os.environ.get("REBUILD_ALLOW_ROOT"):
         raise SystemExit("run as an ordinary user: rewrites are model-written code")
     if a.cmd == "build":
-        build(a.out)
+        build(a.out, real=not a.no_real)
     elif a.cmd == "cases":
-        write_cases(a.build, a.out, a.seed)
+        write_cases(a.build, a.out, a.seed, a.programs)
     elif a.cmd == "key":
         key = {p: parse_key(p) for p in PROGRAMS}
         os.makedirs(os.path.dirname(a.out), exist_ok=True)

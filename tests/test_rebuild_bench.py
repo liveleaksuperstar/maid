@@ -33,6 +33,20 @@ def test_programs_are_never_trained_on():
     shas = heldout.source_shas()
     assert all(rebuild.sha256(rebuild.src_of(p)) in shas for p in rebuild.PROGRAMS)
     assert "rebuild" in heldout.BENCHES
+    for p, r in rebuild.REAL.items():        # real tools: refused by project name or git URL
+        assert heldout.project_hit(r["git"]), p
+
+
+def test_real_tools_have_cases_and_no_key():
+    for p in rebuild.REAL:
+        assert rebuild.parse_key(p) == []
+        cs = casegen.generate(p)
+        assert len(cs) == casegen.N and any(c["kind"] == "error" for c in cs), p
+
+
+def test_purpose_claims_are_told_apart():
+    assert rebuild.is_purpose("sub_1289 is the main loop of the interpreter")
+    assert not rebuild.is_purpose("sub_1289 compares rdi with 0x10 at 0x12a0")
 
 
 def test_extract_and_endpoint_guard():
@@ -104,6 +118,6 @@ def test_coverage_counts_model_claims_only(lru, tmp_path):
     (tmp_path / "report.json").write_text(json.dumps(rep))
     cov = rebuild.coverage(str(tmp_path), "lru", full)
     row = next(r for r in cov["functions"] if r["fn"] == "find")
-    assert row["claims"] == 1 and row["in"] and row["out"]
+    assert row["claims"] == 1 and row["in"] and row["out"] and not row["purpose"]
     main = next(r for r in cov["functions"] if r["fn"] == "main")
     assert main["claims"] == 0

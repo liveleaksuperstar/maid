@@ -1,13 +1,14 @@
 #!/bin/bash
 # timeout: 172800
 # mem: 5
-# Rebuild-and-compare bench, first round, all local (no paid API, nothing leaves the machine).
+# Rebuild-and-compare bench, first round, all local (no paid API, nothing leaves the machine):
+# twelve held-out programs (progs/) and five real open-source tools (cmark, xxhsum, jo, astyle, xq).
 # Runs inside the PC queue runner (serve, log, stage, $M9, $E, $PY), or alone with a 9B server
 # already on $ENDPOINT. Needs: a checkout of maid with bench/rebuild at $REPO, gcc, and the prebuilt
 # binaries tarball beside this file (so every machine reads the same bytes; no rustc/go needed).
 # Optional: Ghidra (GHIDRA_HOME, for the code, report+code and baseline arms; skipped without it).
 # Resumable: every step skips what it already wrote. Run as an ordinary user, never as root.
-#  1. unpack binaries, write cases (the originals' outputs) and the key
+#  1. unpack binaries, write cases (the originals' outputs, run with no network) and the key
 #  2. Ghidra export of each .strip (before the model server, so the JVM and the server never share RAM)
 #  3. maid on each .strip with the 9B; claim sheets
 #  4. baseline: Ghidra's C + the same 9B, one function at a time, no maid
@@ -29,10 +30,13 @@ mkdir -p "$O"
 cd "$REPO"
 
 # 1
-[ -s "$B/build/bracket.strip" ] || tar xzf "$here/rebuild-v1-binaries.tar.gz" -C "$B"
-[ -s "$B/build/cases/bracket.jsonl" ] || $PY "$B/rebuild.py" cases > "$O/cases.log" 2>&1
+[ -s "$B/build/xq.strip" ] || tar xzf "$here/rebuild-v1-binaries.tar.gz" -C "$B"
+(cd "$B/build" && sha256sum -c --quiet SHA256SUMS) || { log "rebuild-v1: binaries differ from the tarball's list"; exit 1; }
+P=${PROGS:-"dates huffman lru csvstat stackvm utf8 bigfact glob ledger maze roman bracket jo xxhsum cmark xq astyle"}
+todo=$(for p in $P; do [ -s "$B/build/cases/$p.jsonl" ] || echo $p; done)
+[ -z "$todo" ] || $PY "$B/rebuild.py" cases --programs $todo > "$O/cases.log" 2>&1
 $PY "$B/rebuild.py" key > /dev/null
-P="dates huffman lru csvstat stackvm utf8 bigfact glob ledger maze roman bracket"
+big() { case $1 in cmark|xq|astyle|bracket|roman) echo 21600;; *) echo 7200;; esac; }
 
 # 2
 HAVE_GH=0
@@ -57,7 +61,7 @@ for p in $P; do
   r=$O/maid/$p
   [ -s "$r/claims.jsonl" ] && continue
   $PY -m maid eval "$B/build/$p.strip" "$B/build/$p.full" --out "$r" --resume --model openai --endpoint "$ENDPOINT" \
-      --timeout 7200 > "$r.log" 2>&1
+      --timeout "$(big $p)" > "$r.log" 2>&1
   [ $? = 3 ] && { log "rebuild-v1: $p model never answered (rerun)"; continue; }
   $PY -m maid accuracy sheet --db "$r/maid.db" --out "$r/claims.jsonl" --size 400 >> "$r.log" 2>&1
 done
@@ -75,12 +79,13 @@ fi
 ARMS="none source report"
 [ $HAVE_GH = 1 ] && ARMS="$ARMS code report+code baseline"
 for arm in $ARMS; do
-  $PY "$B/rebuild.py" rebuild --arm "$arm" --runs "$O/maid" --code "$O/ghidra/{p}.json" \
+  $PY "$B/rebuild.py" rebuild --arm "$arm" --programs $P --runs "$O/maid" --code "$O/ghidra/{p}.json" \
       --baseline "$O/baseline/{p}/report.md" --endpoint "$ENDPOINT" --out "$O/rebuilt" \
       --prompt-chars 26000 --max-tokens 5000 > "$O/rebuild-$arm.log" 2>&1 || log "rebuild-v1: arm $arm stopped"
 done
 
 # 6
+$PY "$B/rebuild.py" selftest > "$O/selftest.txt" 2>&1
 for arm in $ARMS; do
   [ -d "$O/rebuilt/$arm" ] && $PY "$B/rebuild.py" compare --rebuilt "$O/rebuilt/$arm" > "$O/compare-$arm.log" 2>&1
 done
@@ -89,11 +94,11 @@ $PY "$B/rebuild.py" score $(for a in $ARMS; do [ -s "$O/rebuilt/$a/scores.json" 
 for p in $P; do $PY "$B/rebuild.py" coverage --run "$O/maid/$p" --prog "$p" --compact; done > "$O/coverage.jsonl" 2>/dev/null
 if [ $HAVE_GH = 1 ]; then
   $PY "$B/blind.py" make --arm "maid=$O/maid/{p}/claims.jsonl" --arm "baseline=$O/baseline/{p}/claims.jsonl" \
-      --out "$O/blind" > "$O/blind.log" 2>&1
+      --programs $P --out "$O/blind" > "$O/blind.log" 2>&1
 else
-  $PY "$B/blind.py" make --arm "maid=$O/maid/{p}/claims.jsonl" --out "$O/blind" > "$O/blind.log" 2>&1
+  $PY "$B/blind.py" make --arm "maid=$O/maid/{p}/claims.jsonl" --programs $P --out "$O/blind" > "$O/blind.log" 2>&1
 fi
-log "rebuild-v1: done: $(head -1 "$O/score.txt" 2>/dev/null)"
-stage rebuild-v1 "$O/score.txt" "$O/coverage.jsonl" "$O"/compare-*.log "$O/blind/claims-to-grade.jsonl" \
+log "rebuild-v1: done (score.txt, coverage.jsonl, blind/ to grade)"
+stage rebuild-v1 "$O/score.txt" "$O/selftest.txt" "$O/coverage.jsonl" "$O"/compare-*.log "$O/blind/claims-to-grade.jsonl" \
     "$O/blind/facets-to-grade.jsonl" "$O/blind/key.json"
 # upload for grading: maid/<p>/{claims.jsonl,maid.db,report.json}, baseline/<p>/, rebuilt/*/*/{main.*,log.json}, rebuilt/*/scores.json
