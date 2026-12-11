@@ -615,6 +615,37 @@ draft refuted a true strncmp claim at gcc -O2 and a "string" that was a double c
 and tested. The shapes are narrow: most kept false claims are about purpose or about arithmetic the
 claim words loosely (sub_18ea "adds" what it multiplies), which these do not read.
 
+## Return values, call counts, lengths and loops by computation (2026-12-11)
+
+More shapes in `claimcheck2.py`, and two fixes to `claimcheck.py`:
+- **bounded return values**: "returns -1" is refuted when every path's return value is bounded by
+  its form (a constant, a setcc result: 0 or 1, a choice between such, a small mask) and none can be
+  it. Fix: "returns -1" (any negative decimal) never matched the shape at all before; the number
+  pattern's alternation dropped the sign.
+- **call counts**: "sub_1a40 is called four times from sub_13b0 at 0x13b8, ..." against the calls on
+  every path through the caller, only when no path loops or is cut; listed sites must all be call sites.
+- **length arguments**: "reads up to 255 bytes", "copies 16 bytes", "with a size of 64" against the
+  length argument of the one library call the sentence names (fgets, read, memcpy, malloc, ...).
+- **loop bounds**: "loops up to 32 times" is refuted when no immediate in the function is the
+  bound, a multiple or fraction of it by a power of two up to 64, or one off.
+- **alloc/free verbs**: "allocates 24 bytes via _ZdlPvm" (operator delete) and the reverse.
+- **one-operation arithmetic**: "adds the value at [rsi+0x14] to rdi and returns it" against the
+  return value on sampled inputs, for every width the claim leaves open. "the value at rdi" without
+  brackets is read both ways (graders marked the same phrase true on combo and false on tok).
+- **pointer fix**: "the structure pointed to by rdi" was refuted for `movsd xmm0, [rdi+0x10]`,
+  an instruction symex does not model (a true claim on the unseen shapes build). A register named
+  inside brackets of an unmodelled instruction now makes the answer unknown.
+
+**In-sample** (the 14 graded banks, 846 true, 327 false): true refuted 0 before and after, false
+refuted 48 before and after, replay kept true 550/611 (90.0%) both. Nothing here was written from
+these banks' kept false claims, and none of them has these shapes in a checkable form.
+**Unseen** (889 ungraded claims: the ten diverse-v1 9B runs and the four 9B calibration runs on
+combo; every claim the checker decides was graded here by hand from the source and disassembly):
+main refutes 1 claim, and it is true (the movsd pointer); this branch refutes 2, both false
+("allocates ... via _ZdlPvm"), and proves 8 more, all true (call counts with their sites).
+tests/test_claimcheck2.py's fixture, built eight ways, now holds 26 true claims never refuted and 13
+false ones never proved (refuted at -O1). Small: these shapes are rare in the model's claims.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
