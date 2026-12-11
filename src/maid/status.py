@@ -16,7 +16,8 @@ function, region and data object gets exactly one status:
                   the part it saw (review C1);
   verified        it is interpreted, and every kept interpretive claim was also checked
                   deterministically against the code (claim["check"]["result"] == "proved",
-                  written by the symbolic checker) and held.
+                  written by the symbolic checker, or by the trace checker when the user's
+                  trusted program was run) and held.
 
 Call and jump sites whose target is decided at run time are counted next to the status
 (callgraph.py), not folded into it: a function can be interpreted and still call something
@@ -36,7 +37,7 @@ COVERING = ("junk", "library")  # tasks that cover many inventory functions at o
 
 
 def proved(claim: dict) -> bool:
-    """The claim passed a deterministic check (the symbolic checker's mark), not only review."""
+    """The claim passed a deterministic check (the symbolic or trace checker's mark), not only review."""
     chk = claim.get("check")
     return isinstance(chk, dict) and chk.get("result") == "proved"
 

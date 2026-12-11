@@ -121,6 +121,15 @@ class Server:
                     "model_wait": {"type": "number",
                                    "description": "seconds to wait for an unavailable model before going on "
                                                   "with the rules alone (default 600)"},
+                    "risky": {"type": "boolean",
+                              "description": "the risky-or-unknown-software switch, default true: the binary is never "
+                                             "run. false asks to run it confined to check claims, which happens only "
+                                             "if the user marked this exact file trusted in a terminal (maid trust "
+                                             "add FILE) and no malware signal matches; this tool cannot do that"},
+                    "trace_runs": {"type": "array", "items": {"type": "object"},
+                                   "description": "with risky false: runs as {args: [...], stdin: str, files: {name: text}}"},
+                    "trace_evidence": {"type": "boolean",
+                                       "description": "with a trace: show the writer what each function did in the runs"},
                     "resume": {"type": "boolean", "description": "continue the existing board"},
                     "retry_blocked": {"type": "boolean"},
                     "wait": {"type": "boolean", "description": "block until the run ends (default: return at "
@@ -307,10 +316,16 @@ class Server:
         # the new file at once (two first connections racing for the schema lock stalled a CI run).
         connect(db_path).close()
 
+        from . import trace
+        risky = args.get("risky", True) is not False  # anything but an explicit false keeps the switch on
+        runs = [trace.Run.parse(r) for r in (args.get("trace_runs") or [])][:trace.MAX_RUNS] or None
+
         def go():
             try:  # the coordinator opens its SQLite connection in the thread that uses it
+                status, traced = trace.decide_and_trace(s.binary, risky=risky, runs=runs)
                 coord = Coordinator(db_path, s.binary, model, workers, timeout=timeout, strict=strict,
                                     log=lambda *_: None, judge_model=judge_model, model_wait=model_wait)
+                trace.store(coord.con, s.binary, status, traced, "on" if args.get("trace_evidence") else "off")
                 res = coord.run()
                 run["result"] = {"status": res.status, "elapsed_s": round(res.elapsed, 2),
                                  "coverage": res.coverage.as_dict()}

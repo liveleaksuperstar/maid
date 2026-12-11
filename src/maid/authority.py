@@ -52,11 +52,14 @@ USER_ONLY: dict[str, str] = {
     "delete-data": "delete runs, evidence or reports",
     "ghidra-script": "run a Ghidra script that is not in the vetted set",
     "remote-endpoint": "send evidence to a model endpoint that is not on this machine",
+    "trust-target": "mark one program you know (this exact file, by its sha256) as trusted software, so that "
+                    "maid may run it, confined, to check claims (`maid run --no-risky`); kept until you remove it",
     "analyst-verdict": "record your verdicts on claims (right, wrong, a correction): they change the report, "
                        "the ledger, the accuracy grades and what the knowledge base tells later runs",
 }
 
 GRANT_TTL = 15 * 60  # seconds a grant stays valid
+NOT_GRANTABLE = {"trust-target"}  # confirmed only where it is used (`maid trust add`), never as a grant
 # A batch of runs against one endpoint (a teacher model over a corpus, `maid frontier`) may be granted
 # once for many uses, for longer; every other action stays one use, 15 minutes.
 MULTI_USE = {"remote-endpoint"}
@@ -296,6 +299,8 @@ def grant(action: str, terminal: Terminal | None = None, ttl: int = GRANT_TTL, f
     endpoint URL); SCOPED actions need one."""
     if action not in USER_ONLY:
         raise ValueError(f"unknown action {action!r}; one of {', '.join(USER_ONLY)}")
+    if action in NOT_GRANTABLE:
+        raise ValueError(f"{action} is not granted ahead: use `maid trust add FILE` in a terminal")
     if action in SCOPED and not for_:
         raise ValueError(f"{action} needs --for (the exact target it allows, e.g. https://host/v1)")
     if (uses != 1 or ttl > GRANT_TTL) and action not in MULTI_USE:

@@ -437,8 +437,12 @@ class Worker(threading.Thread):
 
     def checker(self):
         """The symbolic claim checker for this worker's binary, built once (it caches paths)."""
-        if not self.symbolic:
-            return None
+        if not self.symbolic:  # the trace checks still run when the program was traced
+            if getattr(self, "_trace_only", None) is None:
+                from .tracecheck import Combined
+                t = self._traced()
+                self._trace_only = Combined(None, t) if t is not None else False
+            return self._trace_only or None
         if self._checker is None:
             from .claimcheck import Checker
             try:
@@ -446,7 +450,28 @@ class Worker(threading.Thread):
             except Exception:  # an unreadable binary is the rest of the run's problem, not review's
                 self.symbolic = False
                 return None
+            traced = self._traced()
+            if traced is not None:  # the user's trusted program was run (`--no-risky`): its trace checks too
+                from .tracecheck import Combined
+                self._checker = Combined(self._checker, traced)
         return self._checker
+
+    def _traced(self):
+        """The trace checker for this run, when the program was traced (risk.py, trace.py); else None."""
+        from .db import connect, get_meta
+        try:
+            con = connect(self.db_path)
+            try:
+                raw = get_meta(con, "trace") or ""
+            finally:
+                con.close()
+            if not raw:
+                return None
+            from .trace import Trace
+            from .tracecheck import TraceChecker
+            return TraceChecker(self.binary, Trace.of(json.loads(raw)))
+        except Exception:  # noqa: BLE001  a damaged trace costs the trace checks, not the run
+            return None
 
     def _critique(self, board: Board, store: EvidenceStore, task: dict, claims: list[dict], judge: Any):
         """The adversarial critic on the task's headline model claims (critic.py)."""

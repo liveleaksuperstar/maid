@@ -83,16 +83,19 @@ class Fact:
     found: str  # what the code shows
     addrs: list[int] = field(default_factory=list)
     span: tuple[int, int] = (0, 0)
+    source: str = "symbolic"  # or "trace": a run of the program (tracecheck.py)
 
     def line(self) -> str:
         at = ", ".join(f"{a:#x}" for a in self.addrs[:6])
-        return f"{self.result}: {self.says!r}: {self.found}" + (f" [{at}]" if at else "")
+        by = "[run] " if self.source == "trace" else ""
+        return f"{by}{self.result}: {self.says!r}: {self.found}" + (f" [{at}]" if at else "")
 
 
 @dataclass
 class Check:
     result: str  # proved, refuted, unknown
     facts: list[Fact]
+    by: str = "symbolic"  # which checker decided it: "symbolic" or "trace"
 
     def text(self) -> str:
         return "\n".join(f.line() for f in self.facts)
