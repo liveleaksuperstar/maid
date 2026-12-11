@@ -3,8 +3,20 @@
 **Hand maid a binary, get back a reverse-engineering report you can check line by line: every
 claim cites the evidence behind it. It runs offline, on an ordinary PC or laptop.**
 
-**M**ulti-**a**gent **i**nstrumented **d**issection: a static reverse-engineering toolkit for
-x86 and x86-64 binaries (PE, ELF, Mach-O) that runs on a small local model.
+maid is an evidence-backed binary analysis automation framework for x86 and x86-64 programs
+(PE, ELF, Mach-O). Explaining a page of assembly is something any capable language model can do;
+maid's value is the system around the model. It extracts evidence from the whole binary
+systematically, works through every function without an analyst orchestrating each step, checks
+every claim against that evidence, tracks what is verified, only interpreted or still unknown,
+and leaves an analysis anyone can audit.
+
+It runs on a small local model by default, which is right most of the time, not always; an opt-in
+hosted mode sends the binary to a frontier model and is right nearly always on the programs
+measured so far. Both are measured below, with their limits. A head-to-head against a well-built
+Ghidra-plus-LLM workflow, on the same binaries and budget, is in progress; until it is done, maid
+has not been shown to beat that workflow.
+
+(The name: **M**ulti-**a**gent **i**nstrumented **d**issection.)
 
 ## What it does
 
@@ -78,7 +90,8 @@ and nothing in the gate caught it.
 
 On the four held-out programs in [`bench/heldout/`](bench/heldout/) (a hash-table store, the
 run-length coder, a loader-like beacon and a postfix calculator; none used to tune prompts,
-rules or the gate), with Qwen3.5-9B, 109 model claims were graded by hand from the C source:
+rules or the gate), with Qwen3.5-9B, 109 model claims were graded against the C source by a
+Claude model (a person spot-checked 30 of them and agreed on all 30):
 
 | | claims | true | 95% interval |
 |---|---|---|---|
@@ -91,11 +104,75 @@ from 47% true as written. Four small programs is a small sample: read these as "
 kept claims in four are right on code maid has not seen", not as a precise rate. maid scores
 higher on the program its rules and prompts were developed against, and that number does not
 carry over. Every measurement, with its interval and data, is in
-[docs/ACCURACY.md](docs/ACCURACY.md); the grading was spot-checked by a person, who agreed on
-30 of 30 claims.
+[docs/ACCURACY.md](docs/ACCURACY.md).
 
 The rules' own facts (calls, strings, branches, boundaries) are much more reliable; see
 [Results](#results).
+
+## Local or hosted
+
+| | local (default) | hosted (opt-in) |
+|---|---|---|
+| model | Qwen3.5-9B on your own machine | a frontier model (Claude or OpenAI) through its API |
+| the binary | never leaves your machine | its contents are sent to the provider, after a warning and your confirmation |
+| kept claims true, held-out programs | 46 of 64 (72%, 60 to 81%) | 94 of 94 with the judge on (96 to 100%); 132 of 135 (98%, 94 to 99%) with the judge off, the default for a hosted writer |
+| cost | your electricity | about $1 to $2 per held-out program, $5.54 for the 42-function test program |
+
+```bash
+export ANTHROPIC_API_KEY=...                    # or OPENAI_API_KEY with --provider openai
+maid run ./some-binary --provider anthropic     # maid asks before sending anything
+```
+
+See [docs/MODELS.md](docs/MODELS.md) for providers, keys and fallbacks.
+
+The hosted numbers come from one run of Claude (claude-opus-5-5) on the same four held-out
+programs, on 11 December 2026. A second Claude grader, blind to which model wrote each claim,
+agreed with the first on 133 of 135 Claude claims and 106 of 109 of the 9B's. A hosted writer
+runs with the judge off because, judging its own claims, it struck 41 of them and 38 were true
+([docs/DECISIONS.md](docs/DECISIONS.md#a-frontier-writer-and-the-judge-after-it-11-december-2026)).
+Data: [docs/paper/data/frontier/](docs/paper/data/frontier/).
+
+### What these numbers do not show
+
+- **Small programs.** The four held-out programs are small C programs built at `-O1`. Nothing
+  here says how maid does on large, `-O2`, C++, stripped real-world or obfuscated code. A larger
+  benchmark on varied unseen binaries, compared against a Ghidra-plus-model baseline, is in
+  progress.
+- **Kept-true is not coverage.** A report that says less scores higher on "kept claims true".
+  How much of each program the claims actually explain is the other half of the measure, and the
+  new benchmark scores it alongside truth.
+- **The graders are Claude models**, the same family as the hosted writer, and a claim's style
+  can hint at which model wrote it. One person checked 30 of the 9B's claims; no person has
+  checked the hosted claims yet.
+- **Purpose is the hard part.** Most of maid's checks test low-level facts (values, branches,
+  arguments). Claims about what a function is for ("the licence check") rest mostly on the
+  model and the judge, and that is where the local model's mistakes concentrate.
+
+## Correct it: mark claims right or wrong
+
+You are the final grader. Every claim in the report has an ID (`c:` and 12 hex digits); mark it
+right or wrong from the command line, from Ghidra (**Tools > maid > Mark claim**), or from an
+MCP client, and maid feeds the verdict back:
+
+```bash
+maid feedback list --db out/maid.db                       # claims with their IDs
+maid feedback mark c:1a2b3c4d5e6f wrong --db out/maid.db \
+    --why "it reads argv, not a file" --correct "It parses the command line." --name parse_args
+maid feedback mark c:1a2b3c4d5e6f right --db out/maid.db
+maid feedback import out/report.verdicts.jsonl --db out/maid.db   # the file Ghidra writes
+maid report --db out/maid.db                              # the report with your verdicts
+```
+
+- A wrong claim moves to the report's struck claims and the ledger's refuted ones; a true claim the judge struck comes back; your correction becomes a claim of its own, citing what
+  you wrote.
+- Verdicts and names on functions go into a local knowledge base, so a later run on any binary
+  with a matching function starts from what you said.
+- `maid feedback export` turns your verdicts into a graded bank for measuring accuracy.
+
+maid asks for a code on your terminal before it applies verdicts, so a model or text in a
+sample cannot apply one; over MCP a verdict is only proposed until you accept it. Details:
+[docs/USAGE.md](docs/USAGE.md#maid-feedback) and
+[integrations/ghidra](integrations/ghidra/README.md).
 
 ## Make it better: train your own model on its mistakes
 
@@ -264,9 +341,6 @@ What remains:
 
 ## Limits
 
-- **Static only.** maid never runs the sample. Code that is decrypted or unpacked at run time
-  stays opaque, apart from what the rules can decode statically (in-place XOR loops, stack
-  strings, API hashes).
 - **x86 and x86-64 only.** ARM, MIPS, .NET, Java and APK/DEX are refused.
 - **Purpose is the weak spot.** The most common false claims left are wrong guesses about what a
   function is for, misread data flow and swapped argument roles. The judge passed all eleven

@@ -19,6 +19,16 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Documentation
 
+- README positions maid as an evidence-backed binary analysis automation framework, and says
+  plainly that a head-to-head against a Ghidra-plus-LLM workflow is in progress and not yet won.
+- README: a "Correct it" section near the top on marking claims right or wrong from the CLI,
+  Ghidra or MCP, and what maid does with the verdicts.
+- README pitches maid as a local assistant that is right most of the time and shows its work,
+  with an opt-in hosted mode: a local-against-hosted table on the held-out programs (9B 46/64 kept
+  true; Claude 94/94 with the judge on, 132/135 with it off), costs, and what the numbers do not show
+  (small `-O1` programs, kept-true is not coverage, Claude graders, purpose claims). Frontier grades
+  added under docs/paper/data/frontier/. The held-out grades are now described as Claude-graded with a
+  human spot check, not "by hand".
 - README rewritten to be read top-down: what maid does in four steps, an annotated excerpt of a
   real report on a held-out program with each model claim's grade, and the raw model against the
   gated report on the four held-out programs (61% against 72% true, with intervals).

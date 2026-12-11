@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 
 from . import symex as sx
 from .inventory import function_at, function_starting
-from .claimcheck2 import MoreShapes
+from .claimcheck2 import ArithShapes, LoopShapes, MoreShapes, possible
 from .symex import C, S, X
 
 VERSION = "claimcheck-1"
@@ -134,7 +134,7 @@ def num(s: str) -> int:
     return int(s, 16) if s.lower().startswith("0x") else int(s)
 
 
-class Checker(MoreShapes):
+class Checker(MoreShapes, LoopShapes, ArithShapes):
     """Checks for one binary; function paths are computed once and reused."""
 
     def __init__(self, binary):
@@ -210,7 +210,8 @@ class Checker(MoreShapes):
         for fn in (self._arg, self._opcode, self._case, self._ops, self._signbit, self._branch, self._pointer,
                    self._direction, self._moved, self._shift, self._returns, self._swapped, self._same_buffer,
                    self._index_range, self._case_count, self._threshold, self._callarg, self._void,
-                   self._string, self._cmpstr):
+                   self._string, self._cmpstr, self._call_count, self._length,
+                   self._alloc_verb, self._loop_bound, self._arith):
             try:
                 facts += fn(text, task)
             except RecursionError:
@@ -412,7 +413,7 @@ class Checker(MoreShapes):
         return "refuted", "; ".join(dict.fromkeys(seen)) or "no register changes that way"
 
     # ------------------------------------------------------------------ returns: what a function hands back
-    RET_NUM = re.compile(r"\breturns?\s+(?:the\s+value\s+|the\s+constant\s+)?\(?(-?\s?" + NUM[1:-1] + r")\)?"
+    RET_NUM = re.compile(r"\breturns?\s+(?:the\s+value\s+|the\s+constant\s+)?\(?(-?\s?(?:" + NUM[1:-1] + r"))\)?"
                          r"(?![\w-]*\s*(?:bytes?|elements?|items?|characters?|entries|times))", re.I)
     RET_ARG = re.compile(r"\breturns?\s+(?:the\s+)?(?:original\s+|unchanged\s+)?(?:input\s+)?\(?"
                          r"(rdi|rsi|rdx|rcx|edi|esi|edx|ecx|first argument|second argument|third argument)\)?"
@@ -511,8 +512,14 @@ class Checker(MoreShapes):
                                     "under that condition it returns " + " or ".join(
                                         dict.fromkeys(f"{sx.signed(g, 32)}" for g in sorted(got))), addrs, m.span()))
                     continue
-                consts = {r.const for _, r in rets}
-                if None in consts:  # a computed value could be anything: nothing is refuted
+                consts = set()
+                for _, r in rets:  # a computed value counts only when its form bounds it (setcc: 0 or 1)
+                    vs = possible(r)
+                    if vs is None:
+                        consts = None
+                        break
+                    consts |= {v & 0xffffffff for v in vs}
+                if consts is None:  # a computed value could be anything: nothing is refuted
                     continue
                 if v32 in consts:
                     continue  # one path returns it; when it does is not checked here
@@ -788,6 +795,13 @@ class Checker(MoreShapes):
                 return used, how
         if any(p.end == "cap" for p in paths):
             return None, "a path was cut at the loop cap"
+        # An instruction symex does not model (movsd xmm0, [rdi+0x10]) records no dereference: if the
+        # register is written inside brackets anywhere in f, its use as an address cannot be ruled out.
+        regs = "|".join(_names_of(fm))
+        odd = {int(u.split(":")[0], 16) for p in paths for u in p.unmodelled if u.startswith("0x")}
+        if any(i.addr in odd and re.search(r"\[[^\]]*\b(?:" + regs + r")\b[^\]]*\]", i.text)
+               for i in self.b.decode(f.lo, f.hi)):
+            return None, "an address expression names it in an instruction this does not model"
         return False, "all paths followed"
 
     # ------------------------------------------------------------------ loop direction

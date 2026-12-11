@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static const unsigned char table[8] = {1, 5, 3, 6, 0x55, 0, 9, 2};
 long counter;
@@ -29,6 +30,18 @@ __attribute__((noinline)) int command(const char *line) {
     return 0;
 }
 
+__attribute__((noinline)) long spin(const unsigned char *p) {
+    long h = 0;
+    for (int i = 0; i < 32; i++) h = h * 31 + p[i];
+    return h;
+}
+__attribute__((noinline)) long thrice(long x) { return weigh(x, 1) + weigh(x, 2) + weigh(x, 3); }
+__attribute__((noinline)) long readin(char *d) { return read(0, d, 300); }
+__attribute__((noinline)) int is_big(long x) { return x > 1000; }
+__attribute__((noinline)) double half(const double *p) { return p[1] * 0.5; }
+__attribute__((noinline)) char *dupe(const char *s) { char *d = malloc(40); if (d) strncpy(d, s, 39); return d; }
+__attribute__((noinline)) void drop(char *p) { free(p); }
+
 int main(int argc, char **argv) {
     char buf[64];
     double wh[2] = {2.0, 3.5};
@@ -38,5 +51,10 @@ int main(int argc, char **argv) {
     bump(st);
     printf("%ld %ld %ld %ld %d %d %f %p\n", setter(buf), getter(buf), chain(argc), relay(argc, 5), lookup(),
            command(buf), area(wh), (void *)find(buf, ':'));
+    char out[300];
+    readin(out);
+    char *d = dupe(buf);
+    printf("%ld %ld %d %f %s\n", spin((unsigned char *)buf), thrice(argc), is_big(argc), half(wh), out);
+    drop(d);
     return argv[0][0] == 'x';
 }
