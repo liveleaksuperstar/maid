@@ -1388,6 +1388,34 @@ callback and the ID token check are tested against fakes and a locally signed to
 `maid login openai --chatgpt` confirms the flow; the first `maid frontier --programs combo` run
 confirms the estimate against real usage.
 
+## Fine-tuning the 9B on real programs (2026-12-10)
+
+maid's default is now the 9B, so the fine-tune targets it. On the 8 GB RX 7600, which also drives
+the desktop (about 1.1 GB), the old train.py could not load it: the 9B's input embedding and its
+separate output layer are 2 GB each in bf16 and the vision tower 0.8 GB, next to 3.6 GB of NF4
+layers. train.py now keeps the embedding on the CPU, drops the vision tower, quantizes the output
+layer, keeps each checkpointed layer input in pinned RAM (its own checkpoint, same gradients as
+plain backpropagation, tested) and computes the loss in chunks: about 5.3 to 5.8 GB at 7K tokens by
+arithmetic. The dry run measures it on the card at a ladder of lengths before any long run. The
+export merges shard by shard (5 GB of RAM instead of 19 GB), bit-identical to PEFT's merge.
+
+More data comes from real programs (docs/CORPUS.md): 18 open-source projects and six leaked-source
+malware families, built across compilers and options, with answer keys derived from their debug
+builds. A derived key cannot rule out what it cannot see, so the grader got three spec fields
+(`decidable_roles`, `opaque_guard`, `algos_complete`) that narrow what it marks false; self-play
+specs leave them out and grade as before. Checked on the hand-graded combo banks: 89% agreement
+against 90% for the hand-written key, on fewer decided claims. Splits are by project or family;
+picol, tinyxml2, microsocks and LightAidra are always held out, and MalwareBazaar samples (kept
+zipped, read in memory) are a test set only.
+
+Measured on the PC since (December 10): the 6 GB per-job cap holds at every step. Export runs in
+under 1 GiB (row-chunked GGUF conversion, llama-quantize in slabs; byte-identical files). Loading
+leaked RAM until every CPU-to-GPU copy went through pinned memory: on this ROCm stack a copy from
+ordinary memory kept the source's pages (anonymous peak 2.85 GiB after the fix). The card is the
+limit: 2,048 tokens per example fit, at about 10 s per step. Held-out programs (bench/heldout,
+diverse, stem; KiCad, Eigen, ERFA, ngspice) are refused by binary, source and project name.
+Training takes any Hugging Face causal LM (`retrain.sh`), and resumes after a crash.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

@@ -112,9 +112,11 @@ def cmd_run(a) -> int:
             env["MAID_RECORD_DIR"] = os.path.abspath(os.path.join(out, "record"))
         with open(os.path.join(out, "eval.json"), "w") as f:
             r = subprocess.run(cmd, stdout=f, env=env)
-        if r.returncode == 0:
+        if r.returncode == 0 or (a.accept_partial and r.returncode == 1):
+            # 1: maid stopped early (its --timeout, or stalled); the claims it verified are still graded
             with open(os.path.join(out, "done.json"), "w") as f:
-                json.dump({"seconds": round(time.time() - t0, 1), "args": a.maid}, f)
+                json.dump({"seconds": round(time.time() - t0, 1), "args": a.maid,
+                           "partial": r.returncode == 1}, f)
         else:
             print(f"  maid eval exited {r.returncode}; run it again to resume", file=sys.stderr)
     return 0
@@ -210,6 +212,8 @@ def main(argv=None) -> int:
                    help="make a Ghidra export per build first and pass it with --decompiled (needs GHIDRA_INSTALL_DIR)")
     r.add_argument("--record", action="store_true",
                    help="keep every model request and reply in runs/<build>/record/ (fine-tuning data)")
+    r.add_argument("--accept-partial", action="store_true",
+                   help="count a run maid ended early (exit 1, e.g. its --timeout on a large program) as done")
     r.set_defaults(fn=cmd_run)
     gr = sub.add_parser("grade")
     gr.add_argument("--runs", default="runs", help="folder name per build for this arm of an A/B run (default runs)")

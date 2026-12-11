@@ -45,6 +45,9 @@ from maid.llm import ModelUnavailable, OpenAICompatModel  # noqa: E402
 from maid.validator import Validator  # noqa: E402
 from maid.verify import judge_claims  # noqa: E402
 
+sys.path.insert(0, HERE)
+import heldout  # noqa: E402
+
 # What the judge may say for a failed check: the category only. The grader's own detail names the
 # answer key's functions ("no output in run_it"), which a stripped build does not show.
 REASONS = {
@@ -73,9 +76,19 @@ def sha256(path: str) -> str:
     return h.hexdigest()
 
 
-def forbidden_shas() -> set[str]:
-    """SHA-256 of every binary behind the hand-graded banks: their claims are test data only."""
+def listed_shas(paths: list[str]) -> set[str]:
+    """--forbid files: one hex SHA-256 per line (e.g. the MalwareBazaar test set, bazaar.py forbid)."""
     out = set()
+    for path in paths:
+        with open(path) as f:
+            out |= {ln.split()[0].lower() for ln in f if re.fullmatch(r"[0-9a-fA-F]{64}", (ln.split() or [""])[0])}
+    return out
+
+
+def forbidden_shas() -> set[str]:
+    """SHA-256 of every binary behind the hand-graded banks and the held-out programs (bench/heldout,
+    bench/diverse): their claims are test data only."""
+    out = heldout.binary_shas()
     for p in glob.glob(os.path.join(ROOT, "bench", "accuracy", "combo*")):
         if p.endswith((".strip", ".full")):
             out.add(sha256(p))
@@ -90,13 +103,51 @@ def forbidden_shas() -> set[str]:
     return out
 
 
+_HELD_SOURCES: set[str] | None = None
+
+
+def held_out(prog_dir: str) -> str | None:
+    """Why a program may not be trained on, or None: its recipe names a held-out project, or one of
+    its source files is a held-out program's source (heldout.py)."""
+    global _HELD_SOURCES
+    info = spec_of(prog_dir)
+    try:
+        with open(os.path.join(prog_dir, "source.json")) as f:
+            info = {**info, **json.load(f)}
+    except (OSError, ValueError):
+        pass
+    hit = heldout.recipe_hit(info)
+    if hit:
+        return f"built from {hit}"
+    if _HELD_SOURCES is None:
+        _HELD_SOURCES = heldout.source_shas()
+    for p in glob.glob(os.path.join(prog_dir, "*")):
+        if p.endswith(heldout.SOURCE_EXT) and os.path.isfile(p) and sha256(p) in _HELD_SOURCES:
+            return f"{os.path.basename(p)} is a held-out program's source"
+    return None
+
+
 def norm(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip().lower())
 
 
+def spec_of(prog_dir: str) -> dict:
+    try:
+        with open(os.path.join(prog_dir, "spec.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
 def source_id(prog_dir: str, fallback: str) -> str:
-    """What a program is, independent of where it sits: the hash of its source. Every corpus starts
-    at seed 1 by default, so corpus-a/sp3 and corpus-b/sp3 are the same program and must share a split."""
+    """What a program is, independent of where it sits. A real program (bench/corpus) is its project
+    or malware family: every program of one group shares a split, so code from one project (sbase's
+    libutil, Mirai's bot and loader) is never on both sides. A self-play program is the hash of its
+    source: every corpus starts at seed 1 by default, so corpus-a/sp3 and corpus-b/sp3 are the same
+    program and must share a split."""
+    group = spec_of(prog_dir).get("group")
+    if group:
+        return f"grp:{group}"
     src = os.path.join(prog_dir, "prog.c")
     return "src:" + sha256(src)[:16] if os.path.isfile(src) else fallback
 
@@ -241,9 +292,14 @@ def main(argv=None) -> int:
     ap.add_argument("--pos-ratio", type=float, default=2.0,
                     help="judge, training split: all-true examples per example with a false claim (0: all)")
     ap.add_argument("--no-author", action="store_true")
+    ap.add_argument("--forbid", action="append", default=[],
+                    help="file of SHA-256 digests never to train on (repeatable), e.g. the MalwareBazaar test set")
+    ap.add_argument("--test-groups", default="",
+                    help="comma-separated corpus groups always held out, on top of those sources.json marks holdout")
     a = ap.parse_args(argv)
 
-    bad = forbidden_shas()
+    bad = forbidden_shas() | listed_shas(a.forbid)
+    forced = {g for g in a.test_groups.split(",") if g}
     rng = random.Random(a.seed)
     split: dict[str, list[dict]] = {"train": [], "test": []}
     stats = {"runs": 0, "programs": {"train": set(), "test": set()}, "sources": {"train": set(), "test": set()}, "author": {}, "no_recording": 0}
@@ -253,12 +309,22 @@ def main(argv=None) -> int:
             con.row_factory = sqlite3.Row
             sha = get_meta(con, "sha256") or ""
             if sha in bad:
-                print(f"{out}: this is the hand-graded combo binary; its claims are test data only", file=sys.stderr)
+                print(f"{out}: this binary is test data only (a hand-graded bank, bench/heldout or a --forbid list)",
+                      file=sys.stderr)
                 return 2
             program = f"{os.path.basename(os.path.abspath(corpus))}/{prog}"
+            why = held_out(d)
+            if why:
+                print(f"{out}: {why}; held-out programs are never trained on (bench/finetune/heldout.py)",
+                      file=sys.stderr)
+                return 2
             ident = source_id(d, program)
-            part = "test" if in_test(ident, a.test_share, a.seed) else "train"
-            meta = {"program": program, "source": ident, "build": b["id"], "cc": b.get("cc"), "opt": b.get("opt"), "sha256": sha}
+            spec = spec_of(d)
+            held = bool(spec.get("holdout")) or spec.get("group") in forced
+            part = "test" if held or in_test(ident, a.test_share, a.seed) else "train"
+            pool = spec.get("pool") or "selfplay"
+            meta = {"program": program, "source": ident, "pool": pool, "build": b["id"], "cc": b.get("cc"),
+                    "opt": b.get("opt"), "sha256": sha}
             rows = accuracy.load(os.path.join(out, "claims.jsonl"))
             try:
                 from maid.binary import Binary
@@ -279,6 +345,8 @@ def main(argv=None) -> int:
             stats["runs"] += 1
             stats["programs"][part].add(program)
             stats["sources"][part].add(ident)
+            stats.setdefault("pools", {}).setdefault(part, {}).setdefault(pool, 0)
+            stats["pools"][part][pool] += 1
 
     os.makedirs(a.out, exist_ok=True)
     counts = {}
@@ -293,18 +361,23 @@ def main(argv=None) -> int:
             for x in xs:
                 f.write(json.dumps(x, ensure_ascii=False) + "\n")
         counts[part] = {"judge": len(judge), "author": len(author),
+                        "by_pool": {p: sum(1 for x in judge + author if x.get("pool") == p)
+                                    for p in sorted({x.get("pool") for x in judge + author})},
                         "judge_claims_true": sum(sum(x["labels"]) for x in judge),
                         "judge_claims_false": sum(len(x["labels"]) - sum(x["labels"]) for x in judge)}
     manifest = {"corpora": [os.path.abspath(c) for c in a.corpus], "seed": a.seed, "test_share": a.test_share,
                 "open": a.open, "pos_ratio": a.pos_ratio, "runs": stats["runs"],
                 "runs_without_recording": stats["no_recording"],
                 "programs": {k: sorted(v) for k, v in stats["programs"].items()},
-                "counts": counts, "author_filter": stats["author"], "forbidden_sha256": sorted(bad)}
+                "counts": counts, "author_filter": stats["author"], "forbidden_sha256": sorted(bad),
+                "runs_by_pool": stats.get("pools", {}), "test_groups": sorted(forced),
+                "groups": {k: sorted(v) for k, v in stats["sources"].items()}}
     with open(os.path.join(a.out, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)
     overlap = stats["sources"]["train"] & stats["sources"]["test"]
     assert not overlap, overlap
-    print(json.dumps({"runs": stats["runs"], "counts": counts, "author_filter": stats["author"],
+    print(json.dumps({"runs": stats["runs"], "runs_by_pool": stats.get("pools", {}), "counts": counts,
+                      "author_filter": stats["author"],
                       "runs_without_recording": stats["no_recording"]}, indent=1))
     return 0
 

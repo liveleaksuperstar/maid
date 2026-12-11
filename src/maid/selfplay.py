@@ -268,6 +268,12 @@ class Truth:
                 self.pointer_taken.add(f.name)
         self.strings = [t for _, _, t in self.bin.strings()]
         self.names_visible = bool(self.spec.get("names_visible", False))
+        # Programs whose spec is derived from source and debug info (bench/corpus) rather than written
+        # by the generator: only some purposes can be ruled out (those that need a library call), and
+        # not where an unresolved indirect call could reach one; a named algorithm is only confirmed.
+        self.decidable_roles: set[str] = set(self.spec.get("decidable_roles", DECISIVE))
+        self.algos_complete = bool(self.spec.get("algos_complete", True))
+        self.opaque_guard = bool(self.spec.get("opaque_guard", False))
         self.tasks: dict[int, dict] = {}
         if db is not None:
             for r in db.execute("SELECT id, kind, payload, lo FROM tasks"):
@@ -342,6 +348,16 @@ class Truth:
     def known(self, name: str) -> bool:
         return name in self.sfuncs
 
+    def opaque(self, names: set[str]) -> bool:
+        """Some function among them makes a call the key cannot follow (through a pointer)."""
+        return any(f.indirect for n in names for f in self.by_name.get(n, []))
+
+    def can_rule_out(self, family: str, names: set[str]) -> bool:
+        """May a claim of this purpose be marked false when the key does not show it?"""
+        if family not in self.decidable_roles:
+            return False
+        return not (self.opaque_guard and self.opaque(names))
+
     def task_scope(self, task: int | None) -> set[str] | None:
         """The functions a task was about (a module's members, a special's), or None for the whole program."""
         t = self.tasks.get(task) if task is not None else None
@@ -378,6 +394,48 @@ IMPORT_ROLES = {
     "getaddrinfo": ["network"], "inet_pton": ["network"], "htons": ["network"],
     "fopen": ["file"], "open": ["file"], "fread": ["file"], "fclose": ["file"], "unlink": ["file"],
     "strcmp": [], "memcmp": [], "strncmp": [],
+    # the rest of libc's output, file, process, network and time calls, for programs whose key comes
+    # from their own source (bench/corpus): a purpose the key cannot show must not be marked false
+    "vprintf": ["output"], "vfprintf": ["output"], "fputc": ["output", "file"], "putc": ["output", "file"],
+    "putchar_unlocked": ["output"], "putc_unlocked": ["output", "file"], "fputc_unlocked": ["output", "file"],
+    "fputs_unlocked": ["output", "file"], "fwrite_unlocked": ["output", "file"], "puts_unlocked": ["output"],
+    "dprintf": ["output", "file"], "vdprintf": ["output", "file"], "__vfprintf_chk": ["output"],
+    "__vprintf_chk": ["output"], "__dprintf_chk": ["output", "file"], "err": ["output"], "errx": ["output"],
+    "warn": ["output"], "warnx": ["output"], "verr": ["output"], "verrx": ["output"], "vwarn": ["output"],
+    "vwarnx": ["output"], "psignal": ["output"], "writev": ["output", "file"], "pwrite": ["file"],
+    "pwrite64": ["file"], "vsyslog": ["output"], "openlog": ["output"],
+    "fopen64": ["file"], "open64": ["file"], "openat": ["file"], "openat64": ["file"], "creat": ["file"],
+    "freopen": ["file"], "fdopen": ["file"], "read": ["file"], "pread": ["file"], "pread64": ["file"],
+    "readv": ["file"], "fgets": ["file"], "fgetc": ["file"], "getc": ["file"], "getline": ["file"],
+    "getdelim": ["file"], "fscanf": ["file"], "__isoc99_fscanf": ["file"], "fflush": ["file"],
+    "fseek": ["file"], "fseeko": ["file"], "ftell": ["file"], "ftello": ["file"], "rewind": ["file"],
+    "opendir": ["file"], "fdopendir": ["file"], "readdir": ["file"], "readdir64": ["file"], "closedir": ["file"],
+    "stat": ["file"], "lstat": ["file"], "fstat": ["file"], "stat64": ["file"], "lstat64": ["file"],
+    "fstat64": ["file"], "fstatat": ["file"], "fstatat64": ["file"], "statx": ["file"], "__xstat": ["file"],
+    "__lxstat": ["file"], "__fxstat": ["file"], "rename": ["file"], "renameat": ["file"], "remove": ["file"],
+    "unlinkat": ["file"], "mkdir": ["file"], "mkdirat": ["file"], "rmdir": ["file"], "link": ["file"],
+    "linkat": ["file"], "symlink": ["file"], "symlinkat": ["file"], "readlink": ["file"], "readlinkat": ["file"],
+    "truncate": ["file"], "ftruncate": ["file"], "ftruncate64": ["file"], "chmod": ["file"], "fchmod": ["file"],
+    "fchmodat": ["file"], "chown": ["file"], "fchown": ["file"], "lchown": ["file"], "fchownat": ["file"],
+    "mkstemp": ["file"], "mkstemp64": ["file"], "tmpfile": ["file"], "access": ["file"], "faccessat": ["file"],
+    "utimensat": ["file"], "futimens": ["file"], "utime": ["file"], "utimes": ["file"], "mkfifo": ["file"],
+    "mknod": ["file"], "fsync": ["file"], "fdatasync": ["file"], "sendfile": ["file"], "copy_file_range": ["file"],
+    "nftw": ["file"], "ftw": ["file"], "glob": ["file"], "realpath": ["file"], "chdir": ["file"], "fchdir": ["file"],
+    "getcwd": ["file"], "flock": ["file"], "lockf": ["file"], "mmap": ["file"], "mmap64": ["file"],
+    "execv": ["exec"], "execvpe": ["exec"], "execle": ["exec"], "execlp": ["exec"], "execveat": ["exec"],
+    "fexecve": ["exec"], "posix_spawn": ["exec"], "posix_spawnp": ["exec"],
+    "unsetenv": ["env"], "putenv": ["env"], "clearenv": ["env"], "__secure_getenv": ["env"],
+    "socketpair": ["network"], "bind": ["network"], "listen": ["network"], "accept": ["network"],
+    "accept4": ["network"], "sendto": ["network"], "sendmsg": ["network"], "recvfrom": ["network"],
+    "recvmsg": ["network"], "setsockopt": ["network"], "getsockopt": ["network"], "getsockname": ["network"],
+    "getpeername": ["network"], "shutdown": ["network"], "gethostbyname": ["network"],
+    "gethostbyname2": ["network"], "gethostbyaddr": ["network"], "getnameinfo": ["network"],
+    "freeaddrinfo": ["network"], "inet_addr": ["network"], "inet_aton": ["network"], "inet_ntoa": ["network"],
+    "inet_ntop": ["network"], "ntohs": ["network"], "htonl": ["network"], "ntohl": ["network"],
+    "alarm": ["timing"], "ualarm": ["timing"], "clock_nanosleep": ["timing"], "clock": ["timing"],
+    "times": ["timing"], "difftime": ["timing"], "localtime": ["timing"], "localtime_r": ["timing"],
+    "gmtime": ["timing"], "gmtime_r": ["timing"], "mktime": ["timing"], "strftime": ["timing"],
+    "setitimer": ["timing"], "timer_create": ["timing"], "timer_settime": ["timing"],
 }
 
 
@@ -731,6 +789,8 @@ class Grader:
                     if algo == "sha" and m[0].lower() == "sha":
                         continue
                     ok = bool(ALGO_ALIASES.get(algo, {algo}) & have)
+                    if not ok and not self.t.algos_complete:
+                        continue  # the key names some algorithms, not all: absence proves nothing
                     out.append(Check("algos", ok, f"'{m[0]}' is not implemented here (code has: "
                                      f"{', '.join(sorted(have)) or 'no named algorithm'})", (s + m.start(), s + m.end())))
         return out
@@ -746,6 +806,8 @@ class Grader:
             for fam, rx in FAMILIES.items():
                 for m in rx.finditer(seg):
                     if _negated(seg, m.start()):
+                        continue
+                    if fam not in have and not self.t.can_rule_out(fam, names):
                         continue
                     out.append(Check("roles", fam in have, f"'{m[0]}': no {fam} in "
                                      f"{', '.join(sorted(n for n in names if self.t.known(n))[:4])}",
