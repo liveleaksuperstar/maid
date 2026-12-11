@@ -220,3 +220,19 @@ def test_a_teacher_build_with_no_output_is_not_done(tmp_path):
     assert teacher.FATAL.search("model server https://x/v1 unavailable: server answered 402")
     assert teacher.FATAL.search("402 Client Error: Payment Required for url")
     assert not teacher.FATAL.search("0x402: mov eax, 1")
+
+
+def test_judge_ctx_sizes_requests_to_fit_training(tmp_path, graded, monkeypatch):
+    """--judge-ctx builds each judge request the way review does for a server with that context, so
+    long examples are trimmed around their quotes instead of being skipped by train.py --max-len."""
+    data = _data()
+    monkeypatch.setattr(data, "forbidden_shas", lambda: set())
+    corpus = _corpus(tmp_path, graded)
+    longest = {}
+    for ctx in (None, 1024):
+        out = tmp_path / f"o{ctx}"
+        assert data.main([corpus, "--out", str(out), "--no-author"] + (["--judge-ctx", str(ctx)] if ctx else [])) == 0
+        xs = [json.loads(x) for p in ("train", "test") for x in open(out / f"{p}.jsonl")]
+        longest[ctx] = max(len(x["messages"][1]["content"]) for x in xs)
+        assert json.loads((out / "manifest.json").read_text())["judge_ctx"] == ctx
+    assert longest[1024] < longest[None]

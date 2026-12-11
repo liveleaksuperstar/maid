@@ -161,9 +161,11 @@ def in_test(program: str, share: float, seed: int) -> bool:
 class Recorder(OpenAICompatModel):
     """A judge that sends nothing: it keeps the request review would send and answers 'no verdict'."""
 
-    def __init__(self):
+    def __init__(self, ctx: int | None = None):
         super().__init__("http://127.0.0.1:9/v1")
-        self._n_ctx = None  # no server: the evidence budget is the constant, as before
+        # no server: the evidence budget is the constant, or sized for a context of `ctx` tokens the way
+        # review sizes it for a server that says its context (--judge-ctx: examples that fit training)
+        self._n_ctx = ctx
         self.calls: list[list[dict]] = []
 
     def _chat(self, messages, schema, max_tokens=None, retry=True, kind="act", meta=None, purpose="author"):
@@ -185,7 +187,7 @@ def reason(row: dict) -> str:
 
 
 def judge_examples(rows: list[dict], con: sqlite3.Connection, known: set[str] | None, rng: random.Random,
-                   meta: dict) -> list[dict]:
+                   meta: dict, ctx: int | None = None) -> list[dict]:
     store = EvidenceStore(con, get_meta(con, "sha256") or "")
     validator = Validator(store, known)
     by_task: dict[int, list[tuple[dict, dict]]] = {}
@@ -200,7 +202,7 @@ def judge_examples(rows: list[dict], con: sqlite3.Connection, known: set[str] | 
         rng.shuffle(items)
         for k in range(0, len(items), GROUP):
             group = items[k:k + GROUP]
-            rec = Recorder()
+            rec = Recorder(ctx)
             judge_claims(store, rec, [c for _, c in group], accuracy.proven_ids(con, store.sha, task))
             if len(rec.calls) != 1:
                 continue
@@ -294,6 +296,9 @@ def main(argv=None) -> int:
     ap.add_argument("--no-author", action="store_true")
     ap.add_argument("--forbid", action="append", default=[],
                     help="file of SHA-256 digests never to train on (repeatable), e.g. the MalwareBazaar test set")
+    ap.add_argument("--judge-ctx", type=int,
+                    help="size each judge request's evidence for a context of this many tokens, as review does "
+                         "for a server with that context, so examples fit train.py --max-len (e.g. 2048)")
     ap.add_argument("--teacher-runs", action="append", default=[], metavar="NAME",
                     help="a teacher model's recorded runs (selfplay.py run --runs NAME --record, another model "
                          "serving): its claim batches, minus every claim the grader did not mark true, become "
@@ -338,7 +343,7 @@ def main(argv=None) -> int:
                 known = Binary(os.path.join(d, b["path"])).known_names()
             except Exception:  # noqa: BLE001 - names only sharpen the validator; replay runs without them too
                 known = None
-            split[part] += judge_examples(rows, con, known, rng, meta)
+            split[part] += judge_examples(rows, con, known, rng, meta, a.judge_ctx)
             rec = os.path.join(out, "record")
             if not a.no_author:
                 if os.path.isdir(rec):
@@ -401,7 +406,7 @@ def main(argv=None) -> int:
                         "judge_claims_true": sum(sum(x["labels"]) for x in judge),
                         "judge_claims_false": sum(len(x["labels"]) - sum(x["labels"]) for x in judge)}
     manifest = {"corpora": [os.path.abspath(c) for c in a.corpus], "seed": a.seed, "test_share": a.test_share,
-                "open": a.open, "pos_ratio": a.pos_ratio, "runs": stats["runs"],
+                "open": a.open, "pos_ratio": a.pos_ratio, "judge_ctx": a.judge_ctx, "runs": stats["runs"],
                 "runs_without_recording": stats["no_recording"],
                 "programs": {k: sorted(v) for k, v in stats["programs"].items()},
                 "counts": counts, "author_filter": stats["author"], "teacher_filter": stats.get("teacher", {}), "forbidden_sha256": sorted(bad),
