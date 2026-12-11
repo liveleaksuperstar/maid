@@ -259,3 +259,24 @@ def test_a_role_cites_what_shows_it(tmp_path):
     assert check("sub_1000 runs a command through system@plt at 0x1004 and prints nothing.").ok
     assert check("sub_1000 calls system@plt at 0x1004 without logging the command.").ok
     assert not check("sub_1000 calls system@plt at 0x1004 to exfiltrate data.").ok
+
+
+def test_the_vote_tally_counts_supports_without_changing_verdicts(tmp_path):
+    from maid.verify import judge_claims
+    store = EvidenceStore(connect(str(tmp_path / "w.db")), "sha")
+    ev = _rec(store, "disasm.range", "0x1000: ret")
+
+    class J:
+        judge_votes, seed = 3, 1
+
+        def judge_explained(self, claims, evidence):
+            s = self.seed
+            # "a" always supported, "b" never, "c" supported on the first vote only, "d" never answered
+            return [({"a": True, "b": False, "c": s == 1, "d": None}[c["claim"]], "", "") for c in claims]
+
+    claims = [{"claim": x, "kind": "behavior", "cites": [{"ev": ev, "quote": "0x1000: ret"}]} for x in "abcd"]
+    tally: list = []
+    verdicts, _ = judge_claims(store, J(), claims, None, tally)
+    assert verdicts == [True, False, True, None]
+    assert tally == [[3, 3], [0, 3], [1, 3], [0, 0]]
+    assert judge_claims(store, J(), claims)[0] == verdicts
