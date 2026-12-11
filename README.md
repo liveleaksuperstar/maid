@@ -1,5 +1,8 @@
 # maid
 
+**Hand maid a binary, get back a reverse-engineering report you can check line by line: every
+claim cites the evidence behind it. It runs offline, on an ordinary PC or laptop.**
+
 **M**ulti-**a**gent **i**nstrumented **d**issection: a static reverse-engineering toolkit for
 x86 and x86-64 binaries (PE, ELF, Mach-O) that runs on a small local model.
 
