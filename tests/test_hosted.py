@@ -405,3 +405,21 @@ def test_real_openai_sdk_request():
     path, body = seen[0]
     assert path.endswith("/responses") and body["store"] is False
     assert body["text"]["format"]["strict"] is True
+
+
+def test_hosted_writer_defaults_to_no_judge():
+    from types import SimpleNamespace as NS
+    from maid.cli import _judge
+    base = dict(strict=False, judge=None, model="openai")
+    assert _judge(NS(**base, provider="local")) == "interpretive"
+    assert _judge(NS(**base, provider="anthropic")) == "off"  # frontier writer: judge struck mostly true claims
+    assert _judge(NS(**dict(base, judge="all"), provider="anthropic")) == "all"  # still on when asked for
+    assert _judge(NS(**dict(base, strict=True), provider="openai")) == "all"
+
+
+def test_cost_line_names_the_fallback_model():
+    from maid.hosted import cost_line
+    u = {"author": {"author": {"calls": 3, "prompt_tokens": 10, "completion_tokens": 5, "cost_usd": 0.5,
+                               "fallbacks": 2, "fallback_by:claude-opus-4-8": 2}}}
+    line = cost_line(u)
+    assert "2 answered by its fallback model (claude-opus-4-8: 2)" in line

@@ -1629,3 +1629,29 @@ jump table), and the switch shapes read the jump table only. `unknown` is the ho
 wrong verdict. The test now requires the refutation for `pick` only on builds where `pick` dispatches
 through an indirect jump, and still requires that no false claim is proved on any build. Reading a
 compare-chain switch is left for later; it would need its own test on this build.
+
+## A frontier writer, and the judge after it (11 December 2026)
+
+First live `maid frontier` run (claude-opus-5-5, effort medium, main fc532ac, Heather's key, $11.31 for
+all five programs). Hand-graded against the sources (one Opus grader, not blind): on the four held-out
+programs Claude kept 94 of 94 true claims (95% interval 96-100) and 132 of its 135 claims were true
+before review; the 9B's held-out run (10 December, same grader) kept 46 of 64 (72%, 60-81), 66 of 109
+raw. combo: 127 of 130 kept, 147 of 151 raw. combo's rule grader called most of its sample false;
+nearly all of those were grader errors (it reads the claim's own words as quoted strings, and flags
+role words such as "opcode", "password" and "hash"), so self-play grades of long claims are not
+trusted until that is fixed.
+
+The judge (Claude judging Claude) struck 41 held-out claims: 38 true, 1 false, 2 borderline. With a
+writer that strong it removes almost only true findings, so **a hosted writer now runs with the judge
+off by default** (`_judge` in cli.py, and the MCP server); `--judge interpretive|all` still turns it
+on, and the validator, citations and symbolic checks are unchanged. A local writer keeps the judge.
+Replayed on that day's claims, judge off keeps 132 of 135 true (98%) instead of 94 of 94 (100%): three
+wrong claims kept against 38 true ones regained. The `hybrid-claude` / `hybrid-gpt` frontier arms test
+the other half: the 9B writes, the frontier model judges and summarises.
+
+Two more fixes from the run. `maid frontier` checks before it starts that the grants it needs are
+waiting when it has no terminal (one `remote-endpoint` per provider URL and one `big-model-pass` cover
+the whole command, since its runs share one process), instead of failing at the first hosted run. And
+calls answered by a provider's server-side fallback model (28 of 300 here) are now counted per model
+(`fallback_by:<model>` in usage, named in the report's cost line) and priced as that model when maid
+knows its price.
