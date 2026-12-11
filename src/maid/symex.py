@@ -26,6 +26,7 @@ What the model is, and is not:
 
 from __future__ import annotations
 
+import weakref
 import zlib
 from dataclasses import dataclass, field
 
@@ -64,18 +65,45 @@ class X:
     and, or, xor, mul, shl, lshr, ashr, udiv, sdiv, urem, srem, not, zext, sext, trunc,
     eq, ne, ult, ule, slt, sle (width 1), lnot, land, lor (width 1), ite (cond, a, b)."""
 
-    __slots__ = ("op", "a", "w", "_h", "_s")
+    __slots__ = ("op", "a", "w", "_h", "_s", "_d", "depth", "__weakref__")
+    # Hash-consed: one object per distinct expression, so equality is identity. Comparing two
+    # separately built copies of a shared graph field by field takes time exponential in its depth
+    # (mixed boolean-arithmetic obfuscation builds exactly such graphs).
+    _interned: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+
+    def __new__(cls, op: str, a: tuple, w: int):
+        key = (op, a, w)
+        got = cls._interned.get(key)
+        if got is not None:
+            return got
+        self = object.__new__(cls)
+        self.op, self.a, self.w = op, a, w
+        self._h = hash(key)
+        self._s = None
+        self._d = None
+        dep = 0
+        for k in a:
+            if isinstance(k, X):
+                dep = max(dep, k.depth)
+            elif isinstance(k, tuple):
+                for t in k:
+                    if isinstance(t, tuple) and t and isinstance(t[0], X):
+                        dep = max(dep, t[0].depth)
+        self.depth = dep + 1
+        cls._interned[key] = self
+        return self
 
     def __init__(self, op: str, a: tuple, w: int):
-        self.op, self.a, self.w = op, a, w
-        self._h = hash((op, a, w))
-        self._s = None
+        pass  # set up once in __new__
 
     def __hash__(self):
         return self._h
 
     def __eq__(self, o):
-        return isinstance(o, X) and self._h == o._h and self.op == o.op and self.w == o.w and self.a == o.a
+        return self is o
+
+    def __reduce__(self):
+        return (X, (self.op, self.a, self.w))
 
     def __repr__(self):
         return show(self)
@@ -107,11 +135,20 @@ def _kids(x: X):
     return [k for k in x.a if isinstance(k, X)]
 
 
+def _walk(x: X):
+    """Every node of x once (x is a graph: shared parts are visited once)."""
+    seen, todo = set(), [x]
+    while todo:
+        k = todo.pop()
+        if id(k) in seen:
+            continue
+        seen.add(id(k))
+        yield k
+        todo.extend(_kids(k))
+
+
 def _syms(x: X, out: set[str]) -> None:
-    if x.op == "s":
-        out.add(x.a[0])
-    for k in _kids(x):
-        _syms(k, out)
+    out.update(k.a[0] for k in _walk(x) if k.op == "s")
 
 
 def C(v: int, w: int) -> X:
@@ -244,9 +281,33 @@ def trunc(a: X, w: int) -> X:
     return X("trunc", (a,), w)
 
 
+def _ite_consts(x: X):
+    """(c, a, b) when x is ite(c, a, b) with constant arms, seen through zext/sext/trunc."""
+    if x.op == "ite" and x.a[1].op == "c" and x.a[2].op == "c":
+        return x.a
+    if x.op in ("zext", "sext", "trunc"):
+        k = _ite_consts(x.a[0])
+        if k is not None:
+            f = (lambda v: trunc(v, x.w)) if x.op == "trunc" else (lambda v: ext(x.op, v, x.w))
+            return k[0], f(k[1]), f(k[2])
+    return None
+
+
 def cmp(op: str, a: X, b: X) -> X:
     if a.op == "c" and b.op == "c":
         return C(int(_cmp(op, a.a[0], b.a[0], a.w)), 1)
+    # A compare of a two-way constant choice with a constant is that choice's condition, its
+    # negation, or a constant: the state-variable test of a flattened dispatcher.
+    for x, k, flip in ((a, b, False), (b, a, True)):
+        ic = _ite_consts(x) if k.op == "c" else None
+        if ic is not None:
+            c, t, f = ic
+            rt = cmp(op, k, t) if flip else cmp(op, t, k)
+            rf = cmp(op, k, f) if flip else cmp(op, f, k)
+            if rt.op == "c" and rf.op == "c":
+                if rt.a[0] == rf.a[0]:
+                    return rt
+                return c if rt.a[0] else lnot(c)
     if a == b:
         return C(int(op in ("eq", "ule", "sle")), 1)
     if op == "ne":
@@ -297,10 +358,31 @@ def ite(c: X, a: X, b: X) -> X:
     return X("ite", (c, a, b), a.w)
 
 
-def subst(x: X, m: dict) -> X:
-    """x with each sub-expression in m replaced (registers at entry by their values elsewhere)."""
+def subst(x: X, m: dict, _memo: dict | None = None) -> X:
+    """x with each sub-expression in m replaced (registers at entry by their values elsewhere).
+    Memoized per call: a shared sub-expression is rebuilt once, not once per path to it."""
     if x in m:
         return m[x]
+    if _memo is None:
+        _memo = {}
+    got = _memo.get(id(x))
+    if got is not None:
+        return got[1]
+    r = _subst(x, m, _memo)
+    _memo[id(x)] = (x, r)  # keeps x alive, so its id is not reused during this call
+    return r
+
+
+def _subst(x: X, m: dict, memo: dict) -> X:
+    def subst(v, m):  # the memoized recursion
+        if v in m:
+            return m[v]
+        got = memo.get(id(v))
+        if got is not None:
+            return got[1]
+        r = _subst(v, m, memo)
+        memo[id(v)] = (v, r)
+        return r
     op, a, w = x.op, x.a, x.w
     if op in ("c", "s"):
         return x
@@ -423,13 +505,12 @@ def ev(x: X, env: Env) -> int:
 
 
 def _consts(x: X, out: set[int]) -> None:
-    if x.op == "c":
-        out.add(signed(x.a[0], x.w) if x.w > 1 else x.a[0])
-    elif x.op == "lin":
-        out.add(signed(x.a[0], x.w))
-        out.update(-signed(x.a[0], x.w) // max(1, abs(signed(c, x.w))) for _, c in x.a[1])
-    for k in _kids(x):
-        _consts(k, out)
+    for k in _walk(x):  # each shared node once: a graph's tree form can be exponentially large
+        if k.op == "c":
+            out.add(signed(k.a[0], k.w) if k.w > 1 else k.a[0])
+        elif k.op == "lin":
+            out.add(signed(k.a[0], k.w))
+            out.update(-signed(k.a[0], k.w) // max(1, abs(signed(c, k.w))) for _, c in k.a[1])
 
 
 def _mix(h: int) -> int:
@@ -472,9 +553,37 @@ def satisfiable(cond: list[X], fixed: dict | None = None) -> Env | None:
     return next(envs(1, cond, fixed), None)
 
 
+MAX_DEPTH = 160  # a value nested deeper becomes unknown: recursion over it would pass Python's limit,
+# and only obfuscation (long mixed boolean-arithmetic chains in one block) builds such values
+SHOW_MAX = 512  # longer renderings become a digest: text of a shared expression graph grows exponentially
+
+
+def _digest(x: X) -> int:
+    """A run-independent 32-bit digest of an expression's structure (str hashes are salted per
+    process, so hash() would order terms differently from run to run). Linear in the graph."""
+    if x._d is None:
+        parts = [x.op, str(x.w)]
+        for k in x.a:
+            if isinstance(k, X):
+                parts.append(f"#{_digest(k):08x}")
+            elif isinstance(k, tuple):
+                parts.append(",".join(f"#{_digest(t):08x}:{c}" if isinstance(t, X) else repr(t) for t, c in k))
+            else:
+                parts.append(repr(k))
+        x._d = zlib.crc32("|".join(parts).encode())
+    return x._d
+
+
 def show(x: X) -> str:
     if x._s is not None:
         return x._s
+    x._s = s = _show(x)
+    if len(s) > SHOW_MAX:
+        x._s = s = f"<{x.w}-bit expression #{_digest(x):08x}>"
+    return s
+
+
+def _show(x: X) -> str:
     op, a, w = x.op, x.a, x.w
     if op == "c":
         v = signed(a[0], w) if w > 1 else a[0]
@@ -514,7 +623,6 @@ def show(x: X) -> str:
         sym = {"and": "&", "or": "|", "xor": "^", "mul": "*", "shl": "<<", "lshr": ">>u", "ashr": ">>",
                "udiv": "/u", "sdiv": "/", "urem": "%u", "srem": "%"}.get(op, op)
         s = f"{_paren(a[0])} {sym} {_paren(a[1])}"
-    x._s = s
     return s
 
 
@@ -590,6 +698,8 @@ class Executor:
         names = binary.plt_names() if hasattr(binary, "plt_names") else {}
         self._plt = dict(names or {})
         self.tables = binary.jump_tables()
+        self._flat: dict[tuple[int, int], frozenset[int]] = {}
+        self.opaque: dict[int, int] = {}  # branch address -> the successor kept (an opaque predicate)
 
     # ---------------------------------------------------------------- helpers
     def name(self, target: int | None) -> str | None:
@@ -648,6 +758,8 @@ class Executor:
             new = ext("zext", trunc(v, size), 64)
         else:
             new = bitop("or", bitop("and", old, C(~mask(size), 64)), ext("zext", trunc(v, size), 64))
+        if new.depth > MAX_DEPTH:
+            new = self.fresh(f"deep {fam}")  # see MAX_DEPTH
         s.regs[fam] = new
         s.writes.append((addr, fam, trunc(v, size) if size < 64 else v, s.n))
 
@@ -690,6 +802,8 @@ class Executor:
         return Ld(a, nbytes)
 
     def store(self, s: _State, a: X, nbytes: int, v: X, at: int) -> None:
+        if v.depth > MAX_DEPTH:
+            v = self.fresh("deep store", v.w)
         s.derefs.append((at, a, nbytes, "w"))
         s.mem = [(sa, sn, sv) for sa, sn, sv in s.mem if sa != a]
         s.mem.append((a, nbytes, trunc(v, nbytes * 8)))
@@ -747,6 +861,98 @@ class Executor:
         got = t.get(cc)
         return got if got is not None else self.fresh("flags", 1)
 
+    # ---------------------------------------------------------------- flattening
+    def flat_ids(self, lo: int, hi: int) -> frozenset[int]:
+        """State constants of a flattened function: 32-bit immediates that the code both moves
+        into a register or memory and compares against. Flattening (OLLVM and its descendants)
+        gives every block a random id, stores the next block's id in a state variable and
+        dispatches on it through a compare tree; ordinary code rarely moves and compares the same
+        large constants. Empty unless at least three such constants are found."""
+        key = (lo, hi)
+        if key in self._flat:
+            return self._flat[key]
+        moved, compared = set(), set()
+        if hi - lo <= 0x40000:
+            raw = self.b.read(lo, hi - lo) or b""
+            for ins in ix.Decoder(self.bits, raw, ip=lo):
+                if ins.code == ix.Code.INVALID or ins.op_count < 2 or ins.op1_kind not in _IMM:
+                    continue
+                v = ins.immediate(1) & 0xFFFFFFFF
+                if not 0x10000 <= v <= 0xFFFF0000:
+                    continue
+                mn = _MN.get(ins.mnemonic)
+                if mn == "mov":
+                    moved.add(v)
+                elif mn in ("cmp", "sub"):
+                    compared.add(v)
+        ids = moved & compared
+        out = frozenset(ids) if len(ids) >= 3 else frozenset()
+        self._flat[key] = out
+        return out
+
+    @staticmethod
+    def never(c: X) -> bool:
+        """Is branch condition c false on every input? Only asked of conditions built from small
+        constants (|k| <= 255), the shape of opaque predicates such as x*(x+1) & 1 != 0 or
+        (x*x) % 4 == 2: they hold or fail for every value of a variable the optimizer cannot see.
+        A comparison with a large constant (a hash, a magic number) is never pruned, because
+        sampling misses its one hitting value. Sampling includes each linear test's boundary
+        values, so a test like x < 5 && x > 2 is found satisfiable."""
+        nodes, seen, todo = [], set(), [c]
+        while todo:  # every node, but not the address inside a load: where a value is read from
+            k = todo.pop()  # is not a constant it is tested against
+            if id(k) not in seen:
+                seen.add(id(k))
+                nodes.append(k)
+                if k.op != "ld":
+                    todo.extend(_kids(k))
+        for k in nodes:
+            if k.op == "c" and abs(signed(k.a[0], k.w) if k.w > 1 else k.a[0]) > 255:
+                return False
+            if k.op == "lin" and (abs(signed(k.a[0], k.w)) > 255
+                                  or any(abs(signed(m, k.w)) > 255 for _, m in k.a[1])):
+                return False
+        if not any(k.op in ("mul", "and", "or", "xor", "shl", "urem", "srem", "lshr", "ashr") for k in nodes):
+            return False  # linear: left to the ordinary constant folding
+        return satisfiable([c]) is None
+
+    @staticmethod
+    def _settle(v: X, conds: set) -> X:
+        """A two-way constant choice whose condition the path already decided is that arm."""
+        ic = _ite_consts(v)
+        if ic is None:
+            return v
+        c, a, b = ic
+        if c in conds:
+            return a
+        if lnot(c) in conds:
+            return b
+        return v
+
+    def _visit_key(self, s: _State, t: int, ids: frozenset[int]):
+        """The visit-count key of a jump to t. In a flattened function the dispatcher is reached
+        once per original block, so counting visits per address ends every path after two blocks.
+        There, a visit is a (block, state) pair: the registers and stack slots holding a state id.
+        A real loop inside the flattened code comes back to the same state and is still capped."""
+        if not ids:
+            return t
+        conds = set(s.cond)
+        st = []
+        for fam, v in s.regs.items():
+            v2 = self._settle(v, conds)
+            if v2 is not v:
+                s.regs[fam] = v = v2
+            if v.op == "c" and v.a[0] & 0xFFFFFFFF in ids:
+                st.append(("r", fam, v.a[0] & 0xFFFFFFFF))
+        for i, (sa, sn, sv) in enumerate(s.mem):
+            v2 = self._settle(sv, conds)
+            if v2 is not sv:
+                s.mem[i] = (sa, sn, v2)
+                sv = v2
+            if sv.op == "c" and sv.a[0] & 0xFFFFFFFF in ids:
+                st.append(("m", hash(sa), sv.a[0] & 0xFFFFFFFF))
+        return (t, frozenset(st))
+
     # ---------------------------------------------------------------- the run
     def run(self, start: int, lo: int | None = None, hi: int | None = None, stop=None, state: _State | None = None,
             case: dict[int, int] | None = None) -> list[Path]:
@@ -758,6 +964,7 @@ class Executor:
         work = [(start, state or self.entry_state())]
         out: list[Path] = []
         steps = 0
+        ids = self.flat_ids(lo, hi) if hi - lo <= 0x40000 else frozenset()
         while work and len(out) < self.max_paths:
             pc, s = work.pop()
             while True:
@@ -784,6 +991,11 @@ class Executor:
                     break
                 # branch: list of (target, condition or None)
                 live = [(t, c) for t, c in nxt if c is None or c.op != "c" or c.a[0]]
+                if len(live) == 2 and all(c is not None and c.op != "c" for _, c in live):
+                    keep = [(t, c) for t, c in live if not self.never(c)]
+                    if len(keep) == 1:
+                        self.opaque[pc] = keep[0][0]
+                        live = [(keep[0][0], None)]
                 if not live:
                     out.append(self._end(s, "unknown", pc))
                     break
@@ -791,14 +1003,16 @@ class Executor:
                     s2 = s.copy()
                     if c is not None and c.op != "c":
                         s2.cond.append(c)
-                    s2.visits[t] = s2.visits.get(t, 0) + 1
-                    if s2.visits[t] <= self.visits:
+                    k = self._visit_key(s2, t, ids)
+                    s2.visits[k] = s2.visits.get(k, 0) + 1
+                    if s2.visits[k] <= self.visits:
                         work.append((t, s2))
                 t, c = live[0]
                 if c is not None and c.op != "c":
                     s.cond.append(c)
-                s.visits[t] = s.visits.get(t, 0) + 1
-                if s.visits[t] > self.visits:
+                k = self._visit_key(s, t, ids)
+                s.visits[k] = s.visits.get(k, 0) + 1
+                if s.visits[k] > self.visits:
                     out.append(self._end(s, "cap", t))
                     break
                 pc = t
