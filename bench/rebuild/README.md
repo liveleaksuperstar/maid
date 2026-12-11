@@ -1,0 +1,118 @@
+# Rebuild-and-compare bench
+
+The claim-truth numbers (docs/ACCURACY.md) say how often what maid states is right. They do not say
+how much of a program maid explains: a report can be 90% right and still skip half the program.
+This bench measures the second thing in two ways, on twelve new programs nothing in maid was written
+against:
+
+1. **Rebuild and compare.** A model is given maid's report and asked to write a program that behaves
+   the same. The rewrite is compiled and run on the same inputs as the original; the score is the
+   share of inputs where standard output and exit status match exactly. Behaviour is judged by
+   running, not by a grader, so this score cannot be talked into a pass.
+2. **Coverage.** Each function's inputs, outputs and effects are written down in the source (the
+   `@fn` lines, the key) before any model has seen the program. The report is checked against them:
+   automatically (does a kept model claim speak to each facet at all) and by a blind grader (does it
+   state each facet correctly).
+
+Beside maid, the same model gets a **plain baseline**: Ghidra's decompiled C, one function at a time,
+with one question and nothing of maid around it. Both arms' claims are graded together, blind.
+
+## The programs (`progs/`)
+
+| program | language, build | what it is | exit codes |
+|---|---|---|---|
+| `dates` | C, -O0 | day of week, date differences, adding days, ISO weeks | number of bad lines |
+| `huffman` | C, -O1 | Huffman code lengths over stdin's bytes, with a min-heap | 0, 1 empty |
+| `lru` | C, -O1 | LRU cache: hash chains and a doubly linked recency list | 0, 2 usage |
+| `csvstat` | C, -O2 | CSV with quoting, per-column statistics in fixed point | 0, 2, 3 |
+| `stackvm` | C, -O2 | bytecode stack machine, wrapping 32-bit arithmetic, jumps | 0, 11-17 |
+| `utf8` | C, -O2 | UTF-8 validation (overlong, surrogates), code point listing | 0, 1, 2 |
+| `bigfact` | C, -O3 | big-number add, multiply and factorial in base 10000 | 0 |
+| `glob` | C, -Os | shell-style matching with classes and escapes, recursive `*` | 0, 1, 2 |
+| `ledger` | C++, -O1 | double-entry book, std::map, exceptions for errors | 0, 1 |
+| `maze` | C++, -O2 | breadth-first shortest path on a grid, optional diagonals | 0, 1, 2 |
+| `roman` | Rust, opt-level 2 | Roman numerals both ways, canonical forms only (std, so the Rust runtime is in the binary) | 0, 1, 2 |
+| `bracket` | Go | bracket nesting with strings and comments skipped (the whole Go runtime) | 0, 1, 2 |
+
+Each reads stdin and its arguments and writes stdout; none reads the clock, randomness or the
+environment, so a run is a function of its input. The key's 58 functions include ones the compiler
+inlined: `coverage` reports those as inlined rather than missed.
+
+**Held out.** These files are listed in `bench/finetune/heldout.py` (sources, binaries and names),
+so no fine-tune trains on them. Same rule as `bench/heldout/README.md`: never tune a rule, note or
+prompt on a mistake found here; reproduce it elsewhere and tune there. Once tuned on, the set is spent.
+
+## Cases (`cases.py`)
+
+Forty seeded inputs per program: ordinary inputs, edge cases (empty input, limits, wrap-around,
+ties) and error cases (bad usage, malformed input). The expected output is never written by hand:
+`rebuild.py cases` runs the original build on each input and stores what it printed and its exit
+status. So the key is the program itself.
+
+How well do the cases probe the programs? `rebuild.py selftest` feeds each C program's own source
+back as the "rewrite" (must score 1.00), a stub (scores 0.00-0.07), and twelve single-operator
+mutants each (`<` for `<=`, `==` for `!=`, `+` for `-`). Cases told 77 of 96 mutants apart from the
+original (80%; per program 8-11 of 12). A surviving mutant is either equivalent (changes nothing
+observable) or a gap; `stackvm` was 5 of 12 until its generator learned to write well-formed programs.
+
+## Arms
+
+| arm | the rewriter is given |
+|---|---|
+| `report` | maid's report, condensed to fit (`digest`: summary, every kept model claim per function, imports, strings, up to six rule facts per function) |
+| `report+code` | the report and Ghidra's decompiled C, half the budget each |
+| `code` | Ghidra's decompiled C only: what maid adds is `report+code` minus this |
+| `baseline` | the plain baseline's function descriptions (`baseline.py`) |
+| `source` | the original source: the ceiling, what the rewriter and harness allow at best |
+| `none` | the file name only: the floor, what can be guessed from "roman" or "maze" |
+
+Every arm sees the file name, because maid does. The rewriter may answer in C or Python and gets up
+to two more turns when its code does not compile (the compiler's message only; it never sees a case).
+The rewriter is a choice of the run, not of the bench: the first round uses the local 9B (free); a
+frontier rewriter is the stronger test and costs money, so it waits.
+
+## Scores
+
+- `compare`: per program, compiled or not, cases passed (exact stdout and exit status), by kind, and
+  a line-level partial score for diagnosis.
+- `score`: per arm, the mean pass rate over programs with a bootstrap interval (programs resampled),
+  programs at 90% or more, and paired differences between arms by program. Twelve programs give wide
+  intervals: read the paired differences, not the levels.
+- `coverage`: per program, keyed functions with a kept model claim, and facets addressed (inputs,
+  outputs, effects). Keyword-based and generous; the graded figure comes from `blind.py`.
+- `blind.py make/score`: claims of every arm pooled and shuffled, function names made neutral
+  (`f_1289` for both `sub_1289` and Ghidra's `FUN_00101289`) and citations left out, since only
+  maid's arm has them. Grade against the source and the `.full` build's disassembly. Scores: true
+  share with a Wilson interval, true claims per keyed function, and facets stated correctly.
+
+## Safety
+
+Rewrites are model-written code, compiled and run on the machine that runs the bench. Every compile
+and run goes through `sandboxed`: an empty temporary directory, no network (`unshare -rn`: a new user
+and network namespace; `selftest` says whether it was available), limits on CPU (4 s), memory
+(1 GiB), file size (1 MiB) and open files, a clean environment, a wall-clock timeout and capped
+output. The harness refuses to run rewrites as root, and refuses a non-local model endpoint unless
+`--allow-remote` is given (the material would leave the machine, and a hosted model costs money).
+
+## Run
+
+```bash
+bench/rebuild/rebuild.py build && bench/rebuild/rebuild.py cases && bench/rebuild/rebuild.py key
+bench/rebuild/rebuild.py selftest                     # harness and case strength, no model
+# per program: maid eval build/P.strip build/P.full --out runs/P ...; maid accuracy sheet ...
+bench/rebuild/rebuild.py rebuild --arm report --runs runs --endpoint http://127.0.0.1:8081/v1 --out rebuilt
+bench/rebuild/rebuild.py compare --rebuilt rebuilt/report
+bench/rebuild/rebuild.py score rebuilt/none rebuilt/report rebuilt/source
+```
+
+`jobs/job-rebuild-v1-9b.sh` does all of it on the PC, resumably, with the prebuilt binaries (so the
+PC reads the same bytes as the cloud build that wrote the cases, and needs no rustc or go). Ghidra is
+optional: without it the `code`, `report+code` and `baseline` arms are skipped.
+
+## Limits
+
+- Twelve programs, all small command-line tools with text in and text out. Programs that talk to a
+  network, a GUI or files other than stdin are out of reach of this kind of test.
+- A rewrite can pass by guessing from the file name; the `none` arm measures how much.
+- `source` scores below 1.00 when the rewriter, not the report, is the limit: read `report` against it.
+- The automatic coverage counts mentions, not correctness. Use the graded facets for claims.

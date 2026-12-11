@@ -2,8 +2,8 @@
 
 Three kinds of check, because a held-out program can come back in more than one shape:
 
-- binaries: the SHA-256 of every built file under bench/heldout, bench/diverse and bench/stem. Catches the
-  measured binaries themselves.
+- binaries: the SHA-256 of every built file under bench/heldout, bench/diverse, bench/stem and
+  bench/rebuild. Catches the measured binaries themselves.
 - sources: the SHA-256 of their source files. A rebuild with another compiler gives another
   binary, so a self-play or corpus program whose source is one of these is refused too.
 - projects: real programs used as held-out measures (bench/stem: KiCad's kimath geometry, Eigen's
@@ -21,11 +21,14 @@ import os
 import re
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-BENCHES = ("heldout", "diverse", "stem")
+BENCHES = ("heldout", "diverse", "stem", "rebuild")
 # bench/diverse (sched, ini, b64, bits, shapes, ring, wordfreq, serial, unlz, luhn) and bench/heldout
 # (beacon, kvstore, rle, tok): checked by content, since names like "ini" collide with real projects
 PROGRAMS = ("sched", "ini", "b64", "bits", "shapes", "ring", "wordfreq", "serial", "unlz", "luhn",
-            "beacon", "kvstore", "rle", "tok", "kigeom", "eigsolve", "skycalc")
+            "beacon", "kvstore", "rle", "tok", "kigeom", "eigsolve", "skycalc",
+            # bench/rebuild (rebuild-and-compare bench, 2026-12-11)
+            "dates", "huffman", "lru", "csvstat", "stackvm", "utf8", "bigfact", "glob", "ledger", "maze",
+            "roman", "bracket")
 PROJECTS = ("kicad", "kimath", "ngspice", "eigen", "erfa", "pyerfa")
 SOURCE_EXT = (".c", ".cc", ".cpp", ".h", ".hpp", ".rs", ".go")
 MAGIC = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe")
