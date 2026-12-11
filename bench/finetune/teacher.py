@@ -29,8 +29,11 @@ Resumable: finished builds are skipped, and the spend is recounted from their re
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 
@@ -93,6 +96,46 @@ def tokens(usage) -> tuple[int, int]:
     return sum(p[0] for p in parts), sum(p[1] for p in parts)
 
 
+# An endpoint that refuses the key or the account: every further build would fail the same way.
+FATAL = re.compile(r"(?:answered|status|error|HTTP)\W{0,3}[^\n]{0,20}\b40[123]\b|\b40[123] Client Error"
+                   r"|Payment Required|Unauthorized|insufficient (?:credits?|funds|quota)|credit limit", re.I)
+
+
+def finished(view: str, arm: str) -> set[str]:
+    """Build run folders selfplay counts as done."""
+    return {os.path.dirname(p) for p in glob.glob(os.path.join(view, "*", arm, "*", "done.json"))}
+
+
+def report_usage(build_dir: str) -> dict:
+    try:
+        with open(os.path.join(build_dir, "report.json")) as f:
+            return json.load(f).get("usage") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def clear_empty(view: str, arm: str) -> int:
+    """Builds marked done where the teacher wrote no tokens (an endpoint that refused every request)
+    are not done: remove them so they run again."""
+    n = 0
+    for b in finished(view, arm):
+        if tokens(report_usage(b))[1] == 0:
+            shutil.rmtree(b, ignore_errors=True)
+            n += 1
+    return n
+
+
+def run_logged(cmd: list[str]) -> tuple[int, str]:
+    """Run, echoing its output, and keep the text to look for a refusal."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    keep = []
+    for line in p.stdout:
+        sys.stdout.write(line)
+        keep.append(line)
+    sys.stdout.flush()
+    return p.wait(), "".join(keep[-400:])
+
+
 def spent(view: str, arm: str, price_in: float, price_out: float) -> tuple[float, float, int]:
     """(USD so far, dearest build, finished builds) from the reports of finished runs."""
     total, most, done = 0.0, 0.0, 0
@@ -129,11 +172,16 @@ def main(argv=None) -> int:
     ap.add_argument("--per-build-usd", type=float, default=0.25,
                     help="estimate per build before any has finished (default 0.25)")
     ap.add_argument("--timeout", type=int, default=1800, help="maid eval --timeout per build")
+    ap.add_argument("--max-builds", type=int, default=0,
+                    help="run at most this many builds now (a smoke run: --max-builds 3); 0: no limit")
     ap.add_argument("--estimate-only", action="store_true")
     a = ap.parse_args(argv)
 
     forced = {g for g in a.test_groups.split(",") if g}
     n = make_view(a.corpus, a.out, a.builds, a.test_share, a.seed, forced)
+    cleared = 0 if a.estimate_only else clear_empty(a.out, a.arm)
+    if cleared:
+        print(f"{cleared} builds were marked done with no teacher output: cleared, they run again", file=sys.stderr)
     usd, most, done = spent(a.out, a.arm, a.price_in, a.price_out)
     per = usd / done if done else a.per_build_usd
     print(json.dumps({"training_builds": n, "done": done, "spent_usd": round(usd, 2),
@@ -143,20 +191,35 @@ def main(argv=None) -> int:
     if not os.environ.get("MAID_API_KEY"):
         print("set MAID_API_KEY to the endpoint's key", file=sys.stderr)
         return 2
+    started = empties = 0
     while done < n:
+        if a.max_builds and started >= a.max_builds:
+            print(f"stopping: {started} builds run (--max-builds)", file=sys.stderr)
+            break
         if usd + max(most, per) > a.max_usd:
             print(f"stopping: ${usd:.2f} spent, the next build could pass the ${a.max_usd:.2f} cap", file=sys.stderr)
             break
-        r = subprocess.run([sys.executable, SELFPLAY, "run", a.out, "--runs", a.arm, "--limit", "1", "--record",
-                            "--accept-partial", "--", "--model", "openai", "--endpoint", a.endpoint,
-                            "--model-name", a.model_name, "--timeout", str(a.timeout)])
-        before = done
+        before = finished(a.out, a.arm)
+        rc, text = run_logged([sys.executable, SELFPLAY, "run", a.out, "--runs", a.arm, "--limit", "1", "--record",
+                               "--accept-partial", "--", "--model", "openai", "--endpoint", a.endpoint,
+                               "--model-name", a.model_name, "--timeout", str(a.timeout)])
+        started += 1
+        new = finished(a.out, a.arm) - before
+        fatal = FATAL.search(text)
+        empty = [b for b in new if tokens(report_usage(b))[1] == 0]
+        for b in empty:
+            shutil.rmtree(b, ignore_errors=True)  # not done: the teacher wrote nothing, so run it again later
+        empties = empties + 1 if empty else 0
         usd, most, done = spent(a.out, a.arm, a.price_in, a.price_out)
         per = usd / done if done else per
         print(json.dumps({"done": done, "of": n, "spent_usd": round(usd, 2)}), flush=True)
-        if r.returncode != 0 or done == before:
-            print(f"selfplay run stopped (exit {r.returncode}) with no new finished build: see its output",
-                  file=sys.stderr)
+        if fatal or empties >= 3:
+            why = fatal.group(0).strip() if fatal else "the teacher wrote nothing on 3 builds in a row"
+            print(f"stopping: {why}. The endpoint refused or failed (key, credit, model name?); the build is "
+                  "not counted as done. Fix it and run the same command again.", file=sys.stderr)
+            return 3
+        if rc != 0 or not new:
+            print(f"selfplay run stopped (exit {rc}) with no new finished build: see its output", file=sys.stderr)
             break
     g = subprocess.run([sys.executable, SELFPLAY, "grade", a.out, "--runs", a.arm])
     return g.returncode

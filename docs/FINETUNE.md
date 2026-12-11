@@ -215,7 +215,7 @@ examples, only the claims the grader proved true:
 maid grant remote-endpoint --for https://openrouter.ai/api/v1 --uses 200 --minutes 720   # one code
 MAID_API_KEY=... python bench/finetune/teacher.py ~/sp-ft ~/corpus-os --out ~/teacher \
     --endpoint https://openrouter.ai/api/v1 --model-name qwen/qwen3.5-397b-a17b \
-    --price-in 0.45 --price-out 3.0 --max-usd 40          # --estimate-only first
+    --price-in 0.45 --price-out 3.0 --max-usd 40          # --estimate-only first; --max-builds 3 for a smoke run
 python bench/finetune/data.py ~/sp-ft ~/corpus-os ~/teacher --out ~/ft-data --teacher-runs runs-teacher
 ```
 
