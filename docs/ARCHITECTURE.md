@@ -532,9 +532,11 @@ the sandbox will add.
 
 maid is Python, and every dependency that reads the untrusted file is pure Python (pyelftools,
 pefile, maid's own Mach-O, COFF, demangler and pclntab parsers) or Rust (iced-x86). There is
-no ctypes, cffi, mmap, pickle, eval or C disassembler, and the target is never executed. The
-only process maid starts is the user's own llama-server, from `maid serve`.
-tests/test_memory_safety.py enforces all of this.
+no ctypes, cffi, mmap, pickle, eval or C disassembler. The target is never executed while the
+risky-or-unknown switch is on (the default); with it off, a file the user marked trusted, and
+that no malware signal matches, can be run confined under gdb (procs.run_trace, docs/TRACE.md).
+Apart from that, the only process maid starts is the user's own llama-server, from `maid serve`.
+tests/test_memory_safety.py enforces the parsing rules.
 
 This lowers the risk of reading a hostile file; it does not remove it:
 

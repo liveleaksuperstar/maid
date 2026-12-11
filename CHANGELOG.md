@@ -19,6 +19,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Documentation
 
+- README Security and risk: the risky-or-unknown switch (on by default, never executes), run-and-trace
+  for files you mark trusted with `--no-risky`, and what that confinement does not stop.
 - README positions maid as an evidence-backed binary analysis automation framework, and says
   plainly that a head-to-head against a Ghidra-plus-LLM workflow is in progress and not yet won.
 - README: a "Correct it" section near the top on marking claims right or wrong from the CLI,

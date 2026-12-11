@@ -45,7 +45,10 @@ fact, and says the file was probably inflated when padding is most of it.
   straight-line start, and pooled across functions that hand the same pointer on (x86-64).
 - **No decompiler of its own.** `--decompiled` imports a Ghidra export as extra evidence; maid
   never runs a decompiler.
-- **Static only.** The target is never executed or uploaded anywhere. The one opt-in exception,
-  `maid run --emulate`, interprets decode loops in maid's own Python model of x86 (no system
-  calls, capped), after you confirm it on the terminal ([TOOLS.md](TOOLS.md)).
+- **Static by default.** The target is never executed or uploaded while the risky-or-unknown
+  switch is on (the default). With `--no-risky`, an x86-64 ELF you marked trusted, and that no
+  malware signal matches, can be run confined and traced on Linux ([TRACE.md](TRACE.md)); PE and
+  Mach-O are never run. Separately, `maid run --emulate` interprets decode loops in maid's own
+  Python model of x86 (no system calls, capped), after you confirm it on the terminal
+  ([TOOLS.md](TOOLS.md)).
 - **Mach-O objects** resolve external calls only.
