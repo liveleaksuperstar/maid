@@ -69,7 +69,9 @@ DOMAINS: dict[str, Domain] = {
         ("disasm.range", "data.read", "xrefs.to", "strings.find"),
     ),
     "vuln": Domain(
-        "Vulnerability",
+        # the label prefixes every claim of the review. It was "Vulnerability", which read as a finding:
+        # "Vulnerability: main calls fgets and sscanf" for a bounded read (graded false, docs/ACCURACY.md)
+        "Copy, format and command calls",
         "These functions call unbounded copies, format functions or command execution. For each call, say "
         "where the data and the size come from and whether the destination can overflow, the format "
         "string can be attacker-controlled, or the command can be injected. Cite the call and the "

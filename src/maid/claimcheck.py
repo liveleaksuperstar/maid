@@ -204,7 +204,8 @@ class Checker:
         text = claim.get("claim", "")
         facts: list[Fact] = []
         for fn in (self._arg, self._opcode, self._case, self._ops, self._signbit, self._branch, self._pointer,
-                   self._direction, self._moved, self._shift, self._returns):
+                   self._direction, self._moved, self._shift, self._returns, self._swapped, self._same_buffer,
+                   self._index_range, self._case_count, self._threshold):
             try:
                 facts += fn(text, task)
             except RecursionError:
@@ -410,6 +411,11 @@ class Checker:
                          r"(rdi|rsi|rdx|rcx|edi|esi|edx|ecx|first argument|second argument|third argument)\)?"
                          r"(?!\s*(?:divided|plus|minus|times|multiplied|shifted|xor|mod\w*|added|[-+*/%&|^<>\[]))", re.I)
     ORD = {"first argument": "rdi", "second argument": "rsi", "third argument": "rdx"}
+    ORD_WIN = {"first argument": "rcx", "second argument": "rdx", "third argument": "r8"}
+
+    def ordinal(self, word: str) -> str:
+        """The register an ordinal names under the binary's convention ("first argument" is rcx on Windows x64)."""
+        return (self.ORD_WIN if sx.win64(self.b) else self.ORD).get(word, word)
 
     def _rets(self, f):
         """Return values of every path through f, or None when a path is cut off or a value is opaque."""
@@ -433,7 +439,7 @@ class Checker:
         the condition is another shape: then only the value is checked."""
         m = self.COND_REG.match(after)
         if m:
-            reg = self.ORD.get(m.group(1).lower(), m.group(1).lower())
+            reg = self.ordinal(m.group(1).lower())
             fam = {"edi": "rdi", "esi": "rsi", "edx": "rdx", "ecx": "rcx", "r8d": "r8", "r9d": "r9"}.get(reg, reg)
             return {fam + "0": 0, "_said": m.group(0).strip()}
         m = self.COND_CALL.match(after)
@@ -471,7 +477,10 @@ class Checker:
                 out.append(Fact("returns", "refuted", m.group(0), "no path writes eax or rax: the function "
                                 "returns no value", addrs, m.span()))
                 continue
-            word = m.group(1).replace(" ", "").lower()
+            # the number may be written "- 1"; an ordinal keeps its space ("first argument" with the space
+            # removed matched no register, so "returns the first argument" was refuted for every function)
+            word = m.group(1).lower() if m.re is self.RET_ARG else m.group(1).replace(" ", "").lower()
+            word = " ".join(word.split())
             if m.re is self.RET_NUM:
                 try:
                     v = num(word.lstrip("-")) * (-1 if word.startswith("-") else 1)
@@ -494,7 +503,7 @@ class Checker:
                     continue  # one path returns it; when it does is not checked here
                 out.append(Fact("returns", "refuted", m.group(0), f"every path returns {shown}", addrs, m.span()))
             else:
-                reg = self.ORD.get(word, word)
+                reg = self.ordinal(word)
                 fam = _FAMS.get(reg[1:], reg) if reg.startswith("e") else reg
                 if any(r == sx.trunc(S(fam + "0"), 32) or p.ret == S(fam + "0") for p, r in rets):
                     fixed = self._ret_condition(text[m.end():m.end() + 80], f)
@@ -701,6 +710,7 @@ class Checker:
         pats = [r"\b(?:pointer|buffer|string|structure|struct|array|list|table|address)\s+(?:pointed\s+to\s+|"
                 r"referenced\s+|held\s+|passed\s+)?(?:by|in)\s+(?:register\s+)?" + _REG + r"\b",
                 r"\b(?:takes|receives|gets) a pointer (?:in|as) " + _REG + r"\b",
+                r"\b(?:takes|receives|gets) a pointer (?:argument|parameter) \(\s*" + _REG + r"\s*\)",
                 r"\busing " + _REG + r" as (?:the |a )?(?:buffer|pointer|destination|source)\b" + _NOTLEN,
                 r"\b" + _REG + r" (?:as|is) (?:the |a )?(?:buffer|pointer)\b" + _NOTLEN]
         out = []
@@ -709,7 +719,7 @@ class Checker:
             for m in re.finditer(pat, text, re.I):
                 reg = m.group(1)
                 fm = fam(reg)
-                if fm not in ARGREGS or self.b.bitness != 64 or getattr(self.b, "format", "") == "pe":
+                if fm not in ARGREGS or self.b.bitness != 64 or sx.win64(self.b):
                     continue
                 f = self.clause_func(task, text, m.start())
                 if f is None or (f.lo, fm) in done:
@@ -839,6 +849,205 @@ class Checker:
                     break
         return out
 
+    # ------------------------------------------------------------------ which argument holds the caller's input
+    SWAP_RE = re.compile(r"\bcompar\w+\b[^.;]{0,120}?\b(?:input|argument|parameter)s?\b[^.;()]{0,30}?"
+                         r"(?:\bin\s+|\(\s*(?:passed\s+in\s+)?)" + _REG + r"\b", re.I)
+
+    def _swapped(self, text: str, task: dict) -> list[Fact]:
+        """ "compares each against the input string in rsi": at the compare call, is that register the
+        function's own input? Refuted only when it is not (a table entry, a constant) while the
+        compare's other argument is: the claim put the input in the wrong register. An input that
+        reaches neither argument directly (through a global, a callee's result) gives no verdict."""
+        out = []
+        for m in self.SWAP_RE.finditer(text):
+            fm = fam(m.group(1))
+            if fm not in ARGREGS[:2] or self.b.bitness != 64 or sx.win64(self.b):
+                continue
+            if width(m.group(1)) != 64:  # "compares the input (edi) with 1" is about a number, not the strings
+                continue
+            f = self.clause_func(task, text, m.start())
+            if f is None:
+                continue
+            calls = [c for c in self.calls([f]) if c.name in CMP_FUNCS and len(c.args) >= 2]
+            if not calls:
+                continue
+            j = ARGREGS.index(fm)
+            mine = [_from_entry(c.args[j]) for c in calls]
+            other = [_from_entry(c.args[1 - j]) for c in calls]
+            if None in mine or None in other:
+                continue
+            sites = [c.site for c in calls]
+            if all(mine):
+                out.append(Fact("swapped", "held", m.group(0), f"{fm} at {calls[0].name} holds a value from the "
+                                f"function's own arguments: {sx.show(calls[0].args[j])}", sites, m.span()))
+            elif not any(mine) and all(other):
+                out.append(Fact("swapped", "refuted", m.group(0),
+                                f"at {calls[0].name} ({', '.join(f'{a:#x}' for a in sites[:3])}) {fm} holds "
+                                f"{sx.show(calls[0].args[j])}, which does not come from the function's arguments; "
+                                f"{ARGREGS[1 - j]} does: {sx.show(calls[0].args[1 - j])}", sites, m.span()))
+        return out
+
+    # ------------------------------------------------------------------ "into the same buffer"
+    SAME_RE = re.compile(r"\b(?:in|into|to)\s+the\s+same\s+(?:stack\s+)?buffer\b", re.I)
+    COPIERS = {"strcpy": 0, "strncpy": 0, "memcpy": 0, "memmove": 0, "strcat": 0, "strncat": 0, "stpcpy": 0,
+               "sprintf": 0, "snprintf": 0, "lstrcpyA": 0, "lstrcpyW": 0}
+    FILLERS = {"read": 1, "fgets": 0, "gets": 0, "recv": 1, "fread": 0, "memset": 0, "getline": 0, "scanf": 1,
+               "__isoc99_scanf": 1, **COPIERS}
+
+    def _same_buffer(self, text: str, task: dict) -> list[Fact]:
+        """ "copies it into the same stack buffer": the copy's destination against the stack buffers the
+        earlier calls on the path wrote. Two stack buffers are the same only at the same offset."""
+        m = self.SAME_RE.search(text)
+        if not m:
+            return []
+        funcs = self.scope(task, text)
+        for h in HEX.findall(text):  # a flow or module claim names the call site, not the function
+            f = function_at(self.b, int(h, 16)) if self.b.in_code(int(h, 16)) else None
+            if f is not None and f not in funcs:
+                funcs.append(f)
+        named = {int(h, 16) for h in HEX.findall(text)}
+        rsp = S("rsp0")
+        for f in funcs:
+            verdicts, sites, shown = set(), [], ""
+            for p in self.paths(f):
+                copies = [c for c in p.calls if (c.name or "").lstrip("_").replace("chk", "").strip("_") in self.COPIERS
+                          or c.name in self.COPIERS]
+                copies = [c for c in copies if c.site in named] or copies
+                if len({c.site for c in copies}) != 1:
+                    continue
+                cp = copies[0]
+                dst = cp.args[0]
+                if not _stack(dst, rsp):
+                    continue
+                before = [(c, c.args[self.FILLERS[c.name]]) for c in p.calls
+                          if c.n < cp.n and c.name in self.FILLERS and len(c.args) > self.FILLERS[c.name]]
+                before = [(c, a) for c, a in before if _stack(a, rsp)]
+                if not before:
+                    continue
+                same = [c for c, a in before if a is dst]
+                verdicts.add(bool(same))
+                sites = [cp.site] + [c.site for c, _ in before]
+                shown = (f"{cp.name} at {cp.site:#x} writes to {sx.show(dst)}; "
+                         + "; ".join(f"{c.name} at {c.site:#x} wrote {sx.show(a)}" for c, a in before[:3]))
+            if verdicts == {True}:
+                return [Fact("same buffer", "held", m.group(0), shown, sites, m.span())]
+            if verdicts == {False}:
+                return [Fact("same buffer", "refuted", m.group(0), shown + ": another buffer", sites, m.span())]
+        return []
+
+    # ------------------------------------------------------------------ the range a switch index may take
+    CASES_RE = re.compile(r"\b(\d+|" + "|".join(("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+                                                    "eleven", "twelve")) + r")\s+(?:distinct\s+|different\s+|"
+                          r"switch\s+)?cases\b", re.I)
+    _WORDS = {w: k for k, w in enumerate(("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+                                          "eleven", "twelve"), 2)}
+
+    def _case_count(self, text: str, task: dict) -> list[Fact]:
+        """ "a switch with 9 cases" against the function's one jump table. The table's size, or one more
+        for a claim that counts the default, holds; any other number is refuted."""
+        out = []
+        for m in self.CASES_RE.finditer(text):
+            f = self.clause_func(task, text, m.start())
+            if f is None:
+                continue
+            jt = [(a, t) for a, t in self.ex.tables.items() if f.lo <= a < f.hi]
+            if len(jt) != 1:
+                continue
+            disp, (_, targets) = jt[0]
+            said = self._WORDS.get(m.group(1).lower()) or int(m.group(1))
+            n = len(targets)
+            out.append(Fact("cases", "held" if said in (n, n + 1) else "refuted", m.group(0),
+                            f"the jump table at {disp:#x} has {n} entries", [disp], m.span()))
+        return out
+
+    RANGE_RE = re.compile(r"\b(?:range|index|indices|inputs?|values?|cases?|selector)\b[^.;\[]{0,40}?"
+                          r"\[\s*(\d+)\s*,\s*(\d+)\s*([\)\]])", re.I)
+
+    def _index_range(self, text: str, task: dict) -> list[Fact]:
+        """ "within the range [0, 6)" for a switch whose bound check is `cmp edi, 6; ja`: the table has
+        seven entries, so 6 is a valid index. Read only for a function with one jump table that an
+        argument register indexes from 0."""
+        out = []
+        for m in self.RANGE_RE.finditer(text):
+            lo, hi = int(m.group(1)), int(m.group(2))
+            last = hi - 1 if m.group(3) == ")" else hi
+            f = self.clause_func(task, text, m.start())
+            if f is None or lo != 0:
+                continue
+            jt = [(a, t) for a, t in self.ex.tables.items() if f.lo <= a < f.hi]
+            if len(jt) != 1:
+                continue
+            disp, (_, targets) = jt[0]
+            paths = [p for p in self.ex.run(f.lo, f.lo, f.hi, case={disp: 0}) if disp in p.trace]
+            if not paths or any(not _index_is_arg(p, 0) for p in paths):
+                continue
+            n = len(targets)
+            out.append(Fact("range", "held" if last == n - 1 else "refuted", m.group(0),
+                            f"the jump table at {disp:#x} has {n} entries: the index runs 0 to {n - 1} inclusive",
+                            [disp], m.span()))
+        return out
+
+    # ------------------------------------------------------------------ which side of a threshold returns K
+    THRESH_RE = re.compile(r"\breturn(?:s|ing)?\s+(0x[0-9a-fA-F]+|\d+)\s+(?:if|when)\b([^.;]{0,80})", re.I)
+    _ABOVE = re.compile(r"(?i)\b(?:greater|exceeds?|exceeded|above|more than|larger|over)\b")
+    _BELOW = re.compile(r"(?i)\b(?:less|below|under|within|smaller|fewer|shorter)\b")
+
+    def _threshold(self, text: str, task: dict) -> list[Fact]:
+        """ "compares the gap against 0x5f5e100 and returns 1 if it is within the limit": on which side
+        of the constant does the function return that value? Decided on sampled inputs, and only when
+        the return value follows the comparison on every sample (a second way to return it gives no
+        verdict)."""
+        out = []
+        for m in self.THRESH_RE.finditer(text):
+            clause = m.group(2).split(",")[0]
+            above, below = bool(self._ABOVE.search(clause)), bool(self._BELOW.search(clause))
+            if above == below:
+                continue
+            f = self.clause_func(task, text, m.start())
+            rets = self._rets(f) if f is not None else None
+            if not rets:
+                continue
+            k = num(m.group(1)) & 0xffffffff
+            nums = {num(h) for h in re.findall(NUM, text)} - {k}
+            cmps = {}
+            for p, r in rets:
+                for x in [r, *p.cond]:
+                    for node in sx._walk(x):
+                        if node.op in ("ult", "ule", "slt", "sle"):
+                            for side, c in ((node.a[0], node.a[1]), (node.a[1], node.a[0])):
+                                if c.op == "c" and c.a[0] > 255 and c.a[0] in nums and not side.opaque:
+                                    cmps[(side, c.a[0], node.op[0] == "s")] = 1
+            if len(cmps) != 1:
+                continue
+            (x, limit, is_signed), = cmps
+            hi_k = lo_k = hi_other = lo_other = 0
+            for p, r in rets:
+                for e in sx.envs(48, p.cond):
+                    v = sx.ev(x, e)
+                    v = sx.signed(v, x.w) if is_signed else v
+                    if v == limit:
+                        continue
+                    is_k = (sx.ev(r, e) & 0xffffffff) == k
+                    if v > limit:
+                        hi_k += is_k
+                        hi_other += not is_k
+                    else:
+                        lo_k += is_k
+                        lo_other += not is_k
+            if min(hi_k + hi_other, lo_k + lo_other) < 4:
+                continue
+            if hi_k and not lo_k and not hi_other:
+                side = "above"
+            elif lo_k and not hi_k and not lo_other:
+                side = "below"
+            else:
+                continue
+            ok = (side == "above") == above
+            out.append(Fact("threshold", "held" if ok else "refuted", m.group(0).strip(),
+                            f"{f.name} returns {k} only when {sx.show(x)} is {side} {limit:#x} ({limit})",
+                            [p.addr for p, _ in rets][:3], m.span()))
+        return out
+
     # ------------------------------------------------------------------ shift amounts
     def _shift(self, text: str, task: dict) -> list[Fact]:
         out = []
@@ -897,6 +1106,20 @@ def _base(a: X, r0: X) -> bool:
     if terms.get(r0) == 1:
         return True
     return any(_base(t, r0) for t in terms if t.op == "ld")
+
+
+def _from_entry(v: X) -> bool | None:
+    """Does the value come from the function's own argument registers (directly or through memory
+    they point to)? None when it holds a value the executor does not know."""
+    if v.opaque:
+        return None
+    return any(n in {r + "0" for r in ARGREGS} for n in v.syms())
+
+
+def _stack(a: X, rsp: X) -> bool:
+    """a is an address in the function's own frame: the entry stack pointer plus a constant."""
+    c, terms = sx._lin_parts(a)
+    return terms == {rsp: 1}
 
 
 def _points(arg: X, addr: int) -> bool:

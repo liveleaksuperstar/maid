@@ -249,11 +249,16 @@ def compile_insn(m, ins):
             return None
         ga, sa, gc, cm = a_op[0], a_op[1], c_op[0], 0x3F if bits == 64 else 0x1F
         value = m.shift_value
+        from .emulate import zero_extends
+        zx = zero_extends(m, ins, bits)  # a count of 0 still clears a 32-bit register's upper half
 
         def shift(d):
-            r = value(mn, ga(), gc() & cm, bits)
+            a = ga()
+            r = value(mn, a, gc() & cm, bits)
             if r is not None:
                 sa(r)
+            elif zx:
+                sa(a)
             return nxt, d
         return shift
     if mn == M.IMUL and ins.op_count >= 2 and bits:

@@ -127,6 +127,11 @@ class Tools:
             self.emulate = get_meta(store.con, "emulate") == "on"
         except Exception:  # noqa: BLE001 - a store without the meta table (tests, MCP): off
             self.emulate = False
+        try:  # `maid run --values on`: computed values as evidence for function tasks (values.py)
+            self.values = get_meta(store.con, "values") == "on"
+        except Exception:  # noqa: BLE001
+            self.values = False
+        self._symex = None
 
     # ------------------------------------------------------------------ dispatch
     def call(self, name: str, args: dict) -> list[str]:
@@ -505,6 +510,24 @@ class Tools:
             raise ToolError("nothing to analyse")
         return self.store.put("cfg.view", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines),
                               {"blocks": sum(1 for ln in lines if ln.startswith("; B"))}, f.lo, f.hi)
+
+    def values_view(self, addr: int) -> str | None:
+        """What symbolic execution computes in the function at addr (values.py): the values its calls
+        receive and where they come from, the stack buffers its calls write, what it returns. None
+        when nothing was computed (a path-less function, 32-bit code, an executor error)."""
+        from . import symex, values
+        f = function_at(self.b, addr)
+        if f is None or f.kind != "func":
+            return None
+        try:
+            if self._symex is None:
+                self._symex = symex.Executor(self.b)
+            lines, result = values.render(self.b, f, self._symex)
+        except Exception:  # noqa: BLE001 - optional evidence: a bug here costs this record, not the task
+            return None
+        if not lines:
+            return None
+        return self.store.put("values.view", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines), result, f.lo, f.hi)
 
     def xrefs_to(self, addr: int) -> str:
         lines = [f"; references to {addr:#x}" + (f" <{self.name(addr)}>" if self.name(addr) else "")]

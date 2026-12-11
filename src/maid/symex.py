@@ -804,6 +804,13 @@ def _subname(fam: str, w: int) -> str:
 
 
 # ---------------------------------------------------------------------------------- execution
+def win64(binary) -> bool:
+    """The Microsoft x64 convention: a 64-bit PE image or COFF object (Binary.format is "PE32+" or
+    "COFF"). This used to test for the string "pe", which no loader writes, so Windows code was read
+    with the System V registers: sleep and exit arguments from rdi, rdi and rsi lost across calls."""
+    return getattr(binary, "bitness", 64) == 64 and getattr(binary, "format", "") in ("PE32+", "COFF")
+
+
 @dataclass
 class Call:
     site: int
@@ -852,7 +859,7 @@ class Executor:
         self.b = binary
         self.bits = binary.bitness
         self.max_paths, self.visits, self.max_steps, self.budget = max_paths, visits, max_steps, budget
-        self.win = getattr(binary, "format", "") == "pe"
+        self.win = win64(binary)
         self._dec: dict[int, object] = {}
         self._fresh = 0
         names = binary.plt_names() if hasattr(binary, "plt_names") else {}

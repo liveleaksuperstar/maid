@@ -184,6 +184,11 @@ def build_messages(ctx: TaskContext) -> list[dict]:
                      "code does: loops, branches, arguments, return value. Its names (FUN_, param_1, local_10, "
                      "DAT_) are the decompiler's, and it can render strings and constants wrongly: cite the "
                      "disassembly or data line for every address, number and string you state.")
+    if any(ctx.store.get(ev)["tool"] == "values.view" for ev, _ in shown):
+        parts.append("The values.view record holds values computed from the code, not read by a model: which "
+                     "value each call receives and where it comes from, which stack buffers are written, what "
+                     "the function returns. rdi0 is rdi on entry. Where your reading of the instructions "
+                     "differs from it, the record is right; quote its line when a claim rests on it.")
     parts.append("EVIDENCE:\n" + "\n\n".join(fence(ev, p) for ev, p in shown))
     if left_out:  # say what is missing, so the model neither guesses at it nor cites it (M1)
         parts.append(f"NOT SHOWN, to fit the prompt: {len(left_out)} record(s) ({', '.join(left_out[:6])}"
@@ -202,7 +207,7 @@ def build_messages(ctx: TaskContext) -> list[dict]:
 
 
 PIN_SHARE = 0.6  # of the budget, at most, for the task's own pages; the rest goes to the newest records
-PIN_TOOLS = ("func.decompile", "disasm.range", "rules.proven")
+PIN_TOOLS = ("func.decompile", "disasm.range", "rules.proven", "values.view")
 DECOMPILE_PIN_CHARS = 5000  # the pseudo-C's share of the pinned budget: a long function keeps room for its disassembly
 
 
@@ -313,7 +318,10 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
                 model, build_messages(ctx), batch_schema(shown_ids, ctx.kinds, ctx.max_claims,
                                                          [h for h, _ in ctx.hypotheses]), ctx, claims, n)
             res.dropped += outvoted
+        said = {c["claim"] for c in res.accepted}
         for claim in claims:
+            if isinstance(claim, dict) and claim.get("claim") in said:
+                continue  # said already in this attempt (three branches worded alike, a step repeated): once is enough
             gate = _gate(ctx, claim, getattr(model, "name", "") == "heuristic")
             if gate:  # outside what this step may say: dropped without a repair round
                 res.dropped.append({"claim": claim, "errors": [gate]})
@@ -332,8 +340,11 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
                 v = _repair(ctx, model, validator, claim, v.errors)
                 if v.ok and long and too_long(v.claim):
                     v = Verdict(False, v.claim, [too_long(v.claim)])
+            if v.ok and v.claim["claim"] in said:
+                continue  # a repair that came back as a claim already made
             if v.ok:
                 res.accepted.append(v.claim | ({"validator_notes": v.notes} if v.notes else {}))
+                said.add(v.claim["claim"])
                 ctx.notes.append(v.claim["claim"])
             else:
                 res.rejected.append({"claim": claim, "errors": v.errors})

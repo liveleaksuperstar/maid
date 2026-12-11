@@ -186,7 +186,7 @@ def test_run_writes_the_keep_settings_for_review(tmp_path):
     from maid.db import get_meta
     out = tmp_path / "run"
     assert main(["run", COMBO, "--out", str(out), "--quiet", "--blind", "off", "--timeout", "120"]) in (0, 1)
-    assert json.loads(get_meta(connect(str(out / "maid.db")), "keep_gate")) == {"blind": False}
+    assert json.loads(get_meta(connect(str(out / "maid.db")), "keep_gate")) == {"blind": False, "ledger_disputes": True}
     bad = tmp_path / "bad.json"
     bad.write_text("{}")
     assert main(["run", COMBO, "--out", str(tmp_path / "r2"), "--quiet", "--calibration", str(bad)]) == 2

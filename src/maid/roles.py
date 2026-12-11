@@ -90,8 +90,16 @@ def _func_gather(tools: Tools, t: dict) -> list[str]:
         return notes + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _cfg(tools, t)
     ev = tools.disasm_range(t["lo"], t["hi"])
     # the pseudo-C, when imported, comes first: the prompt shows records in this order (agent.PIN_TOOLS)
-    return (_decompiled(tools, t) + ev + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _keys(tools, t)
-            + _cfg(tools, t) + _emulate(tools, t, ev))
+    return (_decompiled(tools, t) + ev + _values(tools, t) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
+            + _kb(tools, t) + _keys(tools, t) + _cfg(tools, t) + _emulate(tools, t, ev))
+
+
+def _values(tools: Tools, t: dict) -> list[str]:
+    """Computed values (values.py), when the run turned them on (`--values on`)."""
+    if not getattr(tools, "values", False):
+        return []
+    ev = tools.values_view(t["lo"])
+    return [ev] if ev else []
 
 
 def _chunk_gather(tools: Tools, t: dict) -> list[str]:

@@ -24,7 +24,8 @@ Rules, in order (from the design doc):
  5e. Notes do not launder confidence: a claim that cites notes and no code is capped at the
     weakest cited note's confidence, and at hypothesis if a cited note is one.
  6. Bindings hold: "X at 0xADDR" needs X on the cited line for 0xADDR (a real call to strcmp
-    cited for a claim about puts fails), and "calls X" needs a cited call or jump line naming X.
+    cited for a claim about puts fails), "calls X" needs a cited call or jump line naming X, and
+    "goes to 0xADDR, which calls X" needs that call in the cited control-flow block at 0xADDR.
     Every entity can be in the evidence while the sentence still pairs them wrongly.
  D1-D3. Dynamic evidence (docs/SANDBOX.md): a dyn.* cite brings its dyn.run; an identity resting only
     on the in-guest monitor is a hypothesis; run-time wording needs a dyn.* record, and a run's silence
@@ -62,6 +63,9 @@ AT_RE = re.compile(r"\b([A-Za-z_][\w.]*@(?:plt|got|iat|stub|reloc))\b")
 _ENTITY = r'(`[^`]+`|"(?:[^"\\]|\\.)*"|\b[A-Za-z_][\w.]*@(?:plt|got|iat|stub|reloc)\b|\bsub_[0-9a-fA-F]+\b)'
 BIND_RE = re.compile(_ENTITY + r" at (0x[0-9a-fA-F]+)\b")
 CALLS_RE = re.compile(r"\bcalls " + _ENTITY)
+# "goes to 0x1189, which calls sub_11c0": the callee belongs to that block (rule 6c). Every name could be a
+# call somewhere in the cited record while the sentence puts it on the wrong side of the branch.
+BLOCK_CALLS_RE = re.compile(r"\b(0x[0-9a-fA-F]+), which calls " + _ENTITY)
 CALL_LINE_RE = re.compile(r"^(0x[0-9a-fA-F]+): (?:call|jmp|goto|if \()|\bcall\b|\bjmp\b")
 
 
@@ -408,6 +412,21 @@ class Validator:
             cand = lines.get(int(addr, 16))
             if cand and not any(on_line(ent, ln) for ln in cand):
                 errors.append(f"{ent} is not on the cited line for {addr}")
+        blocks: dict[int, list[str]] = {}  # rule 6c: a block of a cited cfg.view record -> its lines
+        for r in recs:
+            if r["tool"] != "cfg.view":
+                continue
+            cur = None
+            for ln in r["text"].splitlines():
+                h = re.match(r"^; B\d+ at (0x[0-9a-fA-F]+)", ln)
+                if h:
+                    cur = blocks.setdefault(int(h[1], 16), [])
+                elif cur is not None:
+                    cur.append(ln)
+        for addr, ent in BLOCK_CALLS_RE.findall(text):
+            body = blocks.get(int(addr, 16))
+            if body is not None and not any(on_line(ent, ln) for ln in body if CALL_LINE_RE.search(ln)):
+                errors.append(f"the block at {addr} does not call {ent}: the cited control-flow record shows what it does")
         for ent in CALLS_RE.findall(text):
             if code_lines and (ent.startswith(("`", "sub_")) or "@" in ent):
                 calls = [ln for ln in code_lines if CALL_LINE_RE.search(ln)]

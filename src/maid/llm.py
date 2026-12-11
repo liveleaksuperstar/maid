@@ -79,7 +79,13 @@ def _abstain_system() -> str:
     return "You check reverse-engineering claims against tool output." + JUDGE_ABSTAIN_NOTE + " " + JUDGE_SYSTEM[head:]
 
 
-def judge_abstains() -> bool:
+def judge_abstains(model: Any = None) -> bool:
+    """Whether the judge answers with three verdicts. `--judge-abstain on|off` sets it on the judging
+    model (`judge_abstain`), so an A/B run is two commands that differ in one flag and the run records
+    which arm it was; a model with no setting follows $MAID_JUDGE_ABSTAIN, as before the flag."""
+    own = getattr(model, "judge_abstain", None)
+    if isinstance(own, bool):
+        return own
     return os.environ.get(ABSTAIN_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
@@ -375,7 +381,7 @@ class OpenAICompatModel:
         n = len(claims)
         # reason and line come before the verdict: a constrained decoder writes the properties in schema
         # order, so the model reads the evidence back before it commits to true or false
-        abstain = judge_abstains()
+        abstain = judge_abstains(self)
         verdict = ({"verdict": {"type": "string", "enum": list(ABSTAIN_VERDICTS)}} if abstain
                    else {"supported": {"type": "boolean"}})
         item = {"type": "object", "properties": {

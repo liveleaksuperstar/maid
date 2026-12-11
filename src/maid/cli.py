@@ -75,6 +75,10 @@ def _votes(model, args):
     if model is not None:
         model.judge_votes = max(1, getattr(args, "judge_votes", 1) or 1)
         model.author_votes = max(1, min(9, getattr(args, "author_votes", 1) or 1))
+        abstain = getattr(args, "judge_abstain", None)
+        if abstain in ("on", "off"):  # the judging model answers, so the setting sits on it and on each
+            for m in (model, *getattr(model, "models", ())):  # model a fallback wrapper holds
+                m.judge_abstain = abstain == "on"
     return model
 
 
@@ -84,6 +88,11 @@ def _model(args):
 
 def _author_model(args):
     _check_endpoints(args)
+    if getattr(args, "replay_dir", None):  # answers from a recording (replaymodel.py): no server, no egress
+        from .replaymodel import ReplayModel
+        m = ReplayModel(args.replay_dir)
+        m.reason_first = bool(getattr(args, "reason_first", False))
+        return m
     if args.model == "heuristic":
         return HeuristicModel()
     from .hosted import make_model
@@ -169,6 +178,7 @@ def _workers(spec: str | None) -> dict[str, int]:
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
 _PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "critic", "symbolic", "judge_votes",
+              "judge_abstain", "ledger_disputes",
               "author_votes", "judge_endpoint",
               "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
@@ -277,7 +287,8 @@ def cmd_run(args) -> int:
     except ValueError as e:
         print(f"maid: {e}", file=sys.stderr)
         return 2
-    keep = {"blind": getattr(args, "blind", "on") != "off"}
+    keep = {"blind": getattr(args, "blind", "on") != "off",
+            "ledger_disputes": getattr(args, "ledger_disputes", "on") != "off"}
     if getattr(args, "calibration", None):
         try:
             gate = _keep_gate(args)
@@ -306,6 +317,7 @@ def cmd_run(args) -> int:
         set_meta(coord.con, "agents", "single" if single else "multi")
         set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
         set_meta(coord.con, "keep_gate", json.dumps(keep))  # review reads it (worker.keep_gate), --procs too
+        set_meta(coord.con, "values", getattr(args, "values", "off") or "off")  # tools read it (Tools.values)
     if getattr(args, "decompiled", None):
         from .decompiled import DecompiledError, import_file
         from .evidence import EvidenceStore
@@ -574,6 +586,30 @@ def cmd_thread(args) -> int:
     for m in board.thread(args.task):
         print(f"--- {m['author']} [{m['kind']}]")
         print(json.dumps(m["body"], indent=2)[:4000])
+    return 0
+
+
+def cmd_gatebench(args) -> int:
+    """Mutate the rules' accepted claims of a run and count what the gate still passes (gatebench.py)."""
+    from . import gatebench
+    try:
+        con = existing_run(args.db)
+    except FileNotFoundError as e:
+        print(f"maid: {e.strerror}: {e.filename}", file=sys.stderr)
+        return 2
+    names, checker = None, None
+    if args.binary:
+        from .claimcheck import Checker
+        b = open_binary(args.binary)
+        names, checker = b.known_names(), Checker(b)
+    res = gatebench.run(con, names, seed=args.seed, checker=checker)
+    if args.json:
+        print(json.dumps(res, indent=1))
+        return 0
+    print(gatebench.table(res))
+    for k in gatebench.KINDS:
+        for t in res[k]["survivors"][:args.show]:
+            print(f"survivor ({k}): {t}")
     return 0
 
 
@@ -1291,6 +1327,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--fallback-endpoint", default=os.environ.get("MAID_FALLBACK_ENDPOINT"),
                         help="a second server used while the first is unavailable (e.g. a 4B on the CPU)")
         sp.add_argument("--fallback-model-name", default=os.environ.get("MAID_FALLBACK_MODEL"))
+        sp.add_argument("--replay-dir", help="answer every model request from the recording in DIR (made with "
+                                             "--record-dir) instead of a server: replays a recorded run through "
+                                             "today's code; a request the recording lacks counts as a bad reply")
         sp.add_argument("--record-dir", help="append every model request and reply to DIR/<pid>.jsonl, for "
                                              "fine-tuning data (docs/FINETUNE.md); the files hold the sample's text")
         sp.add_argument("--model-wait", type=float, default=600.0,
@@ -1299,6 +1338,20 @@ def main(argv: list[str] | None = None) -> int:
                         help="start even when the model server does not answer yet (tasks wait --model-wait)")
         sp.add_argument("--retry-blocked", action="store_true", help="with --resume: give blocked tasks another try")
         sp.add_argument("--lease", type=float, default=120.0, help="seconds before an idle claim is reaped")
+        sp.add_argument("--judge-abstain", choices=["on", "off"],
+                        default={"1": "on", "true": "on", "yes": "on", "on": "on"}.get(
+                            os.environ.get("MAID_JUDGE_ABSTAIN", "").strip().lower(), "off"),
+                        help="on: the judge answers supported, contradicted or not shown, and only a shown "
+                             "contradiction strikes a claim; a claim it calls not shown stays, marked unjudged. "
+                             "off (default): supported or not, and 'not' strikes (docs/ACCURACY.md, iteration 7)")
+        sp.add_argument("--values", choices=["on", "off"], default="off",
+                        help="on: each function task also gets a values.view record computed by symbolic "
+                             "execution (what each call receives and from where, the stack buffers written, the "
+                             "return values), for the writer to read and cite. Off until a graded run measures it")
+        sp.add_argument("--ledger-disputes", choices=["on", "off"], default="on",
+                        help="off: a claim the judge disputed stays out of the refuted ledger, so later tasks are "
+                             "not told it was refuted (only computed refutations and the critic's are). A judge "
+                             "strike is true about half the time (docs/REVIEW-3.md, P1)")
         sp.add_argument("--blind", choices=["on", "off"], default="on",
                         help="answer blind questions for each role claim (does this code print, use the network, "
                              "run a command...?) from the binary alone, and strike a claim the answer contradicts")
@@ -1437,6 +1490,15 @@ def main(argv: list[str] | None = None) -> int:
     jb.add_argument("--binary", help="with --critic-bench: the analysed file, so the critic's read-only check can run")
     model_opts(jb)
     jb.set_defaults(fn=cmd_judgebench)
+
+    gb = sub.add_parser("gatebench", help="measure the code-side gate: mutate a run's true rule claims and "
+                                          "count the mutants the validator and the symbolic checks still pass")
+    gb.add_argument("--db", required=True, help="a finished run's maid.db")
+    gb.add_argument("--binary", help="the analysed file: adds its names to the validator and runs the symbolic checks")
+    gb.add_argument("--seed", type=int, default=1)
+    gb.add_argument("--show", type=int, default=3, help="surviving mutants printed per kind")
+    gb.add_argument("--json", action="store_true")
+    gb.set_defaults(fn=cmd_gatebench)
 
     ac = sub.add_parser("accuracy", help="truth rate of kept claims: sample to grade, score, replay the gate")
     ac.add_argument("action", choices=["sheet", "score", "replay", "compare", "signals", "split", "graders", "plan",

@@ -374,6 +374,8 @@ class Worker(threading.Thread):
                     continue  # a low score is not a refutation: the claim may be restated on better evidence
                 if (c.get("check") or {}).get("result") == "refuted" or by == "blind":
                     ledger.refute(board.con, task, c, why, self.name)
+                elif not self.ledger_disputes(board.con):
+                    continue  # --ledger-disputes off: the judge's opinion stays in this thread
                 else:
                     ledger.refute(board.con, task, c, "disputed by the entailment check" + (f": {why}" if why else ""),
                                   self.name)
@@ -420,6 +422,18 @@ class Worker(threading.Thread):
                 gate = KeepGate(conf["calibration"], conf.get("target"), conf.get("confidence"), conf.get("mode"))
             self._keep = (blind, gate)
         return self._keep
+
+    def ledger_disputes(self, con) -> bool:
+        """Whether a judge dispute goes to the refuted ledger (the run's "keep_gate" meta; on unless
+        `--ledger-disputes off`)."""
+        if getattr(self, "_ledger_disputes", None) is None:
+            from .db import get_meta
+            try:
+                conf = json.loads(get_meta(con, "keep_gate") or "{}")
+            except ValueError:
+                conf = {}
+            self._ledger_disputes = bool(conf.get("ledger_disputes", True))
+        return self._ledger_disputes
 
     def checker(self):
         """The symbolic claim checker for this worker's binary, built once (it caches paths)."""
