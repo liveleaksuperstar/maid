@@ -500,6 +500,7 @@ grades. In Ghidra, Tools > maid > Mark claim writes the verdict file
 ```bash
 maid grant ACTION      # allow one use of a user-only action, within 15 minutes
 maid grant remote-endpoint --for https://host/v1   # an endpoint grant names its URL
+maid grant remote-endpoint --for https://host/v1 --uses 200 --minutes 720   # one code, a batch of runs
 maid audit             # check the audit log of user-only actions
 ```
 

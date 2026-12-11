@@ -156,3 +156,48 @@ def test_the_same_program_in_two_corpora_lands_in_one_split(tmp_path, graded, mo
     assert mod.main(["test-corpus", "--data", str(tmp_path / "out"), "--out", str(tmp_path / "held")]) == 0
     copied = sorted(os.listdir(tmp_path / "held"))
     assert copied == sorted(p.replace("/", "-") for p in man["programs"]["test"]) and len(copied) == 2
+
+
+def test_a_teachers_proven_claims_train_only_on_training_programs(tmp_path, graded, monkeypatch):
+    """--teacher-runs: another model's recorded runs on the same programs add author examples that
+    keep only claims the grader proved true, and never for a test-split program."""
+    data = _data()
+    monkeypatch.setattr(data, "forbidden_shas", lambda: set())
+    corpus = _corpus(tmp_path, graded)
+    for p in ("sp1", "sp2", "sp3", "sp4", "sp5"):
+        shutil.copytree(os.path.join(corpus, p, "runs"), os.path.join(corpus, p, "runs-teacher"))
+    args = [corpus, "--out", str(tmp_path / "out"), "--test-share", "0.4", "--seed", "2"]
+    assert data.main(args + ["--teacher-runs", "runs-teacher"]) == 0
+    man = json.loads((tmp_path / "out" / "manifest.json").read_text())
+    train = [json.loads(x) for x in open(tmp_path / "out" / "train.jsonl")]
+    test = [json.loads(x) for x in open(tmp_path / "out" / "test.jsonl")]
+    taught = [r for r in train if r.get("teacher") == "runs-teacher"]
+    assert taught and not any(r.get("teacher") for r in test)
+    assert {r["program"] for r in taught} <= set(man["programs"]["train"])
+    proven = {data.norm(g["claim"]["claim"]) for g in graded if g["true"] is True}
+    for r in taught:
+        assert {data.norm(c["claim"]) for c in json.loads(r["messages"][-1]["content"])["claims"]} <= proven
+    assert man["counts"]["train"]["teacher"] == len(taught)
+    assert man["teacher_filter"]["runs-teacher"]["dropped_unknown"] > 0
+
+
+def test_the_teacher_sees_only_training_programs(tmp_path, graded, monkeypatch):
+    """teacher.py's view holds the training split only (the same split data.py makes), and prices
+    a report's nested usage."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ft_teacher", os.path.join(ROOT, "bench", "finetune", "teacher.py"))
+    teacher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(teacher)
+    monkeypatch.setattr(teacher.data, "forbidden_shas", lambda: set())
+    corpus = _corpus(tmp_path, graded)
+    n = teacher.make_view([corpus], str(tmp_path / "view"), 1, 0.4, 2, set())
+    data = teacher.data
+    train = {p for p in ("sp1", "sp2", "sp3", "sp4", "sp5")
+             if not data.in_test(data.source_id(os.path.join(corpus, p), f"corpus/{p}"), 0.4, 2)}
+    assert 0 < len(train) < 5 and n == len(train)
+    assert sorted(os.listdir(tmp_path / "view")) == sorted(f"corpus-{p}" for p in train)
+    assert not any(os.path.lexists(tmp_path / "view" / f"corpus-{p}" / "runs") for p in train)
+    assert teacher.tokens({"author": {"m": {"prompt_tokens": 10, "completion_tokens": 2}},
+                           "judge": {"prompt_tokens": 5}}) == (15, 2)
+    monkeypatch.setattr(teacher.data, "forbidden_shas", lambda: {data.sha256(os.path.join(corpus, "sp1", "b1.strip"))})
+    assert teacher.make_view([corpus], str(tmp_path / "view2"), 1, 0.4, 2, set()) == 0  # the bank's binary

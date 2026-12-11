@@ -1630,6 +1630,16 @@ wrong verdict. The test now requires the refutation for `pick` only on builds wh
 through an indirect jump, and still requires that no false claim is proved on any build. Reading a
 compare-chain switch is left for later; it would need its own test on this build.
 
+## A teacher for the fine-tune: open weights, not Claude (2026-12-11)
+
+Heather asked to train the 9B on a frontier model's verified claims. Anthropic's Commercial Terms
+(D.4) forbid using the services to build a competing product, "including to train competing AI
+models", without approval; a local model tuned to do maid's job instead of Claude is too close to
+that. She chose an Apache-2.0 open-weight teacher, Qwen3.5-397B-A17B (same family as the 9B).
+`teacher.py` sends training programs only and caps spend; `data.py --teacher-runs` keeps only
+grader-proven claims (`--teacher-open drop`). `maid grant remote-endpoint --uses N --minutes M`
+lets one typed code cover a batch against one URL (remote-endpoint only; every other action stays
+one use, 15 minutes); it also ends the one-code-per-program chore of `maid frontier`.
 ## A frontier writer, and the judge after it (11 December 2026)
 
 First live `maid frontier` run (claude-opus-5-5, effort medium, main fc532ac, Heather's key, $11.31 for
