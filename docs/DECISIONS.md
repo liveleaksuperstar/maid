@@ -1618,3 +1618,14 @@ the paper is reproduced from them. The malware-pool recipes left `sources.json` 
 weights and fine-tuning folders, and `tests/test_no_training_files.py` fails if any weight file,
 data.py chat file, fine-tuning folder or file over 5 MiB is tracked. `train-own.sh` is the
 one-command path for a user's own model.
+
+## gcc 16 -O0 builds `pick` without a jump table (11 December 2026)
+
+Landing `feat/limits-settings` on the PC (gcc 16.2.1) failed two cases of
+`test_new_shapes_never_refute_a_true_claim_or_prove_a_false_one`: the false "switch with 12 cases" and
+"range [0, 6)" claims about `pick` came back `unknown` at `-O0`, not `refuted`. gcc 16 at `-O0` builds the
+seven-case switch as a chain of compares (gcc 13, gcc 16 at `-O1`/`-O2` and clang 23 at every level use a
+jump table), and the switch shapes read the jump table only. `unknown` is the honest answer there: no
+wrong verdict. The test now requires the refutation for `pick` only on builds where `pick` dispatches
+through an indirect jump, and still requires that no false claim is proved on any build. Reading a
+compare-chain switch is left for later; it would need its own test on this build.

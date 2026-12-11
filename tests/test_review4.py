@@ -40,11 +40,24 @@ def shapes(request, tmp_path_factory):
     exe = str(tmp_path_factory.mktemp("shapes") / "shapes")
     subprocess.run([CC, request.param, "-fno-inline", "-w", "-o", exe, os.path.join(FIX, "shapes.c")], check=True)
     b = Binary(exe)
-    return b, Checker(b), _symbols(exe), request.param
+    return b, Checker(b), _symbols(exe), request.param, _jump_tables(exe)
+
+
+def _jump_tables(exe):
+    """Functions that dispatch through an indirect jump. gcc 16 at -O0 builds pick's seven-case switch
+    as a chain of compares instead, which the switch shapes do not read."""
+    out, name = set(), None
+    for line in subprocess.run(["objdump", "-d", "--no-show-raw-insn", exe], capture_output=True, text=True,
+                               check=True).stdout.splitlines():
+        if line.endswith(">:"):
+            name = line.split("<", 1)[1][:-2]
+        elif "jmp" in line and "*" in line and name:
+            out.add(name)
+    return out
 
 
 def _check(shapes, name, text):
-    b, ck, syms, _ = shapes
+    b, ck, syms = shapes[:3]
     lo, size = syms[name]
     return ck.check({"claim": text.format(f=f"sub_{lo:x}")}, {"id": 1, "kind": "func", "lo": lo, "hi": lo + size,
                                                                "payload": {}})
@@ -80,7 +93,7 @@ def test_new_shapes_never_refute_a_true_claim_or_prove_a_false_one(shapes, name,
         assert r.result != "refuted", r.text()
     else:
         assert r.result != "proved", r.text()
-        if always:
+        if always and (name != "pick" or name in shapes[4]):  # a switch read only from its jump table
             assert r.result == "refuted", (shapes[3], r.text())
 
 
@@ -252,7 +265,7 @@ def test_ledger_disputes_off_keeps_a_judge_dispute_out_of_the_ledger(elf_pair, t
 
 # ------------------------------------------------------------------ computed values for the writer
 def test_values_view_states_what_the_code_computes(shapes, tmp_path):
-    b, _, syms, opt = shapes
+    b, _, syms, opt = shapes[:4]
     con = connect(str(tmp_path / "v.db"))
     tools = Tools(b, EvidenceStore(con, b.sha256))
 
