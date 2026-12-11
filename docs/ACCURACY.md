@@ -550,6 +550,18 @@ they are fixed by rule rather than by prompt (they were reproduced on the combo 
   shapes "returns rdi unchanged if rsi is zero" (the guard returns 0) and "returns 0 if find returns
   0" (it returns -1).
 
+## Third review (2026-12-11): the gate's own mistakes
+
+docs/REVIEW-3.md found the symbolic checker refuting true claims (an ordinary branch pruned as an
+opaque predicate, a register-width slip, a negated statement) and proving a false one ("never sleeps
+for 600 seconds"), and the validator grounding numbers and identities too easily. Replayed on the
+five banks (validator, symbolic, blind, recorded judge), main 93299d1 against the fixes: 228/254 to
+229/255 kept true (89.8% both; Wilson 85 to 93%), false kept 26 both, false struck 113/139 both, true
+struck 126/354 to 125/354. One claim changes: the true "Opcode 0x03 ... multiplies the counter (rcx)
+by 3" on the 9B bank is no longer refuted. The banks hold no obfuscated code and no negated claim
+with a checked shape, so they cannot show the rest; no held-out replay is possible without the
+held-out runs' databases. Nothing here is a measured gain in kept truth.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
@@ -585,5 +597,6 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-10 | replay on the 9B size bank: role list (validator, symbolic, blind, recorded judge; in-sample) | qwen3.5-9b | combo (42 functions) | 63/67 (94%) | 4 | 89/100 (89%) | 7/11 | 26/89 |
 | 2026-12-10 | full run, control for reason-first (feat/calibrated-keep, blind on) | qwen3.5-4b Q4_K_M | combo (42 functions) | 57/64 (89%) | 7 | 83/118 (70%) | 28/35 | 26/83 |
 | 2026-12-10 | full run, --reason-first | qwen3.5-4b Q4_K_M | combo (42 functions) | 48/55 (87%) | 7 | 76/87 (87%) | 4/11 | 28/76 |
+| 2026-12-11 | replay on all five banks: third review fixes (validator, symbolic, blind, recorded judge; in-sample; main 93299d1: 228/254) | qwen3.5-4b and 9b | combo (42 functions) | 229/255 (90%, 86-93%) | 26 | 354/493 (72%) | 113/139 | 125/354 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.

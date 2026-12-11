@@ -50,12 +50,19 @@ No model is involved.
    choice with a constant folds to the choice's condition (`cmp(eq, ite(c, A, B), A)` is `c`), so a
    conditional next state forks once instead of down the whole compare tree.
 3. **Opaque predicates.** `Executor.never(c)` asks whether a branch condition is false on every
-   sampled input; if exactly one side of a branch is, only the other is followed
-   (`Executor.opaque` records where). It is asked only of conditions whose constants are all small
-   (|k| <= 255) and that contain a nonlinear operation, the shape of opaque predicates. A compare
-   with a large constant (an API hash, a magic number) is never pruned, because sampling misses its
-   one hitting value; linear tests are left to ordinary folding. On the self-play builds all 3,946
-   pruned conditions read only the obfuscator's own globals, and plain builds prune nothing.
+   input; if exactly one side of a branch is, only the other is followed (`Executor.opaque` records
+   where). It is asked only of conditions whose constants are all small (|k| <= 255) and that
+   contain a nonlinear operation, the shape of opaque predicates. The answer is a proof, not a
+   sample (docs/REVIEW-3.md, F1): `symex.decide` lists every assignment of the low bits the
+   condition can depend on. Addition, multiplication, and/or/xor/not, constant shifts and width
+   changes pass low bits to low bits, so `x*(x+1) & 1` is settled by one bit of `x`, and two sides
+   that differ modulo a small power of two are never equal. The first version pruned whenever no
+   sampled input satisfied the condition; that also pruned `(a >> 8) == 2` and an overflow check
+   in /usr/bin/sort, and claims about the code behind them were refuted. On the self-play builds
+   and the held-out builds every branch pruned by sampling is pruned by proof (176 and 283 on
+   self-play `bcf` and `all`, 102 and 187 held-out), all reading only the obfuscator's own
+   globals, and plain builds prune nothing. The subtraction form of AND that the `sub` pass
+   writes, `(u | v) - u`, is bounded by `v`, which the `all` builds need.
 
 Mixed boolean-arithmetic itself needed no simplifier: claims are checked by evaluating both sides
 on sampled inputs, so `(x^y) + 2*(x&y)` already equals `x+y`.
@@ -93,6 +100,7 @@ after); it was not investigated, to keep the held-out set unspent.
   opaque branches are still in the listing. Feeding the model the unflattened block order and
   marking pruned branches is the next step if the 9B run shows the drop is in the writer.
 - Not covered: virtualizing protectors (VMProtect, Themida), self-modifying code, opaque
-  predicates over two variables or with large constants, flattening whose state is encoded
+  predicates the proof cannot settle (a remainder by a number that is not a power of two, more
+  than 14 input bits in all, large constants): both sides are followed, flattening whose state is encoded
   (e.g. XORed with a key on every use).
 - Only x86-64 ELF from clang 18 was measured.

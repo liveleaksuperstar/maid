@@ -7,6 +7,18 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Third review (docs/REVIEW-3.md). The symbolic executor prunes a branch as an opaque predicate only
+  with a proof: sampling had pruned ordinary branches such as `(a >> 8) == 2`, and true claims
+  about the code behind them were refuted. The symbolic checker no longer refutes a register-width
+  slip or reads a negated statement as the statement ("never sleeps for 600 seconds" was proved).
+  Expression interning is safe across verifier threads. A number is grounded as a shift product
+  only on a cited shift; an identity claim needs its algorithm named in the cited match. A worker
+  that lost its lease posts nothing, and an attempt's posts are one transaction. The judge's
+  evidence is shared out across the cited records instead of cut at the end. HTTP 408 and 429 are
+  retried; `maid accuracy score --log` writes into the table.
+
 ### Added
 
 - `maid login` / `maid logout`: save an API key in a 0600 file (the environment wins), sign in to a

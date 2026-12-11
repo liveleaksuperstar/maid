@@ -68,7 +68,8 @@ symbolic checks rerun, recorded judge verdicts kept), against the same replay wi
 | iteration 2 (PR 39 bank) | 51/61 (84%) | 51/59 (86%) | 10 → 8 | 15 → 15 |
 
 Across the three banks it refuted 18 of the 95 false claims (kept and struck) and none of the
-198 true ones. Six of the refuted claims had been kept by the judge.
+198 true ones. (On the 9B bank graded later it refuted one true claim, a register-width slip;
+fixed, see Limits.) Six of the refuted claims had been kept by the judge.
 
 Those checks were written while reading these banks, so they are not a fair test on their own.
 Two held-out tests:
@@ -89,6 +90,10 @@ are) and builds the fixtures at `-O0`, `-O1` and `-O2` with the suite's compiler
 
 ## Limits
 
+- A statement inside a negated clause ("never sleeps for 600 seconds", "does not exit with status
+  3") gets no verdict: the shapes read statements, and the first was once proved by the call it
+  denies. A 64-bit register named for a 32-bit operation ("multiplies rcx by 3" for `lea ecx,
+  [rcx+rcx*2]`) gets none either: a width slip is not a wrong reading (docs/REVIEW-3.md, F3, F4).
 - It reads only the shapes above. A claim's purpose, a function's role ("a logging routine"),
   argc read as an input length, and most data-flow stories stay with the judge.
 - One function at a time, plus callees for the pointer check. Two different address expressions
