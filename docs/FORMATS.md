@@ -45,5 +45,7 @@ fact, and says the file was probably inflated when padding is most of it.
   straight-line start, and pooled across functions that hand the same pointer on (x86-64).
 - **No decompiler of its own.** `--decompiled` imports a Ghidra export as extra evidence; maid
   never runs a decompiler.
-- **Static only.** The target is never executed, emulated or uploaded anywhere.
+- **Static only.** The target is never executed or uploaded anywhere. The one opt-in exception,
+  `maid run --emulate`, interprets decode loops in maid's own Python model of x86 (no system
+  calls, capped), after you confirm it on the terminal ([TOOLS.md](TOOLS.md)).
 - **Mach-O objects** resolve external calls only.

@@ -536,6 +536,16 @@ no ctypes, cffi, mmap, pickle, eval or C disassembler, and the target is never e
 only process maid starts is the user's own llama-server, from `maid serve`.
 tests/test_memory_safety.py enforces all of this.
 
+This lowers the risk of reading a hostile file; it does not remove it:
+
+- CPython's own C code still runs on sample bytes (zlib for sample ZIPs, `re`, `hashlib`,
+  SQLite), and a bug in Python or in a pinned dependency could be reachable from a crafted file.
+- A crafted file can still be slow or memory-hungry to parse. The caps (`--max-memory`, 4 GiB by
+  default; at most 16,384 sections and 2,000,000 symbols; `--timeout`; `maid serve`'s memory
+  budget and hard cap) turn that into a failed run, not a frozen machine.
+- maid runs as the user who starts it, with no OS sandbox. For real malware, run it in a
+  disposable VM or on a separate machine (docs/SANDBOX.md designs the boundary that is missing).
+
 ## Source layout
 
 | Module | Purpose |
