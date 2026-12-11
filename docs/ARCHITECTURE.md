@@ -619,7 +619,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | risk.py | the risky-or-unknown switch (on by default), the user's trusted-file list, malware signals that override it |
 | trace.py | runs a trusted program confined under gdb (procs.run_trace, data/gdbtrace.py) and records calls, returns, effects |
 | tracecheck.py | checks claims against a trace (`by: "trace"`), and combines its verdict with the symbolic checks' |
-| claimcheck2.py | more claim shapes for claimcheck.py: call arguments, values claimed for functions that return none, strings at addresses, the strings a compare call gets, call counts, length arguments, loop bounds, alloc/free verbs, one-operation arithmetic |
+| claimcheck2.py | more claim shapes for claimcheck.py: call arguments, values claimed for functions that return none, strings at addresses, the strings a compare call gets, call counts, length arguments, loop bounds, alloc/free verbs, one-operation arithmetic, registers and values reaching a call, results of callees, stores through pointers across one call level |
 | blindcheck.py | blind role questions: does the code a claim is about print, use the network, encrypt, check for a debugger, compare strings or run a command, answered from the binary without the claim |
 | calibrate.py | the combined claim score, its keep threshold (claims or functions mode) and the calibrated keep gate in review |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |

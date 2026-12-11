@@ -178,7 +178,7 @@ class MoreShapes:
             if not cm:
                 continue
             items = []  # (index, value-match, span, how)
-            for m in re.finditer(r"\b(?:passing|passes|pass|with|using|and)\s+(?:" + VALUE + r")\s+as\s+(?:the\s+|its\s+)?"
+            for m in re.finditer(r"\b(?:passing|passes|pass|with|using|and)\s+(?:" + VALUE + r")\s+(?:again\s+|also\s+)?(?:passed\s+|given\s+)?as\s+(?:the\s+|its\s+)?"
                                  + ORD + r"\s+(?:argument|parameter|arg)\b", st, re.IGNORECASE):
                 items.append((ORDS[m.group(4).lower()], m, 1, 2, 3))
             for m in re.finditer(r"\b(?:with|and|where)\s+(?:the\s+|its\s+)?" + ORD + r"\s+(?:argument|parameter|arg)"
@@ -727,4 +727,315 @@ class ArithShapes:
             else:
                 out.append(Fact("arith", "refuted", m.group(0), f"it returns {shown}, which differs on sampled inputs "
                                 "for every width of the named values", [p.addr for p in paths][:4], sp))
+        return out
+
+
+_GPR = r"(r[a-d]x|r[sd]i|r[sb]p|r(?:8|9|1[0-5])d?|e[a-d]x|e[sd]i|e[sb]p)"
+STACKDESC = (r"(?:a|the|its)\s+(?:pointer\s+to\s+(?:a|the|its)\s+)?(?:own\s+)?(?:stack(?:-allocated)?\s+(?:buffer|address|"
+             r"frame(?:\s+address)?|slot|variable|array|structure|struct)|local\s+(?:buffer|variable|array|structure|struct))")
+CANARY = r"(?:the\s+)?(?:stack\s+)?(?:canary|stack\s+protector|cookie)(?:\s+value)?"
+
+
+class FlowShapes:
+    """What reaches a call, read with the registers as the call is made (symex.Call.regs) as well as at
+    the function's entry, and what a named callee returns. A claim is refuted only when every reading
+    of it disagrees with the code."""
+
+    def _readings(self, c, reg: str) -> list:
+        """The values a register name in a claim may mean at call c: the function's input, or the
+        register as the call is made."""
+        fm = _REGFAM.get(reg.lower(), reg.lower())
+        fm = {"eax": "rax", "ebx": "rbx", "ebp": "rbp"}.get(fm, fm)
+        if re.fullmatch(r"r(8|9|1[0-5])d", fm):
+            fm = fm[:-1]
+        out = [S(fm + "0")]
+        if c.regs and fm in c.regs:
+            out.append(c.regs[fm])
+        return out
+
+    @staticmethod
+    def _eq(a, b) -> bool:
+        return a == b or sx.trunc(a, 32) == sx.trunc(b, 32)
+
+    def _arg_reg(self, reg: str) -> int | None:
+        fm = _REGFAM.get(reg.lower(), reg.lower())
+        regs = sx.WIN64_ARGS if sx.win64(self.b) else sx.SYSV_ARGS
+        return regs.index(fm) if fm in regs else None
+
+    def _flow(self, text: str, task: dict) -> list:
+        from .claimcheck import Fact
+        if self.b.bitness != 64:
+            return []
+        out = []
+        for sent in re.finditer(r"[^.;]+", text):
+            st, s0 = sent.group(0), sent.start()
+            cm = list(re.finditer(CALLEE, st, re.IGNORECASE))
+            if not cm:
+                continue
+            # "with rdi in rsi and ebx in rdi", "passing ebx in rdi", "with the canary in rsi"
+            items = []
+            for m in re.finditer(r"\b(?:with|passing|passes|and|,)\s+(?:the\s+(?:value\s+(?:of|in)\s+)?)?(?:caller's\s+)?"
+                                 + _GPR + r"\s+(?:again\s+)?(?:in|into|as)\s+" + _GPR + r"\b", st, re.IGNORECASE):
+                items.append(("reg", m.group(1), m.group(2), None, m))
+            for m in re.finditer(r"\b(?:with|passing|passes|and|,)\s+(?:the\s+(?:value|constant)\s+)?(0x[0-9a-fA-F]+|\d+)\s+"
+                                 r"(?:in|into|as)\s+" + _GPR + r"\b", st, re.IGNORECASE):
+                items.append(("num", m.group(1), m.group(2), None, m))
+            for m in re.finditer(r"\b(?:with|passing|passes|using|and|,)\s+(" + STACKDESC + "|" + CANARY + r")\s+"
+                                 r"(?:\(\s*" + _GPR + r"\s*\)\s+)?(?:as|in)\s+(?:the\s+|its\s+)?(?:" + ORD
+                                 + r"\s+(?:argument|parameter|arg)\b|" + _GPR + r"\b)", st, re.IGNORECASE):
+                kind = "canary" if re.search(r"canary|protector|cookie", m.group(1), re.IGNORECASE) else "stack"
+                dest = m.group(4) if m.group(3) is not None else m.group(4)
+                k = ORDS[m.group(3).lower()] if m.group(3) else None
+                items.append((kind, None, m.group(4), k, m))
+            for kind, src, dest, k, m in items:
+                if k is None:
+                    k = self._arg_reg(dest) if dest else None
+                if k is None:
+                    continue
+                callee = self._callee_before(cm, m.start())
+                if not callee:
+                    continue
+                cmatch = [c for c in cm if c.start() < m.start()][-1]
+                f = self.clause_func(task, text, s0 + cmatch.start())
+                if f is None:
+                    continue
+                sites = self._call_sites(f, callee)
+                if not sites or (sx.win64(self.b) and k >= 4):
+                    continue
+                res = []
+                for c in sites:
+                    a = c.args[k]
+                    if a.opaque:
+                        res.append(None)
+                        continue
+                    if kind == "num":
+                        v = int(src, 16) if src.lower().startswith("0x") else int(src)
+                        got = [x for x in (a.const, sx.trunc(a, 32).const) if x is not None]
+                        res.append(None if not got else "held" if v in got else "refuted")
+                        continue
+                    if kind == "reg":
+                        rs = self._readings(c, src)
+                        if self._arg_reg(src) == k or _REGFAM.get(src.lower(), src.lower()) == _REGFAM.get(
+                                dest.lower(), dest.lower()):
+                            rs = rs[:1]  # "rdi in rdi" as the call is made says nothing: only the input reading
+                        if any(self._eq(a, r) for r in rs):
+                            res.append("held")
+                        elif all(not r.opaque for r in rs):
+                            res.append("refuted")
+                        else:
+                            res.append(None)
+                    elif kind == "stack":
+                        if a.has(S("rsp0")):
+                            res.append("held")
+                        elif a.const is not None or (a.op == "s" and not a.a[0].startswith("[")) or \
+                                (a.op == "trunc" and a.a[0].op == "s"):
+                            res.append("refuted")  # a constant, an input register, a call's result
+                        else:
+                            res.append(None)
+                    else:  # canary
+                        names = a.syms()
+                        res.append("held" if any(":" in n for n in names) else "refuted")
+                sp = (s0 + m.start(), s0 + m.end())
+                shown = "; ".join(f"{c.name or hex(c.target or 0)} at {c.site:#x} gets {sx.show(c.args[k])} as argument "
+                                  f"{k + 1}" for c in sites[:3])
+                if kind == "reg" and sites:
+                    shown += f"; {src} is {' or '.join(dict.fromkeys(sx.show(r) for r in self._readings(sites[0], src)))}"
+                if res and all(r == "held" for r in res):
+                    out.append(Fact("flow", "held", m.group(0).strip(" ,"), shown, [c.site for c in sites], sp))
+                elif res and all(r == "refuted" for r in res):
+                    out.append(Fact("flow", "refuted", m.group(0).strip(" ,"), shown, [c.site for c in sites], sp))
+        return out
+
+    # ------------------------------------------------------------------ the result of a callee
+    RESULT_OF = re.compile(r"\b(?:the\s+)?(?:result|return\s+value|output|value\s+returned)\s+(?:of|from|by)\s+"
+                           r"(sub_[0-9a-fA-F]+)\b", re.IGNORECASE)
+
+    def _result_of(self, text: str, task: dict) -> list:
+        """ "prints the result of sub_14a0" when sub_14a0 returns nothing (a path reaches ret without
+        writing rax); and which of a printf's value arguments carry the named call's result."""
+        from .claimcheck import Fact
+        out = []
+        for m in self.RESULT_OF.finditer(text):
+            g = self.func(m.group(1)[4:])
+            if g is None or g.lo != int(m.group(1)[4:], 16):
+                continue
+            un = self._untouched_paths(g)
+            if un:
+                out.append(Fact("result", "refuted", m.group(0), f"{g.name} returns no value: a path reaches ret at "
+                                f"{un[0].addr:#x} without writing eax or rax", [p.addr for p in un][:4], m.span()))
+                continue
+            st0 = text.rfind(".", 0, m.start()) + 1
+            pre = text[st0:m.start()]
+            if not re.search(r"\b(?:prints?|printing|outputs?|displays?|logs?|formats?)\b", pre, re.IGNORECASE):
+                continue
+            f = self.clause_func(task, text, st0)
+            if f is None or f.lo == g.lo:
+                continue
+            prints = [c for c in self.calls([f]) if (c.name or "").split("@")[0] in FMT_ARG]
+            xs = [c.site for c in self._call_sites(f, m.group(1))]
+            if not prints or not xs or self.b.bitness != 64 or sx.win64(self.b):
+                continue
+            verdicts = []
+            for c in prints:
+                k = FMT_ARG[(c.name or "").split("@")[0]]
+                fa = c.args[k].const
+                t = _cstr(self.b, fa)[0] if fa is not None and self.is_addr(fa) else None
+                if not isinstance(t, str) or re.search(r"%[-+ #0-9.]*[lhLqjzt]*[fFeEgGaA]", t):
+                    verdicts = None  # an unknown format, or a float, which travels in xmm registers
+                    break
+                n = len(re.findall(r"%(?!%)[-+ #0-9.*]*[lhLqjzt]*[diouxXcspn]", t))
+                vals = c.args[k + 1:k + 1 + n]
+                if n == 0 or len(vals) < n or any(v.opaque for v in vals) or "*" in t:
+                    verdicts = None
+                    break
+                verdicts.append(any(v.has(S(f"ret@{x:#x}")) for v in vals for x in xs))
+            if verdicts is None or any(verdicts):
+                continue
+            out.append(Fact("result", "refuted", m.group(0), "no value printed by "
+                            + ", ".join(f"{c.name.split('@')[0]} at {c.site:#x}" for c in prints[:3])
+                            + f" comes from {m.group(1)}", [c.site for c in prints][:4], m.span()))
+        return out
+
+
+_K = r"(0x[0-9a-fA-F]+|\d+)"
+_AREG = r"(r[sd]i|r[a-d]x|r[89]|e[sd]i|e[a-d]x|r[89]d)"
+DEST = (r"(?:\[\s*" + _AREG + r"(?:\s*\+\s*" + _K + r")?\s*\]"
+        r"|(?:the\s+)?(?:[\w-]+\s+){0,2}?(?:at\s+)?offset\s+" + _K + r"\s+(?:of|in|from|within)\s+(?:the\s+|a\s+)?"
+        r"(?:[\w-]+\s+){0,2}?(?:pointed\s+to\s+by|in|at|referenced\s+by|passed\s+in)\s+" + _AREG + r"\b)")
+SVAL = r"(?:the\s+(?:value|constant)\s+)?(0x[0-9a-fA-F]+|\d+|zero|null|NULL)\b|(?:the\s+)?(?:value\s+(?:of|in)\s+)?" + _AREG + r"\b"
+STORE_RE = [
+    ("put", re.compile(r"\b(?:stores?|storing|writes?|writing|saves?|saving|puts?|placing|places?|copies|copying|moves?|moving)\s+(?:" + SVAL
+                       + r")\s+(?:in|into|to|at)\s+" + DEST, re.IGNORECASE)),
+    ("set", re.compile(r"\b(?:sets?|setting|initiali[sz]es?|initiali[sz]ing)\s+" + DEST + r"\s+to\s+(?:" + SVAL + r")",
+                       re.IGNORECASE)),
+    ("inc", re.compile(r"\b(increments?|incrementing|decrements?|decrementing)\s+(?:a\s+|the\s+)?(?:[\w-]+\s+){0,2}?"
+                       r"(?:at\s+|stored\s+at\s+)?" + DEST, re.IGNORECASE)),
+]
+
+
+def _holds(x, base) -> bool:
+    """Does x carry the pointer base itself (not only a value loaded through it)?"""
+    if x == base:
+        return True
+    if x.op == "ld" or x.op in ("c", "s"):
+        return False
+    return any(_holds(k, base) for k in x.a if isinstance(k, sx.X)) or (
+        x.op == "lin" and any(_holds(t, base) for t, _ in x.a[1]))
+
+
+class StoreShapes:
+    """ "sets [rdi+0x10] to 1", "stores rsi into [rdi]", "increments the counter at offset 0x10 of the
+    structure in rdi": the stores on every path through the function, and through the functions it
+    calls (their stores rewritten in the caller's terms, one level deep)."""
+
+    def _dest(self, g: tuple):
+        reg, k, k2, reg2 = g
+        r = (reg or reg2 or "").lower()
+        fm = _REGFAM.get(r, r)
+        if fm not in (sx.WIN64_ARGS if sx.win64(self.b) else sx.SYSV_ARGS):
+            return None, None
+        kk = k or k2
+        off = (int(kk, 16) if kk.lower().startswith("0x") else int(kk)) if kk else 0
+        base = S(fm + "0")
+        return (sx.add(base, sx.C(off, 64)) if off else base), base
+
+    def _stores(self, f, base, depth: int = 1):
+        """(stores, escaped): every (address, value, bytes, where) f or its callees write, in f's terms;
+        escaped when base may be written somewhere this does not read."""
+        out, escaped = [], False
+        paths = self.paths(f)
+        if not paths or any(p.end == "unknown" for p in paths):
+            return out, True
+        odd = {int(u.split(":")[0], 16) for p in paths for u in p.unmodelled if u.startswith("0x")}
+        if odd and any(i.addr in odd and "[" in i.text for i in self.b.decode(f.lo, f.hi)):
+            escaped = True  # an unmodelled instruction writes or reads memory: it may be this
+        for p in paths:
+            widths = {(at, id(a)): n for at, a, n, kind in p.derefs if kind == "w"}
+            for at, a, v in p.stored:
+                out.append((a, v, widths.get((at, id(a))) or v.w // 8, at))
+            for _, a, v in p.stored:
+                if _holds(v, base):
+                    escaped = True  # the pointer itself is saved: written through later, elsewhere
+            for c in p.calls:
+                if not any(_holds(x, base) for x in c.args[:6]):
+                    continue
+                g = self.func(c.target) if c.target is not None and c.name not in self._imports else None
+                if g is None or depth <= 0:
+                    escaped = True
+                    continue
+                regs = sx.WIN64_ARGS if sx.win64(self.b) else sx.SYSV_ARGS
+                m = {S(r + "0"): c.args[i] for i, r in enumerate(regs)}
+                sub, esc = self._stores(g, S("__none__"), depth - 1)
+                for ca, cv, n, at in sub:
+                    if ca.has(S("rsp0")):
+                        continue
+                    out.append((sx.subst(ca, m), sx.subst(cv, m), n, at))
+                for r_, x in m.items():  # the callee passes our base on: follow its own escapes
+                    if _holds(x, base):
+                        _, e2 = self._stores(g, r_, depth - 1)
+                        escaped = escaped or e2
+        return out, escaped
+
+    @staticmethod
+    def _same_val(x, y, w: int) -> bool | None:
+        if x.opaque or y.opaque:
+            return None
+        mk = (1 << w) - 1
+        envs = list(sx.envs(32))
+        return all(sx.ev(x, e) & mk == sx.ev(y, e) & mk for e in envs)
+
+    def _store(self, text: str, task: dict) -> list:
+        from .claimcheck import Fact
+        if self.b.bitness != 64:
+            return []
+        out = []
+        for kind, rx in STORE_RE:
+            for m in rx.finditer(text):
+                g = m.groups()
+                if kind == "put":
+                    sval, sreg, dg = g[0], g[1], g[2:6]
+                elif kind == "set":
+                    dg, sval, sreg = g[0:4], g[4], g[5]
+                else:
+                    dg, sval, sreg = g[1:5], None, None
+                addr, base = self._dest(dg)
+                if addr is None:
+                    continue
+                f = self.clause_func(task, text, m.start())
+                if f is None:
+                    continue
+                stores, escaped = self._stores(f, base)
+                mine = [(a, v, n, at) for a, v, n, at in stores if self._same_val(a, addr, 64)]
+                loose = [a for a, _, _, _ in stores if a.has(base) and sx.sub(a, base).const is None]
+                verdicts = []
+                for a, v, n, at in mine:
+                    w = n * 8
+                    if kind == "inc":
+                        step = -1 if m.group(1).lower().startswith("dec") else 1
+                        exp = [sx.add(sx.Ld(addr, k), sx.C(step, k * 8)) for k in (1, 2, 4, 8) if k * 8 >= w]
+                        oks = [self._same_val(v, e, w) for e in exp]
+                        verdicts.append("held" if any(oks) else None if any(o is None for o in oks) else "refuted")
+                    elif sval is not None:
+                        want = 0 if sval.lower() in ("zero", "null") else int(sval, 16) if sval.lower().startswith(
+                            "0x") else int(sval)
+                        c = v.const
+                        verdicts.append(None if c is None else "held" if c & ((1 << w) - 1) == want & ((1 << w) - 1)
+                                        else "refuted")
+                    else:
+                        r = _REGFAM.get(sreg.lower(), sreg.lower())
+                        ok = self._same_val(v, S(r + "0"), w)
+                        verdicts.append("held" if ok else "refuted" if (ok is False and v.const is not None) else None)
+                sp = m.span()
+                where = [at for _, _, _, at in mine][:4]
+                if any(x == "held" for x in verdicts):
+                    out.append(Fact("store", "held", m.group(0), "stores there: " + "; ".join(
+                        f"{at:#x}: {sx.show(v)}" for _, v, _, at in mine[:3]), where, sp))
+                elif verdicts and all(x == "refuted" for x in verdicts) and not escaped and not loose:
+                    out.append(Fact("store", "refuted", m.group(0), "every store there writes another value: " + "; ".join(
+                        f"{at:#x}: {sx.show(v)}" for _, v, _, at in mine[:3]), where, sp))
+                elif not mine and not escaped and not loose and all(
+                        p.end in ("ret", "exit", "tail", "cap") for p in self.paths(f)) and not any(
+                        p.end == "tail" for p in self.paths(f)):
+                    out.append(Fact("store", "refuted", m.group(0), f"no path through {f.name} or the functions it "
+                                    f"calls writes {sx.show(addr)}", [f.lo], sp))
         return out

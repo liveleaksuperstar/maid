@@ -821,6 +821,7 @@ class Call:
     cond: tuple[X, ...]
     noreturn: bool = False
     n: int = 0  # the path's step count at the call: orders calls against register writes
+    regs: dict | None = None  # every register as the call is made (before the call clobbers any)
 
 
 @dataclass
@@ -1205,7 +1206,7 @@ class Executor:
             s.derefs = s.derefs[:-4]  # reading the arguments is not the function using memory
         ret = S(f"ret@{at:#x}")
         noret = (name or "").lstrip("_") in _NORET
-        s.calls.append(Call(at, target, name, args, ret, tuple(s.cond), noret, s.n))
+        s.calls.append(Call(at, target, name, args, ret, tuple(s.cond), noret, s.n, dict(s.regs)))
         for r in (CALLER_SAVED_WIN if self.win else CALLER_SAVED):
             if r != "rax":
                 s.regs[r] = S(f"?clobbered {r}@{at:#x}")
