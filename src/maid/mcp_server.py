@@ -299,8 +299,8 @@ class Server:
                 args.get("judge_model_name") or (args.get("model_name") if provider not in HOSTED else None)
                 or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                 os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
-        strict = args.get("judge") or ("interpretive" if args.get("model") == "openai" or provider in HOSTED
-                                       else "off")
+        strict = args.get("judge") or ("interpretive" if args.get("model") == "openai" and provider not in HOSTED
+                                       else "off")  # hosted writer: judge off by default, as in the CLI
         run = {"started": time.time(), "result": None, "error": None}
         db_path = s.db_path
         # Create the schema and switch to WAL here, before the run's thread and maid_board both open

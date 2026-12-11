@@ -7,6 +7,8 @@ Five arms, each on the same programs and maid's defaults otherwise:
 - local+claude, local+gpt: the local model writes the per-function claims and a frontier model
                  writes the whole-program summary (the rollup) as the big-model pass, still bound
                  by maid's validator and citations.
+- hybrid-claude, hybrid-gpt: as local+claude / local+gpt, and the frontier model is also the judge of
+                 the local model's claims.
 
 Only maid's own test programs are ever sent: the four held-out programs (bench/heldout, built once with its build.sh) and the combo fixture (bench/accuracy). The command takes no file argument, so
 a sample, malware or anything else cannot reach a hosted API through it.
@@ -24,7 +26,8 @@ held-out programs need hand grading (bench/heldout/README.md), with the arm name
 
 The usual confirmations still apply, once per command: the hosted endpoint (remote-endpoint) and
 the big-model pass. Unattended, grant them first: `maid grant remote-endpoint --for URL` per
-provider URL and `maid grant big-model-pass`.
+provider URL and `maid grant big-model-pass`. Without a terminal the command checks up front that those
+grants are waiting and sends nothing when one is missing (it prints the commands to run).
 """
 
 from __future__ import annotations
@@ -41,7 +44,13 @@ ARMS = {  # name: (author provider, synthesis provider or None)
     "gpt": ("openai", None),
     "local+claude": ("local", "anthropic"),
     "local+gpt": ("local", "openai"),
+    "hybrid-claude": ("local", "anthropic"),  # and a frontier judge: see JUDGE
+    "hybrid-gpt": ("local", "openai"),
 }
+# arms whose judge is a hosted model: the local model writes the claims, the frontier model checks them
+# and writes the summary (the cheap hybrid; 2026-12-11: Claude wrote 98% true claims but its judge mostly
+# struck true ones, so the question is whether it does better checking a weaker writer)
+JUDGE = {"hybrid-claude": "anthropic", "hybrid-gpt": "openai"}
 HELDOUT = ("kvstore", "rle", "beacon", "tok")
 PROGRAMS = HELDOUT + ("combo",)
 
@@ -49,6 +58,7 @@ PROGRAMS = HELDOUT + ("combo",)
 PER_FUNC_PROMPT, PER_FUNC_COMPLETION, PER_FUNC_CALLS = 321294 / 42, 44885 / 42, 130 / 42
 THINK_PER_CALL = {"low": 1000, "medium": 3000, "high": 8000, "xhigh": 16000, "max": 24000}  # a guess
 SYNTH_CALLS_PER_FUNC, SYNTH_PROMPT, SYNTH_COMPLETION = 1 / 8, 12000, 1500  # rollups: a guess
+JUDGE_CALLS_PER_FUNC, JUDGE_PROMPT, JUDGE_COMPLETION = 0.8, 5000, 600  # smoke run 2026-12-11: 10 judge calls, 13 functions
 SPREAD = 2.0  # the estimate's low and high: divided and multiplied by this
 
 
@@ -113,6 +123,9 @@ def estimate(arm: str, funcs: int, model: str, effort: str, how: str | None) -> 
         hosted_model = model
         calls = max(1.0, funcs * SYNTH_CALLS_PER_FUNC)
         tin, tout = calls * SYNTH_PROMPT, calls * (SYNTH_COMPLETION + think)
+        if arm in JUDGE:
+            jc = funcs * JUDGE_CALLS_PER_FUNC
+            tin, tout = tin + jc * JUDGE_PROMPT, tout + jc * (JUDGE_COMPLETION + think)
     p = price_of(hosted_model) if hosted_model else None
     usd = (tin * p[0] + tout * p[1]) / 1e6 if p else None
     if how == "chatgpt":
@@ -150,7 +163,27 @@ def model_args(arm: str, local_endpoint: str, effort: str, names: dict) -> list[
         a += ["--provider", author, "--model-name", names[author]]
     if synth:
         a += ["--synth-provider", synth, "--synth-model-name", names[synth]]
+    if arm in JUDGE:
+        a += ["--judge-provider", JUDGE[arm], "--judge-model-name", names[JUDGE[arm]]]
     return a
+
+
+def grants_needed(arms: list[str], programs: list[str], out: str, force: bool) -> dict:
+    """(action, target) -> uses, for the hosted runs that will start (a finished run is skipped). Runs share
+    this process, and cli asks once per process for each endpoint and synth model, so one use each."""
+    from .hosted import default_endpoint
+    need: dict = {}
+    for a in arms:
+        author, synth = ARMS[a]
+        runs = sum(force or not os.path.exists(os.path.join(out, a, p, "eval.log")) for p in programs)
+        if not runs:
+            continue
+        for prov in {author, synth, JUDGE.get(a)} - {"local", None}:
+            k = ("remote-endpoint", default_endpoint(prov))
+            need[k] = 1
+        if synth:
+            need[("big-model-pass", None)] = 1
+    return need
 
 
 def run(args) -> int:
@@ -224,6 +257,18 @@ def run(args) -> int:
             if ans.strip().lower() != "yes":
                 print("nothing sent")
                 return 0
+
+    # --- the confirmations the runs will need (once per command for each endpoint and the big-model pass):
+    # unattended, check up front that the grants are waiting, rather than failing at the first hosted run
+    need = grants_needed(arms, programs, out, args.force)
+    if need:
+        from .authority import grants_left
+        short = {k: n - grants_left(*k) for k, n in need.items()}
+        cmds = [f"maid grant {act}" + (f" --for {url}" if url else "") for (act, url) in need]
+        if any(v > 0 for v in short.values()) and not sys.stdin.isatty():
+            print("maid frontier: the hosted runs need your confirmation; in a terminal, run\n  "
+                  + "\n  ".join(cmds) + "\nand start this again within 15 minutes; nothing sent", file=sys.stderr)
+            return 3
 
     # --- the runs: free arms first, each (arm, program) once (rerun with --force)
     spent, stopped = 0.0, False

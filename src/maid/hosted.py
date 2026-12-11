@@ -343,7 +343,10 @@ class HostedModel(OpenAICompatModel):
         return out
 
     def _count_hosted(self, purpose: str, info: dict, seconds: float) -> None:
-        p = None if info.get("plan") else price_of(self.model)
+        served = info.get("served_by")
+        fell_back = bool(served) and served != self.model
+        # a fallback answer is billed as the model that answered; maid's table may not price it
+        p = None if info.get("plan") else (price_of(served) if fell_back else None) or price_of(self.model)
         cost = None
         if info.get("plan"):  # Sign in with ChatGPT: the user's plan pays, not API credit
             self.usage.add(purpose, info["prompt"], info["completion"], seconds,
@@ -356,7 +359,7 @@ class HostedModel(OpenAICompatModel):
                     + info["cache_write"] * p[3]) / 1e6
         self.usage.add(purpose, info["prompt"], info["completion"], seconds,
                        cached_tokens=info["cache_read"], refusals=int(info.get("refusal") is not None),
-                       fallbacks=int(bool(info.get("served_by")) and info["served_by"] != self.model),
+                       fallbacks=int(fell_back), **({f"fallback_by:{served}": 1} if fell_back else {}),
                        **({"cost_usd": cost} if cost is not None else {"unpriced_calls": 1}))
 
     def _call(self, messages: list[dict], schema: dict, max_tokens: int) -> tuple[str, str, dict]:
@@ -576,7 +579,7 @@ def cost_line(usage: dict) -> str | None:
     """One line for a report: calls, tokens and dollars over every role and purpose that ran on a hosted
     model; None when nothing did."""
     calls = toks = cached = refusals = fallbacks = unpriced = plan = 0
-    cost, hosted = 0.0, False
+    cost, hosted, by_model = 0.0, False, {}
     for by_purpose in (usage or {}).values():
         for u in (by_purpose or {}).values():
             if not isinstance(u, dict) or not any(k in u for k in ("cost_usd", "unpriced_calls", "cached_tokens")):
@@ -590,6 +593,9 @@ def cost_line(usage: dict) -> str | None:
             unpriced += u.get("unpriced_calls", 0)
             plan += u.get("plan_calls", 0)
             cost += u.get("cost_usd", 0.0)
+            for k, v in u.items():
+                if k.startswith("fallback_by:"):
+                    by_model[k.split(":", 1)[1]] = by_model.get(k.split(":", 1)[1], 0) + v
     if not hosted:
         return None
     out = (f"- **Hosted model use**: {calls:,} calls, {toks:,} tokens ({cached:,} read from the provider's cache), "
@@ -600,4 +606,6 @@ def cost_line(usage: dict) -> str | None:
         out += f" ({plan:,} calls drew on your ChatGPT plan through Sign in with ChatGPT, not on API credit)"
     if refusals or fallbacks:
         out += f"; {refusals} declined by the provider, {fallbacks} answered by its fallback model"
+        if by_model:
+            out += " (" + ", ".join(f"{m}: {n}" for m, n in sorted(by_model.items())) + ")"
     return out
