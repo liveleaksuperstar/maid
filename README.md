@@ -308,9 +308,6 @@ What remains:
 
 ## Limits
 
-- **Static only.** maid never runs the sample. Code that is decrypted or unpacked at run time
-  stays opaque, apart from what the rules can decode statically (in-place XOR loops, stack
-  strings, API hashes).
 - **x86 and x86-64 only.** ARM, MIPS, .NET, Java and APK/DEX are refused.
 - **Purpose is the weak spot.** The most common false claims left are wrong guesses about what a
   function is for, misread data flow and swapped argument roles. The judge passed all eleven
