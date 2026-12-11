@@ -10,6 +10,7 @@
 #   ARMS="base abstain" SETS="heldout" bench/ab/ab.sh           # fewer arms or sets
 #   JUDGE_ENDPOINT=http://127.0.0.1:8081/v1 JUDGE_MODEL=qwen3.5-4b bench/ab/ab.sh   # adds judge4b-abstain
 #   SEEDS="1 2" bench/ab/ab.sh                                    # a second seed per arm (writer variance)
+#   ARMS="base large" MAID_MODEL=NAME MAID_ENDPOINT=http://HOST:8000/v1 bench/ab/ab.sh   # a large-context model
 #
 # Sets: combo (bench/accuracy, in-sample), heldout (bench/heldout/build), obf (the obfuscated held-out
 # builds, OBF_DIR, default bench/obfuscated/build; variants in OBF_VARIANTS). Build them first with
@@ -39,6 +40,7 @@ flags() {  # the one thing each arm changes
     reason-abstain) echo "--judge-abstain on --reason-first" ;;
     values) echo "--judge-abstain off --values on" ;;
     ledger-off) echo "--judge-abstain off --ledger-disputes off" ;;
+    large) echo "--judge-abstain off --limits large" ;;  # not in the default arms: needs 64K tokens of context
     judge4b-abstain) echo "--judge-abstain on --judge-endpoint $JUDGE_ENDPOINT --judge-model-name ${JUDGE_MODEL:-qwen3.5-4b}" ;;
     *) echo "unknown arm $1" >&2; return 1 ;;
   esac

@@ -17,6 +17,7 @@ from typing import Any, Callable
 from .authority import UNTRUSTED_NOTE, fence, injection
 from . import purpose, vote
 from .evidence import EvidenceStore
+from .limits import PIN_SHARE  # of the budget, at most, for the task's own pages; the newest records get the rest
 from .llm import ModelError, ModelUnavailable
 from .names import ALGORITHMS
 from .tools import TOOL_SPECS, ToolError, Tools
@@ -207,7 +208,6 @@ def build_messages(ctx: TaskContext) -> list[dict]:
             {"role": "user", "content": "\n\n".join(parts)}]
 
 
-from .limits import PIN_SHARE  # noqa: E402 - of the budget, at most, for the task's own pages; the newest records get the rest
 PIN_TOOLS = ("func.decompile", "disasm.range", "rules.proven", "values.view")
 DECOMPILE_PIN_CHARS = 5000  # the pseudo-C's share of the pinned budget: a long function keeps room for its disassembly
 

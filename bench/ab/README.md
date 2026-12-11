@@ -12,6 +12,7 @@ graded claims can measure (docs/ACCURACY.md):
 | `reason-abstain` | both | does the writer's gain survive a judge that abstains? |
 | `values` | `--values on` | do computed call arguments, buffers and return values stop the misreadings they describe? |
 | `ledger-off` | `--ledger-disputes off` | do summaries and callers say more true things when judge disputes are not shown as refuted? |
+| `large` | `--limits large` | with a model served at 64K tokens of context or more: does reading a function whole (parts of 768 instructions, 96,000 characters a prompt, 8 claims a task) write truer claims than the small-model sizes? Not in the default arms; compare with `base` on the same model |
 | `judge4b-abstain` | `--judge-endpoint ... --judge-abstain on` | the 4B catches more planted false claims than the 9B (93 against 40 of 100) and disputes more true ones (29 against 7): does abstaining keep the first and drop the second? Only with `JUDGE_ENDPOINT` set |
 
 Every run is recorded (`--record-dir`), so a later gate change can be replayed on it with

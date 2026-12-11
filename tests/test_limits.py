@@ -117,7 +117,11 @@ def test_with_large_limits_the_long_function_is_read_whole_in_one_prompt(long_bi
     db = str(tmp_path / "large.db")
     b = Binary(long_bin)
     f = _handle(b)
-    model = _run(db, long_bin, limits.PRESETS["large"])
+    n = sum(1 for i in b.decode(f.lo, f.hi) if not i.pad)  # 763 with gcc 13; whatever the compiler makes of it
+    large = limits.PRESETS["large"]
+    if n > large.long_insns:
+        large = limits.resolve("large", part_insns=n, prompt_chars=126 * n)
+    model = _run(db, long_bin, large)
     con = connect(db)
     assert con.execute("SELECT COUNT(*) FROM tasks WHERE kind='chunk'").fetchone()[0] == 0
     func = con.execute("SELECT id, state FROM tasks WHERE kind='func' AND lo=?", (f.lo,)).fetchone()
@@ -125,11 +129,11 @@ def test_with_large_limits_the_long_function_is_read_whole_in_one_prompt(long_bi
     shown = [json.loads(body)["shown"] for (body,) in con.execute(
         "SELECT body FROM thread WHERE task_id=? AND kind='comment'", (func["id"],)) if '"shown"' in body]
     assert shown and shown[-1] == 1.0, shown  # every instruction of it was in the prompt
-    large = limits.PRESETS["large"]
     assert model.schemas and all(budget == large.prompt_chars for _, _, budget in model.schemas)
     assert any(n == large.claims for _, n, _ in model.schemas)  # the interpretive step's cap
     data = collect(con)
-    assert data["limits"] and "768" in data["limits"] and "Size limits of this run" in markdown(data)
+    assert data["limits"] and str(large.part_insns) in data["limits"]
+    assert "Size limits of this run" in markdown(data)
 
 
 def test_with_the_defaults_nothing_changed(long_bin, tmp_path):  # noqa: F811
