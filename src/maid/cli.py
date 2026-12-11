@@ -196,6 +196,11 @@ def _judge(args) -> str:
         return "all"
     if args.judge:
         return args.judge
+    from .hosted import HOSTED
+    if getattr(args, "provider", "local") in HOSTED:
+        # A frontier writer: on the held-out programs (2026-12-11, docs/DECISIONS.md) Claude's own claims
+        # were 132/135 true before review, and the judge struck 41 of them, 38 true. Off unless asked for.
+        return "off"
     return "interpretive" if args.model == "openai" else "off"
 
 
@@ -1384,7 +1389,9 @@ def main(argv: list[str] | None = None) -> int:
                              "medium, or $MAID_EFFORT; openai takes low, medium or high)")
         sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
         sp.add_argument("--judge", choices=["off", "interpretive", "all"],
-                        help="entailment check in review; default: interpretive with a real model, off otherwise")
+                        help="entailment check in review; default: interpretive with a local model, off with a hosted "
+                             "writer (--provider anthropic/openai: the judge struck mostly true claims there) "
+                             "and with the heuristic model")
         sp.add_argument("--critic", choices=["off", "headline", "all"], default="headline",
                         help="challenge the model's headline claims with an alternative reading and a check "
                              "(needs the judge; default headline)")

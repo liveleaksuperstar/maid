@@ -24,6 +24,25 @@ def creds(monkeypatch, tmp_path):
     monkeypatch.setenv("MAID_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setattr(frontier, "credential", lambda p: {"local": "local", "anthropic": "key",
                                                            "openai": "chatgpt"}[p])
+    from maid import authority
+    monkeypatch.setattr(authority, "grants_left", lambda action, for_=None: 1)  # as if the user granted them
+
+
+def test_unattended_without_grants_sends_nothing(tmp_path, monkeypatch, capsys):
+    from maid import authority
+    monkeypatch.setattr(authority, "grants_left", lambda action, for_=None: 0)
+    calls = []
+    monkeypatch.setattr(frontier, "_quiet_main", lambda argv, log: calls.append(argv) or 0)
+    assert fr(tmp_path, "--arms", "local,local+claude", "--yes-spend-up-to", "1000") == 3
+    assert calls == []  # not even the free arm: the run would stop half way
+    err = capsys.readouterr().err
+    assert "maid grant remote-endpoint --for https://api.anthropic.com" in err and "maid grant big-model-pass" in err
+
+
+def test_grants_needed_once_per_command(tmp_path):
+    need = frontier.grants_needed(["local", "claude", "local+claude"], ["rle", "tok", "combo"], str(tmp_path), False)
+    assert need == {("remote-endpoint", "https://api.anthropic.com"): 1, ("big-model-pass", None): 1}
+    assert frontier.grants_needed(["local"], ["rle"], str(tmp_path), False) == {}
 
 
 def fr(tmp_path, *extra):
@@ -87,3 +106,12 @@ def test_hosted_runs_stop_once_the_cost_passes_the_cap(tmp_path, monkeypatch, ca
                    "--arms", "claude", "--yes-spend-up-to", "1000", "--max-usd", "100"])
     assert rc == 1 and len(evals) == 2  # 60, then 120 > 100: the third is not started
     assert "passed the cap" in capsys.readouterr().err
+
+
+def test_hybrid_arm_has_a_frontier_judge_and_summary(tmp_path):
+    a = frontier.model_args("hybrid-claude", "http://127.0.0.1:8080/v1", "medium", {"anthropic": "claude-x"})
+    assert a[a.index("--model") + 1] == "openai" and a[a.index("--judge-provider") + 1] == "anthropic"
+    assert a[a.index("--synth-provider") + 1] == "anthropic" and a[a.index("--judge-model-name") + 1] == "claude-x"
+    hy = frontier.estimate("hybrid-claude", 13, "claude-opus-5-5", "medium", "key")["usd"]
+    assert frontier.estimate("local+claude", 13, "claude-opus-5-5", "medium", "key")["usd"] < hy < \
+        frontier.estimate("claude", 13, "claude-opus-5-5", "medium", "key")["usd"]

@@ -341,6 +341,15 @@ def _use_grant(action: str, scope: str = "") -> bool:
     return False
 
 
+def grants_left(action: str, for_: str | None = None) -> int:
+    """How many valid grants for this action (and target) are waiting; nothing is spent."""
+    now, scope = time.time(), scope_of(for_)
+    with _locked():
+        return sum(1 for g in _load_grants()
+                   if g.get("action") == action and g.get("expires", 0) > now and g.get("scope", "") == scope
+                   and hmac.compare_digest(g.get("sig", ""), _sign(action, g["expires"], g.get("nonce", ""), scope)))
+
+
 def require_user(action: str, detail: str, terminal: Terminal | None = None, for_: str | None = None) -> None:
     """Return only if the user confirmed this action now, or granted it earlier (for this target,
     when for_ is given); raise Refused otherwise."""

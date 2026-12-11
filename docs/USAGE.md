@@ -131,7 +131,9 @@ maid frontier --arms claude,local+claude --programs combo --yes-spend-up-to 10  
 
 The frontier baseline (a hosted model writes and judges every claim: arms `claude`, `gpt`) and the
 big-model pass (the local 9B writes the claims, a hosted model writes the whole-program summary:
-`local+claude`, `local+gpt`), next to the local model alone (`local`, on `--local-endpoint`). It
+`local+claude`, `local+gpt`), the hybrid (the local model writes the claims, a hosted model judges
+them and writes the summary: `hybrid-claude`, `hybrid-gpt`), next to the local model alone (`local`,
+on `--local-endpoint`). It
 runs only maid's own test programs: the four held-out programs (built from bench/heldout) and
 combo. It takes no file argument, so nothing else can be sent. It prints an estimate per arm
 (scaled from a measured local run, within about 2x) and asks before anything is sent; hosted runs
@@ -139,7 +141,13 @@ stop once the cost passes `--max-usd` (default: the high estimate). Results go t
 `maid-frontier/<arm>/<program>/` and `maid-frontier/summary.md`: combo is graded at once against its
 answer key, the held-out claims go to `claims.jsonl` for grading by hand with the arm names hidden.
 Unattended runs need `maid grant remote-endpoint --for URL` per provider and `maid grant
-big-model-pass` first.
+big-model-pass` first: one of each covers the whole command, and without a terminal the command checks
+for them before it starts and prints what to run when one is missing.
+
+With a hosted writer (`--provider anthropic` or `openai`) the judge is off unless `--judge` asks for it:
+on the held-out programs Claude's own claims were 98% true before review, and the judge (the same
+model) struck 41 of them, 38 true (docs/DECISIONS.md). The validator, citations and symbolic checks
+still run. When a provider's fallback model answers a request, the report's cost line names it.
 
 
 Environment: `MAID_API_KEY`, `MAID_JUDGE_API_KEY` and `MAID_FALLBACK_API_KEY` are sent as
