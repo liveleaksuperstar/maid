@@ -313,9 +313,15 @@ maid is built to lower the risk of opening a hostile file, not to remove it. Wha
   Python (pyelftools, pefile, maid's own Mach-O, COFF, demangler and pclntab parsers) or Rust
   (the iced-x86 decoder). There is no ctypes, cffi, mmap, pickle or eval, and
   `tests/test_memory_safety.py` enforces that.
-- **Static only by default.** The target is never executed. The one exception is opt-in:
-  `--emulate` interprets decode loops in maid's own confined Python model of x86, and only after
-  you confirm it on the terminal.
+- **Static by default.** Every analysis has a "risky or unknown software" switch, on by
+  default: the program is never executed. For software you trust (your own builds, open-source
+  tools you compiled), `maid run FILE --no-risky` can run it, confined, and check claims against
+  what it actually did. It runs only if you marked that exact file trusted on the terminal
+  (`maid trust add FILE`), no malware signal matches (a malware hash list or sample folder, a
+  sample-style name, anti-debugger or VM checks, a hidden payload), and the host can confine it
+  (Linux x86-64 ELF only). Anything flagged is never executed, whatever the switch says. Separately,
+  `--emulate` interprets decode loops in maid's own Python model of x86, after you confirm it on
+  the terminal. See [docs/TRACE.md](docs/TRACE.md).
 - **Caps.** maid's own process is capped at 4 GiB by default (`--max-memory`), files with more
   than 16,384 sections or 2,000,000 symbols are refused, padding past the size limit is cut,
   `--timeout` bounds a run, and `maid serve` starts a model server only inside a memory budget,
@@ -335,6 +341,10 @@ What remains:
 - **Prompt injection.** Text in a sample can still try to steer the model's wording. The fence
   and phrase checks are a signal, not a control; what limits the damage is that every claim must
   be cited and validated, and that the model has no power to act.
+- **A trusted program run is only partly confined.** With the switch off, the program has no
+  network, a fresh process space, a temporary folder and memory, CPU and time limits, but it runs
+  as your user and can read and write your files. Turn the switch off only for software you would
+  run anyway.
 - **Same user, same machine.** maid runs as you, with no OS sandbox yet
   ([docs/SANDBOX.md](docs/SANDBOX.md) is a design). For real malware, use a disposable VM or a
   separate machine with no access to anything you care about.
