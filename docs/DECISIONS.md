@@ -1405,7 +1405,7 @@ builds. A derived key cannot rule out what it cannot see, so the grader got thre
 (`decidable_roles`, `opaque_guard`, `algos_complete`) that narrow what it marks false; self-play
 specs leave them out and grade as before. Checked on the hand-graded combo banks: 89% agreement
 against 90% for the hand-written key, on fewer decided claims. Splits are by project or family;
-picol, tinyxml2, microsocks and LightAidra are always held out, and MalwareBazaar samples (kept
+picol, tinyxml2, microsocks and one malware family are always held out, and MalwareBazaar samples (kept
 zipped, read in memory) are a test set only.
 
 Measured on the PC since (December 10): the 6 GB per-job cap holds at every step. Export runs in
@@ -1423,3 +1423,15 @@ Training takes any Hugging Face causal LM (`retrain.sh`), and resumes after a cr
   branch (hand-offs are read only along a function's straight-line start).
 - Section-relative relocations in Mach-O objects.
 - Real-model numbers on a larger corpus (CTF and crackme binaries); 4B on a GPU.
+
+## Training stays local; users train their own (2026-12-11)
+
+Heather: people should be able to train their own local model with maid, but the training we did
+stays local. Audit of main's full history (b8bc7de, 1,523 blobs): no weights, adapters, GGUFs,
+optimizer states, training data or logs were ever tracked. Graded measurement banks
+(bench/accuracy, docs/paper/data) stay: they are test results the fine-tune may never train on, and
+the paper is reproduced from them. The malware-pool recipes left `sources.json` for the gitignored
+`sources.local.json` on the analysis PC (her choice; history not rewritten). `.gitignore` covers
+weights and fine-tuning folders, and `tests/test_no_training_files.py` fails if any weight file,
+data.py chat file, fine-tuning folder or file over 5 MiB is tracked. `train-own.sh` is the
+one-command path for a user's own model.

@@ -190,7 +190,8 @@ def gguf(conv: str, q: str, hf_dir: str, out_stem: str, quant: str, buf_mib: int
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="the base checkpoint the adapter was trained on")
-    ap.add_argument("--adapter", required=True)
+    ap.add_argument("--adapter", help="the trained adapter; omit with --control to convert only the base "
+                                      "(the untuned model a first data run serves)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--llama-cpp", help="a llama.cpp checkout (for convert_hf_to_gguf.py); omit to merge only")
     ap.add_argument("--llama-quantize", help="the llama-quantize binary, e.g. /usr/bin/llama-quantize "
@@ -202,6 +203,8 @@ def main(argv=None) -> int:
     ap.add_argument("--control", action="store_true", help="also convert the untuned base the same way")
     ap.add_argument("--keep-bf16", action="store_true", help="keep the bf16 GGUF and merged checkpoint")
     a = ap.parse_args(argv)
+    if not a.adapter and not (a.control and a.llama_cpp):
+        ap.error("--adapter is required, unless --control and --llama-cpp convert only the base")
 
     base_name = os.path.basename(os.path.normpath(a.model)).lower()
     a.name = a.name or f"{base_name}-maid"
@@ -209,7 +212,9 @@ def main(argv=None) -> int:
     conv, q = tools(a.llama_cpp, a.llama_quantize) if a.llama_cpp else (None, None)  # fail before the merge
     tuned = os.path.join(a.out, f"{a.name}-{a.quant}.gguf")
     merged = os.path.join(a.out, "merged")
-    if a.llama_cpp and os.path.exists(tuned):  # a re-run after a crash: the tuned GGUF is done
+    if not a.adapter:
+        made = []
+    elif a.llama_cpp and os.path.exists(tuned):  # a re-run after a crash: the tuned GGUF is done
         made = [tuned]
     else:
         merged = (merge_streaming if a.merge_with == "stream" else merge)(a.model, a.adapter, merged)
