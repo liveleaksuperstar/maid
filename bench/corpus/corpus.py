@@ -51,6 +51,8 @@ sys.path.insert(0, os.path.join(ROOT, "bench", "finetune"))
 import heldout  # noqa: E402
 
 SOURCES = os.path.join(HERE, "sources.json")
+# Recipes that stay on this machine (gitignored): ours for the malware pool, or a user's own projects.
+LOCAL_SOURCES = os.path.join(HERE, "sources.local.json")
 OPTS = ["-O0", "-O1", "-O2", "-O3", "-Os"]
 EXTRA = [[], ["-fno-pie", "-no-pie"], ["-fstack-protector-strong"], ["-fno-stack-protector"],
          ["-fomit-frame-pointer"], ["-fno-omit-frame-pointer"]]
@@ -77,9 +79,16 @@ NAME_ROLES = [("crypt", r"encrypt|decrypt|cipher|aes|chacha|salsa|(?<![a-z])rc4|
 
 # ----------------------------------------------------------------------------------- recipes
 
-def load_sources(pool: str = "all", only: str | None = None) -> list[dict]:
-    with open(SOURCES) as f:
-        xs = json.load(f)["sources"]
+def load_sources(pool: str = "all", only: str | None = None, files: list[str] | None = None) -> list[dict]:
+    """Recipes from sources.json, then sources.local.json if it exists, then each of `files`
+    (corpus.py --sources). A later recipe with the same name replaces an earlier one."""
+    by_name: dict[str, dict] = {}
+    local = [LOCAL_SOURCES] if os.path.exists(LOCAL_SOURCES) else []
+    for path in [SOURCES, *local, *(files or [])]:
+        with open(path) as f:
+            for x in json.load(f)["sources"]:
+                by_name[x["name"]] = dict(x, _from=path)
+    xs = list(by_name.values())
     if pool != "all":
         xs = [x for x in xs if x["pool"] == pool]
     if only:
@@ -88,9 +97,9 @@ def load_sources(pool: str = "all", only: str | None = None) -> list[dict]:
     for x in xs:
         hit = heldout.recipe_hit(x)
         if hit:
-            raise SystemExit(f"{SOURCES}: recipe {x['name']!r} builds {hit}, a held-out measure "
+            raise SystemExit(f"{x['_from']}: recipe {x['name']!r} builds {hit}, a held-out measure "
                              "(bench/finetune/heldout.py): it must never enter the training corpus")
-    return xs
+    return [{k: v for k, v in x.items() if k != "_from"} for x in xs]
 
 
 def checkout_dir(src: str, recipe: dict) -> str:
@@ -133,7 +142,7 @@ def unsafe_place(path: str) -> str | None:
 # ----------------------------------------------------------------------------------- fetch
 
 def cmd_fetch(a) -> int:
-    recipes = load_sources(a.pool, a.only)
+    recipes = load_sources(a.pool, a.only, getattr(a, "sources", None))
     if refuse_malware(a, recipes):
         return 2
     if any(r["pool"] == "malware" for r in recipes) and (why := unsafe_place(a.src)):
@@ -380,7 +389,7 @@ class Builder:
 
 
 def cmd_build(a) -> int:
-    recipes = load_sources(a.pool, a.only)
+    recipes = load_sources(a.pool, a.only, getattr(a, "sources", None))
     if refuse_malware(a, recipes):
         return 2
     malware = any(r["pool"] == "malware" for r in recipes)
@@ -496,7 +505,7 @@ def derive_spec(full: str, r: dict, program: str) -> dict:
 
 
 def cmd_spec(a) -> int:
-    by_name = {r["name"]: r for r in load_sources()}
+    by_name = {r["name"]: r for r in load_sources(files=getattr(a, "sources", None))}
     n = 0
     for sj in sorted(glob.glob(os.path.join(a.corpus, "*", "source.json"))):
         d = os.path.dirname(sj)
@@ -514,7 +523,7 @@ def cmd_spec(a) -> int:
 
 
 def cmd_list(a) -> int:
-    for r in load_sources(a.pool):
+    for r in load_sources(a.pool, files=getattr(a, "sources", None)):
         flags = ("holdout " if r.get("holdout") else "") + (f"caps={','.join(r['caps'])}" if r.get("caps") else "")
         print(f"{r['pool']:10} {r['group']:12} {r['name']:14} {r['lang']:5} {r['rev'][:12]} {flags}")
     return 0
@@ -541,6 +550,10 @@ def main(argv=None) -> int:
     sp = sub.add_parser("spec")
     sp.add_argument("corpus")
     sp.set_defaults(fn=cmd_spec)
+    for p in (ls, sp, *sub.choices.values()):
+        if not any(x.dest == "sources" for x in p._actions):
+            p.add_argument("--sources", action="append", metavar="FILE",
+                           help="more recipes, same format as sources.json (repeatable): your own projects")
     a = ap.parse_args(argv)
     return a.fn(a)
 

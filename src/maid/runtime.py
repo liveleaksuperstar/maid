@@ -30,7 +30,7 @@ _REF = re.compile(r"<(?:sub_[0-9a-f]+|[^<>@]+)>")
 SHAPES: tuple[tuple[tuple[str, ...], str, str], ...] = (
     (("jmp sub",), "frame_dummy",
      "the gcc start-up stub registered in .init_array; it only jumps on to register_tm_clones"),
-    (("sub rsp, 8", "add rsp, 8", "ret"), "_fini", "the ELF .fini stub: an empty frame, run when the program exits"),
+    (("sub rsp, 8", "add rsp, 8", "ret"), "_fini", "the ELF .fini stub, an empty frame run at process exit"),
 )
 _PAD = ("endbr64", "endbr32", "nop", "int3", "xchg ax, ax", "data16")
 _INSN = re.compile(r"^0x[0-9a-f]+: ([^;]*?)\s*(?:;.*)?$")

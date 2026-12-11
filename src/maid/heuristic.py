@@ -814,9 +814,10 @@ class HeuristicModel:
             return []  # one jump is also any tail-call thunk; frame_dummy is the one .init_array points to
         ev = next(d["ev_id"] for d in pages if line in d["text"])
         addr = line.split(":")[0]
-        note = line.split("  ; ", 1)[1:]  # a stub known by its shape (_fini, frame_dummy) has a line with no note:
-        out = [_claim(f"{disp} is probably the runtime stub {name}: {desc}.", "hypothesis",  # indexing it raised,
-                      [_cite(ev, line.split("  ;")[0], addr)] + [_cite(ev, n) for n in note], "medium")]  # and the stub was unnamed
+        cites = [_cite(ev, line.split("  ;")[0], addr)]
+        if "  ; " in line:  # a marker's note; a stub matched by its shape (frame_dummy, _fini) has none
+            cites.append(_cite(ev, line.split("  ; ", 1)[1]))
+        out = [_claim(f"{disp} is probably the runtime stub {name}: {desc}.", "hypothesis", cites, "medium")]
         main = runtime.main_from_start(text) if name == "_start" else None
         if main:
             fn, mline = main

@@ -377,9 +377,20 @@ def supervise(proc: subprocess.Popen, cap: int, poll: float = 1.0, measure=footp
     return t
 
 
+def user_scopes() -> bool:
+    """Whether `systemd-run --user --scope` works here: it needs a reachable user manager."""
+    try:
+        return subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "--", "true"],
+                              capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def capped(argv: list[str], cap: int, name: str) -> list[str]:
-    """Wrap in a systemd user scope with a hard memory cap and no swap, where systemd exists."""
-    if shutil.which("systemd-run") is None:
+    """Wrap in a systemd user scope with a hard memory cap and no swap, where systemd exists and its
+    user manager answers (not in a container or an ssh session without one): elsewhere the caller
+    caps by supervision."""
+    if shutil.which("systemd-run") is None or not user_scopes():
         return argv
     return ["systemd-run", "--user", "--scope", "--quiet", f"--unit={name}", "-p", f"MemoryMax={cap}",
             "-p", "MemorySwapMax=0", "--", *argv]

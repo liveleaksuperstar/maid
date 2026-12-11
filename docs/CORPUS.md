@@ -6,7 +6,7 @@ bigger, messier and closer to what maid is for, so `bench/corpus/` adds three mo
 | Pool | What | Answer key | Used for |
 |---|---|---|---|
 | opensource | 18 projects pinned in `bench/corpus/sources.json`: sbase (40 of its tools), Lua, zlib, lz4, libdeflate, chibicc, kilo, picol, tinyxml2 (C++), tiny-AES-c, cJSON, Monocypher, mbedtls (10 programs), microsocks, inih, jsmn, two Go programs, hexyl (Rust) | derived from the debug build | training, except the held-out groups |
-| malware | leaked source of real families: Mirai (bot, loader, downloader, and its Go C2 server), Gafgyt (Bashlite, LizKebab), LightAidra, Wifatch, Randomware | derived from the debug build, plus the family's real capabilities | training, except LightAidra (held out) |
+| malware | leaked source of real families, pinned in `bench/corpus/sources.local.json` on the analysis machine only (gitignored: the recipes of our own training corpus stay local) | derived from the debug build, plus the family's real capabilities | training, except the held-out families |
 | MalwareBazaar | real x86 samples of Mirai, Gafgyt and Tsunami/Kaiten | none: graded by people | test only |
 
 Each program is built several ways (`--builds`, drawn per program from: gcc or clang; -O0 to -O3
@@ -26,9 +26,9 @@ without optimisation; Rust at opt-level 0 to 3 and s. A quarter of builds keep t
   network, environment and time calls), followed through the call graph;
 - an algorithm or purpose from a function's own name (`sha256_update` is SHA and hashing,
   `aes_encrypt` is AES and encryption), which can only confirm a claim;
-- the family's capabilities for malware (Mirai: malware, C2; Bashlite: also a backdoor;
-  Randomware: ransomware), which the purpose-inflation check reads: "exfiltration" in a Mirai claim
-  is false, "botnet" is not.
+- the family's capabilities for malware (a recipe's `caps`, e.g. malware and C2 for a botnet, plus
+  ransomware for a locker), which the purpose-inflation check reads: "exfiltration" in a claim about
+  a botnet with no such capability is false, "botnet" is not.
 
 What such a key can rule out is narrower than a generated program's, and the grader is told so by
 three spec fields:
@@ -51,8 +51,8 @@ for self-play: some claims with an unchecked wrong detail pass.
 ## Splits
 
 `data.py` treats a real program's group (project or family) as the unit of the split, so sbase's
-libutil, or the Mirai bot and its loader, are never on both sides. Groups marked `holdout` (picol,
-tinyxml2, microsocks, LightAidra) are always in the test split, and `--test-groups` adds more. The
+libutil, or a family's bot and its loader, are never on both sides. Groups marked `holdout` (picol,
+tinyxml2, microsocks, and one malware family) are always in the test split, and `--test-groups` adds more. The
 SHA-256 of every MalwareBazaar sample (`bazaar.py forbid`) goes to `data.py --forbid`, and anything
 under bench/heldout or behind the hand-graded banks is refused as before.
 
@@ -68,6 +68,13 @@ Static only, as for every sample maid reads:
 - MalwareBazaar samples stay in the password-protected ZIP they are served in. `bazaar.py` reads the
   architecture in memory (`maid.samplezip`), and maid opens sample ZIPs the same way
   (`maid run sample.zip`, `maid bench`). They are never unpacked to disk.
+
+## Your own projects
+
+`--sources FILE` (repeatable, on every `corpus.py` command) adds recipes in the same format as
+`sources.json`: a name, a group (the split unit), the git URL and a 40-character commit, the
+language, a license, and the programs to build. A file named `bench/corpus/sources.local.json` is
+read too, without the flag; git ignores it. FINETUNE.md, "Your own model", runs the whole path.
 
 ## Steps
 
