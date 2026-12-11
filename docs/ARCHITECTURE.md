@@ -614,7 +614,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | verify.py | review and judging |
 | symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
 | claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
-| claimcheck2.py | more claim shapes for claimcheck.py: call arguments, values claimed for functions that return none, strings at addresses, the strings a compare call gets, call counts, length arguments, loop bounds, alloc/free verbs, one-operation arithmetic |
+| claimcheck2.py | more claim shapes for claimcheck.py: call arguments, values claimed for functions that return none, strings at addresses, the strings a compare call gets, call counts, length arguments, loop bounds, alloc/free verbs, one-operation arithmetic, registers and values reaching a call, results of callees, stores through pointers across one call level |
 | blindcheck.py | blind role questions: does the code a claim is about print, use the network, encrypt, check for a debugger, compare strings or run a command, answered from the binary without the claim |
 | calibrate.py | the combined claim score, its keep threshold (claims or functions mode) and the calibrated keep gate in review |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |

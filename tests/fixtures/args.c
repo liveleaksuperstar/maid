@@ -42,6 +42,12 @@ __attribute__((noinline)) double half(const double *p) { return p[1] * 0.5; }
 __attribute__((noinline)) char *dupe(const char *s) { char *d = malloc(40); if (d) strncpy(d, s, 39); return d; }
 __attribute__((noinline)) void drop(char *p) { free(p); }
 
+struct rec { long key; long pad; int hits; unsigned char tag; };
+__attribute__((noinline)) void fill(struct rec *r, long k) { r->key = k; r->hits += 1; r->tag = 0x78; }
+__attribute__((noinline)) void setup(struct rec *r) { fill(r, 9); }
+__attribute__((noinline)) long swap2(long a, long b) { return weigh(b, a); }
+__attribute__((noinline)) long viastack(void) { struct rec r = {0}; fill(&r, 5); return r.key + r.hits; }
+
 int main(int argc, char **argv) {
     char buf[64];
     double wh[2] = {2.0, 3.5};
@@ -55,6 +61,9 @@ int main(int argc, char **argv) {
     readin(out);
     char *d = dupe(buf);
     printf("%ld %ld %d %f %s\n", spin((unsigned char *)buf), thrice(argc), is_big(argc), half(wh), out);
+    struct rec r = {0};
+    setup(&r);
+    printf("%ld %ld %ld\n", swap2(argc, 4), viastack(), r.key);
     drop(d);
     return argv[0][0] == 'x';
 }

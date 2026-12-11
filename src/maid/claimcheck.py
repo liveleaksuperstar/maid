@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 
 from . import symex as sx
 from .inventory import function_at, function_starting
-from .claimcheck2 import ArithShapes, LoopShapes, MoreShapes, possible
+from .claimcheck2 import ArithShapes, FlowShapes, LoopShapes, MoreShapes, StoreShapes, possible
 from .symex import C, S, X
 
 VERSION = "claimcheck-1"
@@ -131,7 +131,7 @@ def num(s: str) -> int:
     return int(s, 16) if s.lower().startswith("0x") else int(s)
 
 
-class Checker(MoreShapes, LoopShapes, ArithShapes):
+class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes):
     """Checks for one binary; function paths are computed once and reused."""
 
     def __init__(self, binary):
@@ -208,7 +208,8 @@ class Checker(MoreShapes, LoopShapes, ArithShapes):
                    self._direction, self._moved, self._shift, self._returns, self._swapped, self._same_buffer,
                    self._index_range, self._case_count, self._threshold, self._callarg, self._void,
                    self._string, self._cmpstr, self._call_count, self._length,
-                   self._alloc_verb, self._loop_bound, self._arith):
+                   self._alloc_verb, self._loop_bound, self._arith,
+                   self._flow, self._result_of, self._store):
             try:
                 facts += fn(text, task)
             except RecursionError:
@@ -1286,9 +1287,12 @@ def _covered(text: str, spans: list[tuple[int, int]]) -> bool:
         for i in range(a, min(b, len(keep))):
             keep[i] = " "
     rest = "".join(keep)
+    # a number left unchecked is content ("9 in esi"); a hex address is a citation, not a statement
+    nums = [n for n in re.findall(r"(?<!opcode )(?<!Opcode )\b(0x[0-9a-fA-F]+|\d+)\b", FUNC.sub(" ", rest))
+            if not (n.lower().startswith("0x") and int(n, 16) >= 0x1000)]
     rest = FUNC.sub(" ", HEX.sub(" ", rest))
     words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]+", rest) if w.lower() not in STOP and not fam(w)]
-    return len(words) <= 1
+    return len(words) + len(nums) <= 1
 
 
 def check_claims(binary, task: dict, claims: list[dict], checker: Checker | None = None) -> list[Check]:
