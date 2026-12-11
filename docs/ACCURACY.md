@@ -581,6 +581,40 @@ Waiting for the GPU (`bench/ab/ab.sh`, one command; arms base, abstain, reason, 
 values, ledger-off, judge4b-abstain): everything that changes what the writer writes or the judge
 decides. None of it is on by default.
 
+## Four more claim kinds checked by computation (2026-12-11)
+
+`claimcheck2.py` adds shapes to the symbolic checker, each refuting only on a fact the code fixes at
+every call site or path it reads:
+- **call arguments**: "calls sub_X with the second argument set to 1", "passing rdi as the first
+  argument", "with the address 0x2120 and the result of sub_14a0 as arguments", "with a format string
+  at 0x2120 and ... as the argument" (the argument after a printf-family format);
+- **functions that return nothing**: "returns the modified buffer", "returns 0 if rsi is 0" are
+  refuted when a path reaches `ret` without writing rax (Go binaries and functions that touch xmm0 or
+  x87, whose results are not in rax, are skipped);
+- **strings at addresses**: "the string literal at 0x22c8" is refuted when the bytes there, in a
+  read-only section, are not text (combo's 0x22c8 is a byte table); a quoted string said to be there
+  is compared with them;
+- **compare strings**: "uses strncmp to compare the input against \"set\" (length 3)" is refuted when
+  no compare call of that function gets that string (unless the function holds an immediate that could
+  start an inline compare: gcc -O2 compares "sum" byte by byte) or gets another length.
+- the bytecode-pointer shape now reads "advances rdi by 2" when rdi is the interpreter's pointer; this
+  turns one wrongly **proved** false claim on the calib banks ("Opcode 0x03 ... advances rdi by 2", it
+  advances 1) into a refuted one.
+
+Measured by running the checker alone on every graded claim of 14 banks (the five combo banks, the
+four calib banks and words25 on combo; the eight held-out banks of replay-v1 on nerv's exact builds):
+**true refuted 0/846 before and after; false refuted 36/327 to 48/327**; 2 true claims are now proved
+(skip the judge), no false one. Replay (validator, symbolic, blind, recorded judge), all 14 banks:
+550/620 (88.7%) to 550/611 (90.0%) kept true, false kept 70 to 61, true struck unchanged (296). Five
+combo banks: 229/249 to 229/248 (92.3%, Wilson 88 to 95%). Held-out: 77/97 to 77/95 (81.1%, 72 to
+88%). **In-sample**: the shapes were written after reading these banks' kept false claims. Out of
+sample: on the 473 ungraded claims of the ten diverse-v1 9B runs the new shapes refute nothing and
+prove nothing; tests/test_claimcheck2.py builds a new fixture eight ways (gcc and clang, -O0 to -Os)
+and checks 14 true claims are never refuted and 7 false ones never proved (refuted at -O1). An early
+draft refuted a true strncmp claim at gcc -O2 and a "string" that was a double constant; both are fixed
+and tested. The shapes are narrow: most kept false claims are about purpose or about arithmetic the
+claim words loosely (sub_18ea "adds" what it multiplies), which these do not read.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
@@ -618,5 +652,6 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-10 | full run, --reason-first | qwen3.5-4b Q4_K_M | combo (42 functions) | 48/55 (87%) | 7 | 76/87 (87%) | 4/11 | 28/76 |
 | 2026-12-11 | replay on all five banks: third review fixes (validator, symbolic, blind, recorded judge; in-sample; main 93299d1: 228/254) | qwen3.5-4b and 9b | combo (42 functions) | 229/255 (90%, 86-93%) | 26 | 354/493 (72%) | 113/139 | 125/354 |
 | 2026-12-11 | replay on all five banks: four more symbolic shapes (in-sample: written from these claims; before: 229/255) | qwen3.5-4b and 9b | combo (42 functions) | 229/249 (92%, 88-95%) | 20 | 354/493 (72%) | 119/139 | 125/354 |
+| 2026-12-11 | replay on all five banks: call-argument, void-return, string and compare-string shapes (in-sample; before: 229/249) | qwen3.5-4b and 9b | combo (42 functions) | 229/248 (92%, 88-95%) | 19 | 354/493 (72%) | 120/139 | 125/354 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.

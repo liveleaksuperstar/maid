@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 
 from . import symex as sx
 from .inventory import function_at, function_starting
+from .claimcheck2 import MoreShapes
 from .symex import C, S, X
 
 VERSION = "claimcheck-1"
@@ -130,7 +131,7 @@ def num(s: str) -> int:
     return int(s, 16) if s.lower().startswith("0x") else int(s)
 
 
-class Checker:
+class Checker(MoreShapes):
     """Checks for one binary; function paths are computed once and reused."""
 
     def __init__(self, binary):
@@ -205,7 +206,8 @@ class Checker:
         facts: list[Fact] = []
         for fn in (self._arg, self._opcode, self._case, self._ops, self._signbit, self._branch, self._pointer,
                    self._direction, self._moved, self._shift, self._returns, self._swapped, self._same_buffer,
-                   self._index_range, self._case_count, self._threshold):
+                   self._index_range, self._case_count, self._threshold, self._callarg, self._void,
+                   self._string, self._cmpstr):
             try:
                 facts += fn(text, task)
             except RecursionError:
@@ -360,8 +362,10 @@ class Checker:
             # how far it moves the bytecode pointer
             am = re.search(r"\b(?:advances?|increments?|moves?|bumps?|skips?)\b[^.;]{0,50}?\bby\s+" + NUM
                            + r"\s*(?:bytes?)?", clause)
-            if am and re.search(r"instruction pointer|\bpc\b|\bip\b|bytecode|pointer|program counter|\bbytes?\b",
-                                am.group(0)):
+            # "advances rdi by 2" names the bytecode pointer by its register
+            if am and (re.search(r"instruction pointer|\bpc\b|\bip\b|bytecode|pointer|program counter|\bbytes?\b",
+                                 am.group(0)) or any(fam(r) == it.pc for r in re.findall(r"\b" + _REG + r"\b",
+                                                                                          am.group(0)))):
                 n = num(am.group(1))
                 deltas = set()
                 for p in paths:
@@ -489,6 +493,14 @@ class Checker:
                 v32 = v & 0xffffffff
                 fixed = self._ret_condition(text[m.end():m.end() + 80], f)
                 if fixed:  # "returns -1 if rsi is zero": only the paths that condition allows
+                    un = self._untouched_paths(f) or []
+                    fx = {k: v for k, v in fixed.items() if k != "_said"}
+                    allowed = [p for p in self.paths(f) if p.end == "ret" and sx.satisfiable(p.cond, fx) is not None]
+                    if allowed and all(p in un for p in allowed):
+                        out.append(Fact("returns", "refuted", m.group(0) + " " + fixed["_said"],
+                                        "under that condition the path reaches ret without writing eax or rax: it "
+                                        "returns no value", [p.addr for p in allowed][:4], m.span()))
+                        continue
                     got = self._values_under(rets, fixed)
                     if got is None or v32 in got:
                         continue

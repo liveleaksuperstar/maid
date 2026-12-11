@@ -208,7 +208,7 @@ a note.
 Approved claims become `note.write` evidence. Callers cite their callees' notes, and the
 rollup cites everything, so understanding builds from the leaves up.
 
-**Symbolic checks** (`symex.py`, `claimcheck.py`) run before the judge, on the model's claims.
+**Symbolic checks** (`symex.py`, `claimcheck.py`, `claimcheck2.py`) run before the judge, on the model's claims.
 They read a claim for statements about values (a call's constant argument, what an opcode handler
 or a switch case computes, which outcome of a strcmp a call is on, whether a register is used as a
 pointer, which way a loop walks) and settle each by symbolic execution of the function in Python.
@@ -614,6 +614,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | verify.py | review and judging |
 | symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
 | claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
+| claimcheck2.py | more claim shapes for claimcheck.py: call arguments, values claimed for functions that return none, strings at addresses, the strings a compare call gets |
 | blindcheck.py | blind role questions: does the code a claim is about print, use the network, encrypt, check for a debugger, compare strings or run a command, answered from the binary without the claim |
 | calibrate.py | the combined claim score, its keep threshold (claims or functions mode) and the calibrated keep gate in review |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
