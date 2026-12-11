@@ -128,7 +128,12 @@ def connect(path: str) -> sqlite3.Connection:
 
 @contextmanager
 def tx(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """BEGIN IMMEDIATE takes the database write lock up front, so check-then-update is atomic."""
+    """BEGIN IMMEDIATE takes the database write lock up front, so check-then-update is atomic.
+    Inside a transaction already open on this connection it joins that one: the outer block commits
+    or rolls back everything, so a worker can check its hold on a task, post and move it as one step."""
+    if con.in_transaction:
+        yield con
+        return
     con.execute("BEGIN IMMEDIATE")
     try:
         yield con

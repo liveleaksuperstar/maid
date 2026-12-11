@@ -43,6 +43,7 @@ from . import purpose, sigs
 from .capabilities import CAPABILITIES
 from .evidence import EvidenceStore
 from .glosses import CANARY_RE
+from .names import ALGORITHMS
 
 KINDS = ("identity", "behavior", "data", "relation", "hypothesis")
 CONFIDENCE = ("low", "medium", "high")
@@ -112,6 +113,15 @@ VERB_NAME_RE = re.compile(r"\b(?:calls?|invokes?|imports?|call to|calls to|via|u
 IDENT_RE = re.compile(r"[a-z][A-Z]|_|\d")  # CreateRemoteThread, my_helper, md5: plainly identifiers
 
 
+def _algorithm_re(name: str) -> re.Pattern:
+    """`name` as a claim or a signature line may spell it: CRC-32, CRC32, crc_32; not inside a longer word."""
+    body = "[-_ ]?".join(re.escape(p) for p in re.split(r"[-_ ]", name) if p)
+    return re.compile(r"(?i)(?<![A-Za-z0-9])" + body + r"(?![A-Za-z0-9])")
+
+
+_ALGORITHM_RES = tuple((a, _algorithm_re(a)) for a in ALGORITHMS)
+
+
 def norm(s: str) -> str:
     """Whitespace collapsed, and the fence's stand-ins for <<< and >>> (authority.fence) read back,
     so a model that quotes a line as it was shown matches the record's own text (P3)."""
@@ -146,13 +156,24 @@ _SCALES = {"": (1,), "times": (1,), "ms": (1, 1000), "milli": (1, 1000), "us": (
            "sec": (1, 1000, 10**6), "s": (1, 1000, 10**6), "min": (60, 60000, 60 * 10**6), "hour": (3600, 3600000)}
 
 
-def _dec_grounded(n: int, unit: str, nums: set[int]) -> bool:
+SHIFT_RE = re.compile(r"\b(?:shl|sal|shr|sar|rol|ror)\b[^;\n]*,\s*(0x[0-9a-fA-F]+|\d+)\s*(?:;|$)", re.M)
+
+
+def _shift_amounts(texts) -> set[int]:
+    """The constant amounts of the shift instructions in the cited records."""
+    return {int(a, 0) for t in texts for a in SHIFT_RE.findall(t)}
+
+
+def _dec_grounded(n: int, unit: str, nums: set[int], shifts: set[int] | None = None) -> bool:
     """A decimal number is grounded like a hex one: it is in the cited evidence, read in the unit the
     code uses (sleep(600), Sleep(600000) and usleep for "600 seconds"). A count may also be the loop's
-    bound (n - 1, `cmp i, 3` for 4 times) or a byte count of 2, 4 or 8-byte elements."""
+    bound (n - 1, `cmp i, 3` for 4 times) or a byte count of 2, 4 or 8-byte elements. A multiplier may
+    be a shift (33 is shl 5 plus an add): by an amount some cited shift instruction has, not by any
+    number in the evidence. Every record holds a 3 or a 0xc, which grounded "returns 7" and "loops
+    4096 times" for any function."""
     if n in nums:
         return True
-    if any(n in (1 << k, (1 << k) + 1, (1 << k) - 1) for k in nums if 0 < k < 32):  # * 33 as shl 5 plus add
+    if any(n in (1 << k, (1 << k) + 1, (1 << k) - 1) for k in (nums if shifts is None else shifts) if 0 < k < 32):
         return True
     if unit.startswith(("time", "iteration", "element", "entr", "item", "char", "word", "byte")):
         return any(v in nums for v in (n - 1, n * 2, n * 4, n * 8, n * 2 - 2, n * 4 - 4, n * 8 - 8))
@@ -229,6 +250,7 @@ class Validator:
             return Verdict(False, claim, errors)
 
         corpus = " ".join(norm(r["text"]) for r in recs)  # rule 4
+        corpus_raw = "\n".join(r["text"] for r in recs)
         corpus_nums = {int(h, 16) for h in HEX_RE.findall(corpus)}
         text = claim["claim"]
         for h in HEX_RE.findall(text):
@@ -236,13 +258,14 @@ class Validator:
                 errors.append(f"address {h} in claim text is not in the cited evidence")
         corpus_dec = corpus_nums | {int(d) for d in re.findall(r"(?<![\w.])\d+(?![\w.])", corpus) if len(d) < 19}
         bare = re.sub(r'"(?:[^"\\]|\\.)*"|`[^`]*`', "", text)
+        shifts = _shift_amounts(r["text"] for r in recs)
         for m in DEC_RE.finditer(bare):  # rule 4c (review A3): values the code holds, not counts maid made
             d, unit = m[1], (m[2] or "").lower()
             n = int(d.replace(",", ""))
             if not (unit and not unit.startswith(("byte", "element", "entr", "item", "char", "word"))
                     or VALUE_BEFORE_RE.search(bare[max(0, m.start() - 40):m.start()])):
                 continue
-            if n > 2 and not _dec_grounded(n, unit, corpus_dec):
+            if n > 2 and not _dec_grounded(n, unit, corpus_dec, shifts):
                 errors.append(f"number {d} in claim text is not in the cited evidence (as {d} or {n:#x})")
         for s in SUB_RE.findall(text):
             if int(s, 16) not in corpus_nums and f"sub_{s}" not in corpus:
@@ -306,8 +329,9 @@ class Validator:
         if notes and notes[-1].startswith("REFUSE: "):
             return Verdict(False, claim, [notes[-1][8:]])
         if claim["kind"] == "identity":  # rule 5
-            sig = any(r["tool"] == "sig.match" or (r["tool"] == "kb.match" and any(  # a match, not a verdict note
-                isinstance(m, dict) and "label" in m for m in r["result"] or [])) for r in recs)
+            sig = any((r["tool"] == "sig.match" and re.search(r"(?m)^match ", r["text"]))  # a scan that found
+                      or (r["tool"] == "kb.match" and any(  # something; a match, not a verdict note
+                          isinstance(m, dict) and "label" in m for m in r["result"] or [])) for r in recs)
             # an identity already verified (a note or proven fact that is one) carries over; two views of the
             # same bytes (a function's disassembly and its CFG) are not two witnesses (review A4)
             known = any(r["tool"] in ("note.write", "rules.proven") and isinstance(r["result"], dict)
@@ -316,6 +340,12 @@ class Validator:
                 claim["kind"] = "hypothesis"
                 notes.append("identity claim downgraded to hypothesis: needs a signature or knowledge-base match "
                              "(sig.match, kb.match) or a verified identity note")
+            else:  # the match must be for what the claim names: any signature record used to vouch for any name
+                loose = [a for a, pat in _ALGORITHM_RES if pat.search(text) and not pat.search(corpus_raw)]
+                if loose:
+                    claim["kind"] = "hypothesis"
+                    notes.append(f"identity claim downgraded to hypothesis: it names {', '.join(loose)}, which no "
+                                 "cited signature, match or note names")
         return Verdict(True, claim, [], notes)
 
     @staticmethod

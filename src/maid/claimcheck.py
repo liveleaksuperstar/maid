@@ -211,6 +211,12 @@ class Checker:
                 continue
         if not facts:
             return Check("unknown", [])
+        for f in facts:  # the shapes read statements, not their negations: "never sleeps for 600 seconds"
+            # was proved by the sleep(600) it denies, and "does not exit with status 3" refuted by exit(2)
+            if f.result != "unknown" and _negated(text, f.span):
+                f.found = f"the claim negates this statement, which is not a shape this checks ({f.result} as a " \
+                          f"plain statement: {f.found})"
+                f.result = "unknown"
         if any(f.result == "refuted" for f in facts):
             return Check("refuted", facts)
         if all(f.result == "held" for f in facts) and _covered(text, [f.span for f in facts]):
@@ -341,6 +347,11 @@ class Checker:
                 fams = [fam(rm.group(1))] if rm else [r for r in sx.GPR64 if r not in (it.pc, "rsp")]
                 w = width(rm.group(1)) if rm else 32
                 verdict, shown = self._effect(paths, fams, w, fn)
+                if verdict == "refuted" and w == 64 and self._effect(paths, fams, 32, fn)[0] == "held":
+                    # `lea ecx, [rcx+rcx*2]` does triple the counter: the claim named the 64-bit register
+                    # for a 32-bit operation. A width slip is not a wrong reading (docs/ACCURACY.md), so
+                    # it is neither refuted nor proved, and the claim goes on to the judge.
+                    verdict = None
                 if verdict is not None:
                     span = (m.end() + ospan[0], m.end() + ospan[1])
                     out.append(Fact("opcode", verdict, f"opcode {op_:#x} {name}", shown,
@@ -1000,6 +1011,23 @@ def _span_of(text: str, v: int) -> tuple[int, int]:
         if int(m.group(0), 16) == v:
             return m.span()
     return (0, 0)
+
+
+NEGATION = re.compile(r"(?i)\b(?:not|never|no|none|without|cannot|neither|nor|unable|unless|except|instead of|"
+                      r"rather than|fails? to|lacks?)\b|n't\b")
+_CLAUSE_END = re.compile(r"[.;:](?:\s|$)|,\s+(?:and|but|then|while|whereas)\b|\b(?:but|whereas)\b")
+
+
+def _negated(text: str, span: tuple[int, int]) -> bool:
+    """Is the statement at span inside a negated clause? The clause runs from the last sentence or
+    clause break before the statement to its end; a statement with no span is the whole claim."""
+    a, b = span
+    if b <= a:
+        return bool(NEGATION.search(text))
+    start = 0
+    for m in _CLAUSE_END.finditer(text, 0, a):
+        start = m.end()
+    return bool(NEGATION.search(text, start, b))
 
 
 def _covered(text: str, spans: list[tuple[int, int]]) -> bool:

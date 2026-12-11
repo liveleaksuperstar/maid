@@ -121,6 +121,18 @@ class Board:
         if cur.rowcount != 1:
             raise Conflict(f"task {task_id} is no longer held by {actor}")
 
+    def must_hold(self, task_id: int, actor: str, review: bool = False) -> None:
+        """Conflict unless actor still owns the task (or, for review, is its reviewer). Called inside
+        the transaction that posts a finished attempt: a worker whose lease ran out while it worked
+        must leave nothing in the thread, because the task is someone else's now, and when the attempt
+        was handed back uncounted (giveback, recover, a reaped lease under a live worker) the new
+        owner posts under the same attempt number."""
+        row = self.con.execute("SELECT state, owner, reviewer FROM tasks WHERE id=?", (task_id,)).fetchone()
+        held = row is not None and ((row["state"] == REVIEW and row["reviewer"] == actor) if review
+                                    else (row["state"] == IN_PROGRESS and row["owner"] == actor))
+        if not held:
+            raise Conflict(f"task {task_id} is no longer held by {actor}")
+
     def submit(self, task_id: int, worker: str, result: Any) -> None:
         self._move(task_id, IN_PROGRESS, REVIEW, worker, "owner=?", (worker,), {"result": json.dumps(result)})
 

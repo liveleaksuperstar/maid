@@ -26,6 +26,8 @@ What the model is, and is not:
 
 from __future__ import annotations
 
+import itertools
+import threading
 import weakref
 import zlib
 from dataclasses import dataclass, field
@@ -70,12 +72,25 @@ class X:
     # separately built copies of a shared graph field by field takes time exponential in its depth
     # (mixed boolean-arithmetic obfuscation builds exactly such graphs).
     _interned: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+    # Review's verifiers are threads, each with its own Executor, and all share this table. A lookup
+    # and the insert after it are two steps: without the lock two threads could each build "the"
+    # object for one expression, and equality by identity then calls equal values different (an
+    # entry register no longer matches itself, so a pointer use or an untouched rax is missed).
+    _lock = threading.Lock()
 
     def __new__(cls, op: str, a: tuple, w: int):
         key = (op, a, w)
         got = cls._interned.get(key)
         if got is not None:
             return got
+        with cls._lock:
+            got = cls._interned.get(key)
+            if got is not None:
+                return got
+            return cls._make(key, op, a, w)
+
+    @classmethod
+    def _make(cls, key: tuple, op: str, a: tuple, w: int) -> "X":
         self = object.__new__(cls)
         self.op, self.a, self.w = op, a, w
         self._h = hash(key)
@@ -553,6 +568,151 @@ def satisfiable(cond: list[X], fixed: dict | None = None) -> Env | None:
     return next(envs(1, cond, fixed), None)
 
 
+# ---------------------------------------------------------------------------------- opaque predicates
+# Sampling cannot tell "false on every input" from "true on inputs the sampler did not draw":
+# (x >> 8) == 2 holds only for 512..767, and n + n/2 + 1 == 0 (an overflow check in /usr/bin/sort)
+# only for one value; neither the special values, the condition's constants nor random words hit
+# them, and both branches were pruned as opaque predicates, with the code behind them. A branch is
+# pruned only when exhausting the low bits its condition can depend on proves it dead (decide()).
+PROVE_BITS = 14  # at most 2**14 assignments are enumerated for a proof
+_NEVER: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # condition -> Executor.never's answer
+
+
+def _amount(x: X) -> int | None:
+    """The constant shift amount of a shift node, as ev() applies it."""
+    if x.a[1].op != "c":
+        return None
+    return x.a[1].a[0] & (x.w - 1 if x.w in (32, 64) else 31)
+
+
+def _need(x: X, k: int, need: dict, seen: dict) -> bool:
+    """Record in `need` how many low bits of each leaf (symbol or load) fix the low k bits of x.
+    False when x is not built from operations whose low bits depend only on their operands' low
+    bits (add, multiply, and/or/xor/not, constant shifts, width changes, remainder by 2**j)."""
+    k = min(k, x.w)
+    if k <= 0 or seen.get(x, 0) >= k:
+        return True
+    seen[x] = k
+    op = x.op
+    if op == "c":
+        return True
+    if op in ("s", "ld"):
+        need[x] = max(need.get(x, 0), k)
+        return True
+    if op == "lin":
+        return all(_need(t, k, need, seen) for t, _ in x.a[1])
+    if op in ("and", "or", "xor", "mul"):
+        return _need(x.a[0], k, need, seen) and _need(x.a[1], k, need, seen)
+    if op in ("not", "zext", "sext", "trunc"):
+        return _need(x.a[0], k, need, seen)
+    if op in ("shl", "lshr", "ashr"):
+        n = _amount(x)
+        if n is None:
+            return False
+        return _need(x.a[0], k - n if op == "shl" else min(k + n, x.w), need, seen)
+    if op == "urem" and x.a[1].op == "c" and x.a[1].a[0] and x.a[1].a[0] & (x.a[1].a[0] - 1) == 0:
+        return _need(x.a[0], min(k, x.a[1].a[0].bit_length() - 1), need, seen)
+    return False
+
+
+def _top(x: X, memo: dict) -> int:
+    """A bound on x's width in use: every bit from this position up is zero on every input."""
+    got = memo.get(x)
+    if got is not None:
+        return got
+    op, w = x.op, x.w
+    if op == "c":
+        r = x.a[0].bit_length()
+    elif op == "and":
+        r = min(_top(x.a[0], memo), _top(x.a[1], memo))
+    elif op in ("or", "xor"):
+        r = max(_top(x.a[0], memo), _top(x.a[1], memo))
+    elif op == "zext":
+        r = min(x.a[0].w, _top(x.a[0], memo))
+    elif op == "trunc":
+        r = min(w, _top(x.a[0], memo))
+    elif op == "lshr" and _amount(x) is not None:
+        r = max(0, _top(x.a[0], memo) - _amount(x))
+    elif op == "urem" and x.a[1].op == "c" and x.a[1].a[0]:
+        r = (x.a[1].a[0] - 1).bit_length()
+    elif op == "ite":
+        r = max(_top(x.a[1], memo), _top(x.a[2], memo))
+    elif op == "lin" and x.a[0] == 0 and len(x.a[1]) == 2:
+        # (u | v) - u is v & ~u, and u - (u & v) is u & ~v: the subtraction form instruction
+        # substitution gives an AND, whose result is no wider than the operand it masks
+        r = w
+        (p, cp), (q, cq) = x.a[1]
+        for big, cb, small, cs in ((p, cp, q, cq), (q, cq, p, cp)):
+            if signed(cb, w) == 1 and signed(cs, w) == -1:
+                if big.op == "or" and small in big.a:
+                    r = _top(big.a[1] if big.a[0] is small else big.a[0], memo)
+                elif small.op == "and" and big in small.a:
+                    r = _top(big, memo)
+    elif w == 1:
+        r = 1
+    else:
+        r = w
+    memo[x] = r = min(r, w)
+    return r
+
+
+def _low_values(xs: list[X], k: int):
+    """The low k bits of each expression in xs under every assignment of the leaf bits they depend
+    on, or None when they are not of that kind or the assignments are too many to list."""
+    need: dict = {}
+    seen: dict = {}
+    if not all(_need(x, k, need, seen) for x in xs):
+        return None
+    if sum(need.values()) > PROVE_BITS:
+        return None
+    leaves = list(need)
+    m = mask(k)
+
+    def gen():
+        for vals in itertools.product(*(range(1 << need[lf]) for lf in leaves)):
+            e = Env(0)
+            e.memo = dict(zip(leaves, vals))
+            yield tuple(ev(x, e) & m for x in xs)
+    return gen()
+
+
+def decide(c: X) -> frozenset | None:
+    """The truth values condition c can take, by exhaustion: frozenset({0}) is a proof that c is
+    false on every input. None when c is outside what this can settle. Sound, unlike sampling: only
+    the low bits a value can depend on are listed, and all of them are."""
+    op = c.op
+    if op == "c":
+        return frozenset({c.a[0] & 1})
+    if op == "lnot":
+        d = decide(c.a[0])
+        return None if d is None else frozenset(1 - v for v in d)
+    if op in ("land", "lor"):
+        da, db = decide(c.a[0]), decide(c.a[1])
+        dead = frozenset({0 if op == "land" else 1})
+        if da == dead or db == dead or c.a[0] is lnot(c.a[1]):  # p and not p; p or not p
+            return dead
+        if da is None or db is None:
+            return None
+        return frozenset((p & q) if op == "land" else (p | q) for p in da for q in db)
+    if op not in ("eq", "ne", "ult", "ule", "slt", "sle"):
+        return None
+    a, b = c.a
+    tops: dict = {}
+    k = max(_top(a, tops), _top(b, tops))
+    if k <= 12 and (op in ("eq", "ne") or k < a.w):  # both sides fit in k bits: the compare is exact there
+        vals = _low_values([a, b], k)
+        if vals is not None:
+            return frozenset(int(_cmp(op, p, q, a.w)) for p, q in vals)
+    if op in ("eq", "ne"):  # values whose low bits always differ are never equal (7*y*y - 1 == x*x fails mod 8)
+        for k in (1, 2, 3, 4, 6, 8):
+            vals = _low_values([a, b], min(k, a.w))
+            if vals is None:
+                break
+            if all(p != q for p, q in vals):
+                return frozenset({0 if op == "eq" else 1})
+    return None
+
+
 MAX_DEPTH = 160  # a value nested deeper becomes unknown: recursion over it would pass Python's limit,
 # and only obfuscation (long mixed boolean-arithmetic chains in one block) builds such values
 SHOW_MAX = 512  # longer renderings become a digest: text of a shared expression graph grows exponentially
@@ -892,12 +1052,10 @@ class Executor:
 
     @staticmethod
     def never(c: X) -> bool:
-        """Is branch condition c false on every input? Only asked of conditions built from small
-        constants (|k| <= 255), the shape of opaque predicates such as x*(x+1) & 1 != 0 or
-        (x*x) % 4 == 2: they hold or fail for every value of a variable the optimizer cannot see.
-        A comparison with a large constant (a hash, a magic number) is never pruned, because
-        sampling misses its one hitting value. Sampling includes each linear test's boundary
-        values, so a test like x < 5 && x > 2 is found satisfiable."""
+        """Is branch condition c false on every input? True only with a proof (decide()). Only asked
+        of conditions built from small constants (|k| <= 255) with a nonlinear operation, the shape
+        of opaque predicates such as x*(x+1) & 1 != 0 or (x*x) % 4 == 2, which keeps the proof search
+        off ordinary compares; linear tests are left to constant folding."""
         nodes, seen, todo = [], set(), [c]
         while todo:  # every node, but not the address inside a load: where a value is read from
             k = todo.pop()  # is not a constant it is tested against
@@ -914,7 +1072,12 @@ class Executor:
                 return False
         if not any(k.op in ("mul", "and", "or", "xor", "shl", "urem", "srem", "lshr", "ashr") for k in nodes):
             return False  # linear: left to the ordinary constant folding
-        return satisfiable([c]) is None
+        if satisfiable([c]) is not None:
+            return False  # a witness: cheaper than the proof, and most real branches end here
+        got = _NEVER.get(c)
+        if got is None:
+            got = _NEVER[c] = decide(c) == frozenset({0})  # no witness is not a proof: see decide()
+        return got
 
     @staticmethod
     def _settle(v: X, conds: set) -> X:

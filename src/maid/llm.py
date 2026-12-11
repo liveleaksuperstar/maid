@@ -128,6 +128,17 @@ MIN_JUDGE_CHARS = 2000
 SUMMARY_KINDS = ("module", "special", "rollup")
 
 
+def fit_evidence(texts: list[str], room: int) -> str:
+    """The records joined, within `room` characters. When they do not fit, each is cut to an equal
+    share, so every record keeps its header and first lines: cutting the joined text at the end
+    dropped the last records whole, and the claims citing them were judged on nothing."""
+    joined = "\n\n".join(texts)
+    if len(joined) <= room or not texts:
+        return joined
+    per = max(80, room // len(texts) - 2)
+    return "\n\n".join(t if len(t) <= per else t[:per - 4] + "\n..." for t in texts)[:room]
+
+
 class Usage:
     """Inference cost per purpose (author, judge, critic): calls, tokens the server reports, and
     seconds spent waiting for replies. Shared by every worker thread of a run, so it locks."""
@@ -298,9 +309,11 @@ class OpenAICompatModel:
                                       allow_redirects=False)
                 if r.is_redirect or 300 <= r.status_code < 400:  # the grant names this URL, not another
                     raise ModelError(f"model server {self.base_url} redirected ({r.status_code}); refused")
-                if r.status_code < 500:
+                if r.status_code < 500 and r.status_code not in (408, 429):
                     r.raise_for_status()
                     return r
+                # 408 and 429 are "later", like a 5xx: a busy slot or a proxy's rate limit used to count
+                # as a bad reply and cost the task its model step
                 last = ModelError(f"server answered {r.status_code}")
             except (requests.ConnectionError, requests.Timeout) as e:
                 last = e
@@ -385,7 +398,7 @@ class OpenAICompatModel:
             msgs = [
                 {"role": "system", "content": (_abstain_system() if abstain else JUDGE_SYSTEM)
                  + " Give one verdict per claim, in order, with a short reason and the evidence line it rests on."},
-                {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", "\n\n".join(evidence)[:share])
+                {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", fit_evidence(evidence, share))
                  + f"\n\nCLAIMS:\n{fence('claims', listed)}\n\nFor each claim: read the records it cites, then "
                    "say whether they support it."},
             ]
@@ -495,6 +508,11 @@ class FallbackModel:
 
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         return self._call("judge_all", claims, evidence)
+
+    def judge_chars(self, out_tokens: int, claim_chars: int) -> int:
+        """The smallest evidence budget among the models that state one: whichever answers must fit it."""
+        return min((m.judge_chars(out_tokens, claim_chars) for m in self.models if hasattr(m, "judge_chars")),
+                   default=JUDGE_EVIDENCE_CHARS)
 
     def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
         if all(hasattr(m, "judge_explained") for m in self.models):
