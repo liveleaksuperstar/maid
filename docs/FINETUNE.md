@@ -204,6 +204,29 @@ solver. `corpus.py` refuses a recipe whose name, group or git URL names one of t
 `data.py` refuses a run built from one, a run whose source file is a held-out program's source
 (so a rebuild with another compiler is still caught), and a run whose binary is a held-out binary.
 
+## Teacher
+
+A bigger model's claims are better examples than the tuned model's own. `teacher.py` runs one on the
+training programs only (the split `data.py` makes; no test or held-out program, and no hand-graded
+binary, is sent), with recording on, and grades its claims; `data.py --teacher-runs` keeps, as author
+examples, only the claims the grader proved true:
+
+```bash
+maid grant remote-endpoint --for https://openrouter.ai/api/v1 --uses 200 --minutes 720   # one code
+MAID_API_KEY=... python bench/finetune/teacher.py ~/sp-ft ~/corpus-os --out ~/teacher \
+    --endpoint https://openrouter.ai/api/v1 --model-name qwen/qwen3.5-397b-a17b \
+    --price-in 0.45 --price-out 3.0 --max-usd 40          # --estimate-only first
+python bench/finetune/data.py ~/sp-ft ~/corpus-os ~/teacher --out ~/ft-data --teacher-runs runs-teacher
+```
+
+Use a teacher whose terms allow training on its outputs. Open weights under Apache-2.0 (Qwen3.5-397B)
+or MIT do. Anthropic's Commercial Terms (section D.4) forbid using Claude "to train competing AI
+models" without Anthropic's approval, so Claude is used to measure maid and, at run time, to check a
+local model's claims, never as a teacher. The cap counts each finished build's tokens at the prices
+given; set the same limit on the API key, which is the hard stop. Teacher examples are marked
+(`teacher` in each example, `counts.train.teacher` in the manifest), and test examples are never a
+teacher's, so the judge's test numbers still measure the tuned model alone.
+
 ## Another base model
 
 The data is plain chats (`messages`), with no tokenizer or template baked in, so one data folder

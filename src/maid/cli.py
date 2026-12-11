@@ -1717,7 +1717,10 @@ def main(argv: list[str] | None = None) -> int:
     gr = sub.add_parser("grant", help="allow one use of a user-only action (asks on this terminal)")
     gr.add_argument("action", choices=sorted(USER_ONLY))
     gr.add_argument("--for", dest="for_", help="the exact target the grant allows (remote-endpoint: the URL)")
-    gr.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_grant(a.action, a.for_))
+    gr.add_argument("--uses", type=int, default=1,
+                    help="remote-endpoint only: allow this many runs (a teacher batch, maid frontier), up to 1000")
+    gr.add_argument("--minutes", type=int, help="remote-endpoint only: how long it stays valid (default 15, up to 1440)")
+    gr.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_grant(a.action, a.for_, a.uses, a.minutes))
     au = sub.add_parser("audit", help="check the audit log of user-only actions")
     au.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_audit())
     dr = sub.add_parser("doctor", help="check Python, dependencies, tools, the state folder and the audit log")

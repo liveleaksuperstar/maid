@@ -258,7 +258,7 @@ def author_examples(rows: list[dict], record_dir: str, keep_open: str, meta: dic
     return out, stats
 
 
-def runs(corpus: str):
+def runs(corpus: str, arm: str = "runs"):
     for name in sorted(os.listdir(corpus)):
         d = os.path.join(corpus, name)
         bj = os.path.join(d, "builds.json")
@@ -266,7 +266,7 @@ def runs(corpus: str):
             continue
         with open(bj) as f:
             for b in json.load(f):
-                out = os.path.join(d, "runs", b["id"])
+                out = os.path.join(d, arm, b["id"])
                 if os.path.isfile(os.path.join(out, "claims.jsonl")) and os.path.isfile(os.path.join(out, "maid.db")):
                     yield name, d, b, out
 
@@ -294,6 +294,13 @@ def main(argv=None) -> int:
     ap.add_argument("--no-author", action="store_true")
     ap.add_argument("--forbid", action="append", default=[],
                     help="file of SHA-256 digests never to train on (repeatable), e.g. the MalwareBazaar test set")
+    ap.add_argument("--teacher-runs", action="append", default=[], metavar="NAME",
+                    help="a teacher model's recorded runs (selfplay.py run --runs NAME --record, another model "
+                         "serving): its claim batches, minus every claim the grader did not mark true, become "
+                         "author examples for training-split programs only (repeatable). Use only a teacher "
+                         "whose terms allow training on its outputs (docs/FINETUNE.md, Teacher)")
+    ap.add_argument("--teacher-open", choices=["drop", "kept", "keep"], default="drop",
+                    help="teacher: open claims never stay by default, only what the grader proved true")
     ap.add_argument("--test-groups", default="",
                     help="comma-separated corpus groups always held out, on top of those sources.json marks holdout")
     a = ap.parse_args(argv)
@@ -348,6 +355,33 @@ def main(argv=None) -> int:
             stats.setdefault("pools", {}).setdefault(part, {}).setdefault(pool, 0)
             stats["pools"][part][pool] += 1
 
+        for arm in a.teacher_runs:
+            for prog, d, b, out in runs(corpus, arm):
+                program = f"{os.path.basename(os.path.abspath(corpus))}/{prog}"
+                ident = source_id(d, program)
+                spec = spec_of(d)
+                held = bool(spec.get("holdout")) or spec.get("group") in forced or held_out(d)
+                if held or in_test(ident, a.test_share, a.seed):
+                    continue  # a teacher's replies on a test program would leak it into training
+                con = sqlite3.connect(f"file:{os.path.join(out, 'maid.db')}?mode=ro", uri=True)
+                con.row_factory = sqlite3.Row
+                sha = get_meta(con, "sha256") or ""
+                con.close()
+                if sha in bad:
+                    print(f"{out}: this binary is test data only", file=sys.stderr)
+                    return 2
+                rec = os.path.join(out, "record")
+                if not os.path.isdir(rec):
+                    stats["no_recording"] += 1
+                    continue
+                meta = {"program": program, "source": ident, "pool": spec.get("pool") or "selfplay",
+                        "build": b["id"], "cc": b.get("cc"), "opt": b.get("opt"), "sha256": sha, "teacher": arm}
+                xs, st = author_examples(accuracy.load(os.path.join(out, "claims.jsonl")), rec, a.teacher_open, meta)
+                split["train"] += xs
+                for k, v in st.items():
+                    stats.setdefault("teacher", {}).setdefault(arm, {})[k] = \
+                        stats.get("teacher", {}).get(arm, {}).get(k, 0) + v
+
     os.makedirs(a.out, exist_ok=True)
     counts = {}
     for part, xs in split.items():
@@ -361,6 +395,7 @@ def main(argv=None) -> int:
             for x in xs:
                 f.write(json.dumps(x, ensure_ascii=False) + "\n")
         counts[part] = {"judge": len(judge), "author": len(author),
+                        "teacher": sum(1 for x in author if x.get("teacher")),
                         "by_pool": {p: sum(1 for x in judge + author if x.get("pool") == p)
                                     for p in sorted({x.get("pool") for x in judge + author})},
                         "judge_claims_true": sum(sum(x["labels"]) for x in judge),
@@ -369,7 +404,7 @@ def main(argv=None) -> int:
                 "open": a.open, "pos_ratio": a.pos_ratio, "runs": stats["runs"],
                 "runs_without_recording": stats["no_recording"],
                 "programs": {k: sorted(v) for k, v in stats["programs"].items()},
-                "counts": counts, "author_filter": stats["author"], "forbidden_sha256": sorted(bad),
+                "counts": counts, "author_filter": stats["author"], "teacher_filter": stats.get("teacher", {}), "forbidden_sha256": sorted(bad),
                 "runs_by_pool": stats.get("pools", {}), "test_groups": sorted(forced),
                 "groups": {k: sorted(v) for k, v in stats["sources"].items()}}
     with open(os.path.join(a.out, "manifest.json"), "w") as f:

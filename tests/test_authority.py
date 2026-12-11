@@ -45,6 +45,29 @@ def test_a_pipe_is_not_a_terminal(tmp_path):
 URL = "https://example.org/v1"
 
 
+def test_a_batch_grant_counts_its_uses_and_only_for_an_endpoint():
+    """A teacher run over a corpus: the user types one code for N runs against one URL."""
+    u = User()
+    authority.grant("remote-endpoint", u, for_=URL, uses=3, ttl=3600)
+    assert "the next 3 uses" in u.prompts[0] and "60 minutes" in u.prompts[0]
+    for _ in range(3):
+        require_user("remote-endpoint", "teacher", NoTerminal(), for_=URL)
+    with pytest.raises(Refused):
+        require_user("remote-endpoint", "a fourth", NoTerminal(), for_=URL)
+    authority.grant("remote-endpoint", User(), for_=URL, uses=2)
+    path = os.path.join(authority._state_dir(), "grants.json")
+    grants = json.load(open(path))
+    grants[0]["uses"] = 500  # raising the count breaks the signature
+    json.dump(grants, open(path, "w"))
+    with pytest.raises(Refused):
+        require_user("remote-endpoint", "forged", NoTerminal(), for_=URL)
+    for action, kw in (("execute-sample", {"for_": "x", "uses": 2}), ("delete-data", {"ttl": 3600})):
+        with pytest.raises(ValueError):
+            authority.grant(action, User(), **kw)
+    with pytest.raises(ValueError):
+        authority.grant("remote-endpoint", User(), for_=URL, uses=5000)
+
+
 def test_grant_is_scoped_single_use_and_unforgeable():
     authority.grant("remote-endpoint", User(), for_=URL)
     with pytest.raises(Refused):

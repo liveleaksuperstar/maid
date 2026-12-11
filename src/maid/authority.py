@@ -57,6 +57,10 @@ USER_ONLY: dict[str, str] = {
 }
 
 GRANT_TTL = 15 * 60  # seconds a grant stays valid
+# A batch of runs against one endpoint (a teacher model over a corpus, `maid frontier`) may be granted
+# once for many uses, for longer; every other action stays one use, 15 minutes.
+MULTI_USE = {"remote-endpoint"}
+MAX_USES, MAX_TTL = 1000, 24 * 3600
 
 
 class Refused(Exception):
@@ -214,8 +218,8 @@ def _save_grants(grants: list[dict]) -> None:
     os.replace(tmp, path)
 
 
-def _sign(action: str, expires: int, nonce: str, scope: str = "") -> str:
-    msg = f"{action}|{expires}|{nonce}" + (f"|{scope}" if scope else "")
+def _sign(action: str, expires: int, nonce: str, scope: str = "", uses: int = 1) -> str:
+    msg = f"{action}|{expires}|{nonce}" + (f"|{scope}" if scope else "") + (f"|uses={uses}" if uses != 1 else "")
     return hmac.new(_key(), msg.encode(), hashlib.sha256).hexdigest()
 
 
@@ -285,24 +289,33 @@ def confirm_on_terminal(action: str, detail: str, terminal: Terminal | None = No
 SCOPED = {"remote-endpoint", "execute-sample"}
 
 
-def grant(action: str, terminal: Terminal | None = None, ttl: int = GRANT_TTL, for_: str | None = None) -> dict:
-    """Mint a one-use grant for a later non-interactive run. Needs the terminal itself. for_ binds
-    it to one target (an endpoint URL); SCOPED actions need one."""
+def grant(action: str, terminal: Terminal | None = None, ttl: int = GRANT_TTL, for_: str | None = None,
+          uses: int = 1) -> dict:
+    """Mint a grant for later non-interactive runs: one use, or `uses` (a batch of runs against one
+    endpoint, MULTI_USE actions only). Needs the terminal itself. for_ binds it to one target (an
+    endpoint URL); SCOPED actions need one."""
     if action not in USER_ONLY:
         raise ValueError(f"unknown action {action!r}; one of {', '.join(USER_ONLY)}")
     if action in SCOPED and not for_:
         raise ValueError(f"{action} needs --for (the exact target it allows, e.g. https://host/v1)")
+    if (uses != 1 or ttl > GRANT_TTL) and action not in MULTI_USE:
+        raise ValueError(f"{action} is granted one use at a time, for at most {GRANT_TTL // 60} minutes")
+    if not 1 <= uses <= MAX_USES or not 60 <= ttl <= MAX_TTL:
+        raise ValueError(f"uses must be 1 to {MAX_USES} and minutes 1 to {MAX_TTL // 60}")
     what = f" for {for_}" if for_ else ""
-    if not confirm_on_terminal(action, f"grant for the next use{what}, valid {ttl // 60} minutes", terminal):
+    which = "the next use" if uses == 1 else f"the next {uses} uses"
+    if not confirm_on_terminal(action, f"grant for {which}{what}, valid {ttl // 60} minutes", terminal):
         audit("refused", action, "grant not confirmed on the terminal", USER)
         raise Refused(f"{action}: not confirmed on the terminal")
     nonce = secrets.token_hex(8)
     scope = scope_of(for_)
     g = {"action": action, "expires": int(time.time()) + ttl, "nonce": nonce, "scope": scope}
-    g["sig"] = _sign(action, g["expires"], nonce, scope)
+    if uses != 1:
+        g["uses"], g["used"] = uses, 0
+    g["sig"] = _sign(action, g["expires"], nonce, scope, uses)
     with _locked():
         _save_grants([x for x in _load_grants() if x.get("expires", 0) > time.time()] + [g])
-    audit("granted", action, f"one use{what}, until {time.strftime('%H:%M', time.localtime(g['expires']))}", USER)
+    audit("granted", action, f"{'one use' if uses == 1 else f'{uses} uses'}{what}, until {time.strftime('%H:%M', time.localtime(g['expires']))}", USER)
     return g
 
 
@@ -318,8 +331,11 @@ def _use_grant(action: str, scope: str = "") -> bool:
             gs = g.get("scope", "")
             if gs != scope or (action in SCOPED and not gs):
                 continue
-            if hmac.compare_digest(g.get("sig", ""), _sign(action, g["expires"], g.get("nonce", ""), gs)):
-                grants.remove(g)  # one use
+            n = g.get("uses", 1)
+            if hmac.compare_digest(g.get("sig", ""), _sign(action, g["expires"], g.get("nonce", ""), gs, n)):
+                g["used"] = g.get("used", 0) + 1
+                if g["used"] >= n:
+                    grants.remove(g)  # used up
                 _save_grants([x for x in grants if x.get("expires", 0) > now])
                 return True
     return False
@@ -399,13 +415,13 @@ def is_local(url: str, resolve=socket.getaddrinfo) -> bool:
         return False
 
 
-def main_grant(action: str, for_: str | None = None) -> int:
+def main_grant(action: str, for_: str | None = None, uses: int = 1, minutes: int | None = None) -> int:
     try:
-        g = grant(action, for_=for_)
+        g = grant(action, for_=for_, uses=uses, ttl=(minutes * 60 if minutes else GRANT_TTL))
     except (Refused, ValueError) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
-    print(f"granted {action} once, until {time.strftime('%H:%M', time.localtime(g['expires']))}")
+    print(f"granted {action} {'once' if uses == 1 else f'{uses} times'}, until {time.strftime('%H:%M', time.localtime(g['expires']))}")
     return 0
 
 
