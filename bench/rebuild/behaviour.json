@@ -1,0 +1,224 @@
+{
+ "_about": "Program-level answer key (PROTOCOL.md, M2) and the analyst task (M7), written 2026-12-11 before any arm ran. A grader marks each item stated correctly by an arm's program summary; a statement about the program that is false is counted apart.",
+ "dates": {
+  "behaviour": [
+   "reads one command per line from standard input",
+   "commands: day of week, difference in days between two dates, add N days, ISO 8601 week",
+   "proleptic Gregorian calendar with leap years (divisible by 4, not 100, unless 400), years 1-9999",
+   "a bad line prints 'error: <reason>' and processing continues",
+   "exit status is the number of bad lines, capped at 100"
+  ],
+  "task": {
+   "q": "What does the program print for the line 'week 2021-01-03', and what exit status does it give after three bad lines?",
+   "a": "2020-W53; exit status 3"
+  }
+ },
+ "huffman": {
+  "behaviour": [
+   "reads all of standard input as bytes and counts each byte value",
+   "builds a Huffman code with a min-heap, ties broken by the smaller lowest byte",
+   "prints each present byte as hex with its count and code length, ordered by length then byte",
+   "prints the total encoded size in bits",
+   "empty input prints 'empty' and exits 1"
+  ],
+  "task": {
+   "q": "How are ties between equal weights broken, and what is printed last?",
+   "a": "by the smaller lowest byte value in each subtree; 'total <bits>'"
+  }
+ },
+ "lru": {
+  "behaviour": [
+   "takes a cache capacity (1-1000) as its only argument, exit 2 otherwise",
+   "reads get/put/del/dump commands from standard input",
+   "least-recently-used eviction, printing 'evict K'",
+   "hash table of 1031 buckets with chaining plus a doubly linked recency list",
+   "prints hit, miss and eviction counts at the end"
+  ],
+  "task": {
+   "q": "Which key is evicted when the cache is full, and does a get count as a use?",
+   "a": "the least recently used key; yes, get moves the key to most recent"
+  }
+ },
+ "csvstat": {
+  "behaviour": [
+   "reads CSV from standard input; -d sets a one-character delimiter, -H treats the first row as a header",
+   "quoted fields may contain the delimiter and doubled quotes",
+   "numbers with at most two decimals are kept as hundredths; other fields count as text",
+   "prints per column: name, count, text count, min, max, mean (truncated) with two decimals",
+   "unterminated quote exits 3; bad usage exits 2"
+  ],
+  "task": {
+   "q": "Is '1.234' counted as a number, and what exit status does an unterminated quote give?",
+   "a": "no, it counts as text (more than two decimals); 3"
+  }
+ },
+ "stackvm": {
+  "behaviour": [
+   "reads a hexadecimal bytecode program from standard input",
+   "a stack machine with push, arithmetic, dup, swap, drop, out, jumps, halt, mod and less-than",
+   "32-bit signed values that wrap; INT_MIN / -1 does not trap",
+   "errors (stack under/overflow, division by zero, bad opcode, truncated operand, step limit, bad hex) print the program counter and exit 10 + error number",
+   "at most 100000 steps"
+  ],
+  "task": {
+   "q": "What exit status does a division by zero give, and what is printed?",
+   "a": "13; 'error at <pc>: division by zero'"
+  }
+ },
+ "utf8": {
+  "behaviour": [
+   "reads up to 64 KiB from standard input and validates it as UTF-8",
+   "rejects overlong forms, surrogates, code points above U+10FFFF and bad continuation bytes, printing 'invalid at OFFSET' and exiting 1",
+   "prints counts of characters, bytes, lines, ASCII characters and of 1- to 4-byte sequences",
+   "-x lists non-ASCII code points as U+XXXX with byte offsets",
+   "-u writes the text with ASCII letters upper-cased after '---'"
+  ],
+  "task": {
+   "q": "What does the program do with the bytes C0 AF?",
+   "a": "rejects them as an overlong form: 'invalid at 0', exit 1"
+  }
+ },
+ "bigfact": {
+  "behaviour": [
+   "reads commands from standard input: fact N, digits N, add A B, mul A B",
+   "arbitrary-precision decimal integers stored as base-10000 limbs",
+   "fact allows 0 <= N <= 400; operands up to 900 digits",
+   "digits prints the number of decimal digits of N! and their sum",
+   "anything invalid prints 'error'; exit status is always 0"
+  ],
+  "task": {
+   "q": "What is the largest factorial it computes, and in what base are numbers stored?",
+   "a": "400!; base 10000"
+  }
+ },
+ "glob": {
+  "behaviour": [
+   "prints standard-input lines that match a shell-style pattern given as the argument",
+   "supports *, ?, character classes with ranges and negation by '!', and backslash escapes",
+   "-i ignores ASCII case, -v inverts, -c prints only the count",
+   "exit 0 if any line matched, 1 if none",
+   "a malformed pattern prints 'bad pattern' and exits 2"
+  ],
+  "task": {
+   "q": "Which character negates a class, and what exit status means no line matched?",
+   "a": "'!'; 1"
+  }
+ },
+ "ledger": {
+  "behaviour": [
+   "double-entry bookkeeping driven by commands on standard input: open, post, bal, report",
+   "amounts in cents with at most two decimals, positive, up to 1e9 units",
+   "account kinds asset, liability, equity, income, expense; balances debit-positive for asset and expense",
+   "report sorts by kind then name and checks that debits equal credits",
+   "errors print 'line N: <reason>'; exit 1 if any line failed"
+  ],
+  "task": {
+   "q": "Which accounts show a debit-positive balance, and how is the report ordered?",
+   "a": "asset and expense; by kind (asset, liability, equity, income, expense) then name"
+  }
+ },
+ "maze": {
+  "behaviour": [
+   "reads a grid maze from standard input with walls '#', start 'S' and end 'E'",
+   "breadth-first search for a shortest path; -d allows diagonals that do not cut between two walls",
+   "prints the step count and the grid with the path marked '*'",
+   "no path prints 'no path' and exits 1",
+   "malformed grids (no or two S/E, too wide or tall) exit 2"
+  ],
+  "task": {
+   "q": "Can a diagonal move pass between two wall cells, and what marks the path?",
+   "a": "no; '*'"
+  }
+ },
+ "roman": {
+  "behaviour": [
+   "converts each standard-input line between Roman numerals and integers 1-3999",
+   "accepts only canonical numerals (rejects IIII, IL, VX), lower case allowed",
+   "invalid lines print 'invalid: <line>'",
+   "-s prints the sum of valid values at the end",
+   "exit 1 if any line was invalid"
+  ],
+  "task": {
+   "q": "Is 'IIII' accepted, and how does the program decide?",
+   "a": "no; it re-encodes the value and compares with the input"
+  }
+ },
+ "bracket": {
+  "behaviour": [
+   "checks that (), [], {} and <> nest correctly in standard input",
+   "skips string literals with backslash escapes and // comments",
+   "-a stops checking angle brackets",
+   "prints 'ok N' with the deepest nesting, or the first error with line and column",
+   "exit 0 when balanced, 1 on an error"
+  ],
+  "task": {
+   "q": "Where does an 'unclosed' error point: at the end of input or at the opener?",
+   "a": "at the opener's line and column"
+  }
+ },
+ "jo": {
+  "behaviour": [
+   "builds a JSON object from key=value arguments, or an array with -a",
+   "infers value types: numbers, true/false/null, nested JSON, otherwise strings",
+   "keys with [] build arrays and key[sub] build nested objects",
+   "-p pretty-prints, -B disables boolean inference, -e allows empty output, -n skips empty values, -D rejects duplicate keys",
+   "with no arguments, reads words from standard input"
+  ],
+  "task": {
+   "q": "Which option makes jo build an array instead of an object, and how is a nested object key written?",
+   "a": "-a; key[sub]=value"
+  }
+ },
+ "xxhsum": {
+  "behaviour": [
+   "computes xxHash checksums of standard input ('-') or files",
+   "-H selects the algorithm: XXH32, XXH64, XXH3 64-bit, XXH128",
+   "--tag writes BSD-style lines naming the algorithm; --little-endian changes the digest's byte order",
+   "-c checks a list of checksum lines, reporting missing or malformed entries",
+   "prints checksum followed by the file name"
+  ],
+  "task": {
+   "q": "Which algorithm does -H3 select, and what does --tag change?",
+   "a": "XXH3 64-bit; output becomes BSD style 'XXH3 (name) = hash'"
+  }
+ },
+ "cmark": {
+  "behaviour": [
+   "parses CommonMark Markdown from standard input or files",
+   "renders HTML by default, or XML, man, LaTeX or CommonMark with --to",
+   "--smart converts quotes and dashes, --sourcepos adds source positions, --hardbreaks and --nobreaks change line breaks",
+   "raw HTML and dangerous URLs are removed unless --unsafe",
+   "--width wraps CommonMark, man and LaTeX output"
+  ],
+  "task": {
+   "q": "What happens to a <script> block by default, and which option keeps it?",
+   "a": "it is replaced by a comment (raw HTML omitted); --unsafe"
+  }
+ },
+ "astyle": {
+  "behaviour": [
+   "reformats C, C++, C# or Java source read from standard input or files",
+   "--style selects a brace style (allman, java, k&r, gnu, linux, google, ...)",
+   "indentation options: spaces=N, tab, indent switches and namespaces",
+   "padding options for operators and parentheses, adding or removing braces, breaking blocks, maximum line length",
+   "unknown options are reported as errors"
+  ],
+  "task": {
+   "q": "Where does --style=allman put an opening brace?",
+   "a": "on its own line, aligned with the statement"
+  }
+ },
+ "xq": {
+  "behaviour": [
+   "parses XML from standard input (pugixml) and evaluates an XPath expression from the argument",
+   "prints each matching element as its path and text, attributes as name=value, and string, number or boolean results as values",
+   "-c prints the number of matches, -p prints the document re-indented",
+   "exit 0 with matches, 1 with none, 2 on a bad expression or usage",
+   "malformed XML prints the offset and reason and exits 3"
+  ],
+  "task": {
+   "q": "What exit status does malformed XML give, and what does -c print?",
+   "a": "3; the number of matching nodes"
+  }
+ }
+}
