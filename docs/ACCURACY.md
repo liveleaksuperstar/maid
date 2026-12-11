@@ -658,6 +658,25 @@ main refutes 1 claim, and it is true (the movsd pointer); this branch refutes 2,
 tests/test_claimcheck2.py's fixture, built eight ways, now holds 26 true claims never refuted and 13
 false ones never proved (refuted at -O1). Small: these shapes are rare in the model's claims.
 
+## Rebuild and compare, and coverage (bench/rebuild, 2026-12-11)
+
+Truth rate says how often what maid states is right, not how much of the program it explains.
+`bench/rebuild/` measures that on twelve new held-out programs (C at -O0 to -O3 and -Os, C++, Rust,
+Go) and five real open-source tools, stripped, at -O2/-O3 (jo, xxhsum, cmark, pugixml, Artistic
+Style): a model rewrites each program from maid's report, and the rewrite is run against the original
+on 40 seeded inputs (pass = same stdout and exit status). Arms bracket it: the file name only (floor),
+the source (ceiling), Ghidra's C alone, maid's report with and without Ghidra's C, and a plain
+baseline (Ghidra plus the same raw model, one function at a time). A per-function key of inputs,
+outputs and effects, written in the sources before any model saw them, gives a coverage figure, and
+the two arms' claims are graded together, blind, with purpose claims scored apart and coverage
+("facets explained") beside the true share, so saying less does not score better. No model run yet: the first round
+(`bench/rebuild/jobs/job-rebuild-v1-9b.sh`, all local, the 9B as rewriter) is queued for the PC.
+The cases tell 77 of 96 single-operator mutants of the C programs apart from the original.
+A pre-registered head-to-head (`bench/rebuild/PROTOCOL.md`) compares maid against Ghidra plus the
+same local 9B with a good prompt, at equal token budgets (and a hosted-model arm, built, not run), and
+`bench/rebuild/calib.py` checks the keep score's calibration on these unseen programs against labels
+from their debug builds (ECE, reliability table).
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
