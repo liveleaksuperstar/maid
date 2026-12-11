@@ -201,3 +201,22 @@ def test_the_teacher_sees_only_training_programs(tmp_path, graded, monkeypatch):
                            "judge": {"prompt_tokens": 5}}) == (15, 2)
     monkeypatch.setattr(teacher.data, "forbidden_shas", lambda: {data.sha256(os.path.join(corpus, "sp1", "b1.strip"))})
     assert teacher.make_view([corpus], str(tmp_path / "view2"), 1, 0.4, 2, set()) == 0  # the bank's binary
+
+
+def test_a_teacher_build_with_no_output_is_not_done(tmp_path):
+    """An endpoint that refuses every request (OpenRouter's 402 with no credit) still leaves a
+    finished-looking build: teacher.py clears builds the teacher wrote nothing in, so they run again."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ft_teacher2", os.path.join(ROOT, "bench", "finetune", "teacher.py"))
+    teacher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(teacher)
+    for prog, usage in (("p1", {"author": {"m": {"prompt_tokens": 9, "completion_tokens": 4}}}), ("p2", {})):
+        b = tmp_path / prog / "runs-teacher" / "b1"
+        b.mkdir(parents=True)
+        (b / "done.json").write_text("{}")
+        (b / "report.json").write_text(json.dumps({"usage": usage}))
+    assert teacher.clear_empty(str(tmp_path), "runs-teacher") == 1
+    assert teacher.finished(str(tmp_path), "runs-teacher") == {str(tmp_path / "p1" / "runs-teacher" / "b1")}
+    assert teacher.FATAL.search("model server https://x/v1 unavailable: server answered 402")
+    assert teacher.FATAL.search("402 Client Error: Payment Required for url")
+    assert not teacher.FATAL.search("0x402: mov eax, 1")
