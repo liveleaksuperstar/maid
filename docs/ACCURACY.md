@@ -658,6 +658,39 @@ main refutes 1 claim, and it is true (the movsd pointer); this branch refutes 2,
 tests/test_claimcheck2.py's fixture, built eight ways, now holds 26 true claims never refuted and 13
 false ones never proved (refuted at -O1). Small: these shapes are rare in the model's claims.
 
+## Data flow across calls (2026-12-11)
+
+symex.py now records every register as each call is made (`Call.regs`), and `claimcheck2.py` reads
+claims about what flows where:
+- **"X in REG" at a call**: "calls sub_13c0 with rdi in rsi and ebx in rdi", "with 3 in edi". A
+  register name in a claim is read two ways, the function's input and the register as the call is
+  made; the claim is refuted only when the argument matches neither. "rdi in rdi" is read only as the
+  input (as the call is made it is true of every call: the fixture test caught that proving a false
+  claim).
+- **stack and canary arguments**: "with the stack frame address in rdi", "the stack canary as the
+  argument" (a stack address is rsp-based; the canary is an fs: load).
+- **results of callees**: "prints the result of sub_14a0" is refuted when sub_14a0 returns no value
+  (a path reaches ret without writing rax), or when no value printf prints (counted from its format,
+  never with float conversions, which travel in xmm registers) carries that call's result.
+- **stores through pointers, across calls**: "sets [rdi+0x14] to 0x78", "stores rsi into [rdi]",
+  "increments the counter at offset 0x10 of the structure in rdi". The stores of every path and of the
+  functions it passes the pointer to (rewritten in the caller's terms by substituting the call's
+  arguments, one level deep) are compared on sampled inputs. "Never written" is refuted only when the
+  pointer does not escape (saved to memory, passed to an import or further down), no store uses it
+  with a variable offset (a loop over the structure), and no unmodelled instruction touches memory.
+- **proof fix**: a claim was proved when its only unchecked part was a number ("with ebx in edi and
+  7 in esi"); an unchecked number now counts as content, so such a claim stays unknown.
+
+**In-sample** (14 graded banks): true refuted 0/846 before and after; false refuted 48 to 52/327
+("ebx in rdi", "rdi passed as the first argument", and three "the result of sub_14a0", which returns
+nothing); replay kept true 550/611 (90.0%) to 550/608 (90.5%). Held-out alone unchanged (77/95).
+**Unseen** (889 ungraded claims, every decision graded here by hand): no new refutation; 4 more
+claims proved, all true (sub_14a0's three stores; sub_18f7 called with a stack address). The fixture
+test adds 6 true and 6 false data-flow claims across eight builds. What this does not do: follow
+values through memory a callee reads back (the substituted stores are used to hold a claim or keep
+it unknown, never to refute one by value), aliasing between two different pointers (still assumed
+apart), and more than one call level.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
@@ -696,5 +729,6 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-11 | replay on all five banks: third review fixes (validator, symbolic, blind, recorded judge; in-sample; main 93299d1: 228/254) | qwen3.5-4b and 9b | combo (42 functions) | 229/255 (90%, 86-93%) | 26 | 354/493 (72%) | 113/139 | 125/354 |
 | 2026-12-11 | replay on all five banks: four more symbolic shapes (in-sample: written from these claims; before: 229/255) | qwen3.5-4b and 9b | combo (42 functions) | 229/249 (92%, 88-95%) | 20 | 354/493 (72%) | 119/139 | 125/354 |
 | 2026-12-11 | replay on all five banks: call-argument, void-return, string and compare-string shapes (in-sample; before: 229/249) | qwen3.5-4b and 9b | combo (42 functions) | 229/248 (92%, 88-95%) | 19 | 354/493 (72%) | 120/139 | 125/354 |
+| 2026-12-11 | replay on all 14 graded banks: data-flow shapes (call registers, callee results, stores across calls; in-sample; before: 550/611) | qwen3.5-4b and 9b | combo + held-out | 550/608 (90.5%) | 58 | | 269/327 | 296/846 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.

@@ -74,6 +74,12 @@ TRUE = [
     ("half", "{half} reads the value at [rdi+8], a pointer to the structure in rdi."),
     ("weigh", "{weigh} adds rsi to the value in rdi multiplied by 7 and returns it."),
     ("relay", "{relay} adds nothing and returns the result of {weigh}."),
+    ("fill", "{fill} stores rsi into [rdi], increments the counter at [rdi+0x10] and sets [rdi+0x14] to 0x78."),
+    ("setup", "{setup} calls {fill}, which sets the key at offset 0 of the structure in rdi to 9."),
+    ("setup", "{setup} writes 9 to [rdi]."),
+    ("swap2", "{swap2} calls {weigh} with rsi in rdi and rdi in rsi."),
+    ("viastack", "{viastack} calls {fill} with a stack buffer as the first argument and 5 in rsi."),
+    ("relay", "{relay} prints the result of {weigh} with printf."),
 ]
 FALSE = [
     ("setter", "{setter} calls {put} with the second argument set to 0."),
@@ -89,6 +95,12 @@ FALSE = [
     ("drop", "{drop} allocates the buffer via free."),
     ("dupe", "{dupe} frees the buffer via malloc."),
     ("is_big", "{is_big} returns -1 if x is small."),
+    ("fill", "{fill} sets [rdi+0x14] to 0x55."),
+    ("fill", "{fill} writes 0 to [rdi+0x20]."),
+    ("setup", "{setup} writes 7 to [rdi]."),
+    ("swap2", "{swap2} calls {weigh} with rdi in rdi and rsi in rsi."),
+    ("viastack", "{viastack} calls {fill} with 6 in rsi."),
+    ("lookup", "{lookup} prints the result of {scramble}."),
 ]
 
 
