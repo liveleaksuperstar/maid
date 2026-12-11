@@ -254,7 +254,7 @@ def calibrated(checked: list[dict], struck_by_judge: dict[int, dict], judged: di
 
 
 def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
-                 context: list[str] | None = None) -> tuple[list, list[tuple[str, str]]]:
+                 context: list[str] | None = None, tally: list | None = None) -> tuple[list, list[tuple[str, str]]]:
     """The judge's verdict on each claim (True, False, or None for no answer) and its (reason, line).
     Review and `maid accuracy replay` both judge through here, so a replay measures what a run does.
 
@@ -263,7 +263,10 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     argued against ("shl 5 is * 32, not * 33").
     judge.judge_votes > 1: the judge is asked again, each time with the claims in another order and
     another sampling seed (see _vote), and a claim is struck only when every answer disputes it; a
-    single 4B verdict disputed 28 of 72 true claims."""
+    single 4B verdict disputed 28 of 72 true claims.
+    tally: a list to fill with [votes that support, votes that answered] per claim, in the order of
+    `ask` (a graded score for measuring a judge: `maid accuracy replay` stores it). The verdicts are
+    the same with or without it."""
     if not ask:
         return [], []
     texts = cited_lines(store, ask)  # the cited lines in context, never a prefix that cuts them off (M2.5)
@@ -283,14 +286,21 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     if hasattr(judge, "judge_explained"):  # one call, with a reason per verdict (M2.6)
         out = judge.judge_explained(ask, texts)
         verdicts, reasons = [v for v, _, _ in out], [(r, ln) for _, r, ln in out]
+        votes = [[v] for v in verdicts]
         for k in range(1, max(1, int(getattr(judge, "judge_votes", 1) or 1))):
             again = _vote(judge, ask, texts, k)
             verdicts = [combine(v, w) for v, (w, _, _) in zip(verdicts, again)]
+            for vs, (w, _, _) in zip(votes, again):
+                vs.append(w)
+        if tally is not None:
+            tally[:] = [[sum(v is True for v in vs), sum(v is not None for v in vs)] for vs in votes]
         return verdicts, reasons
     if hasattr(judge, "judge_all"):
         verdicts = judge.judge_all(ask, texts)
     else:
         verdicts = [judge.judge(c, cited_lines(store, [c])) for c in ask]
+    if tally is not None:
+        tally[:] = [[int(v is True), int(v is not None)] for v in verdicts]
     return verdicts, [("", "")] * len(ask)
 
 
