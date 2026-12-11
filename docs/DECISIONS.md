@@ -1465,6 +1465,71 @@ tests/test_audit3.py that fails at 93299d1.
   judge disputes out of the refuted ledger, a repair turn for the single-instruction gate, the
   calling convention passed to the validator.
 
+## Accuracy work after the third review (11 December 2026)
+
+Heather asked for every recommendation of the third review to be built. What follows is split by
+what could be measured here (no GPU) and what is built and waits for the PC.
+
+**Measured here.**
+
+- **Four more shapes in the symbolic checker** (docs/SYMBOLIC.md): which compare argument holds the
+  caller's input ("comparing each against the input string in rsi"), whether a copy goes "into the
+  same stack buffer" an earlier call filled, the range and the count of a switch's cases, and on
+  which side of a constant a function returns a value. Each refutes only on a closed case: the
+  swapped register only when the other argument is the input, the buffer only when both are fixed
+  frame offsets, the range only for a table an argument indexes from 0, the threshold only when the
+  return value follows the comparison on every sample. In-sample they strike 6 more false claims on
+  the five banks and no true one (229/255 to 229/249 kept true, 89.8% to 92.0%; false kept 26 to
+  20). They were written from those claims, so that number is not evidence they generalise. The
+  out-of-sample check is `tests/fixtures/shapes.c`, written afterwards: on 6 builds (gcc and clang,
+  -O0 to -O2) no true claim is refuted and no false one proved.
+- **A gate bench by mutation** (`maid gatebench`, gatebench.py). One fact changed in each of the
+  rules' true claims. On combo: address 365/365, callee 90/90, string 46/46, name 19/19, pairing
+  4/4 caught, and count 0/7 until the case-count shape was added (7/7 with `--binary`). Its test,
+  run over several seeds, then found a survivor: "goes to 0x1189, which calls sub_11e0" passed when
+  sub_11e0 is called in another block of the cited record. Validator rule 6c now reads the block.
+- **The rules' judgement claims, graded for the first time.** 46 claims on the four held-out
+  programs built here (stubs, main, regions, hand-offs, capability and anti-analysis hypotheses,
+  specialist notes): 41 true (89%, Wilson 77 to 95%). The 5 false ones are two rule faults, fixed
+  (REVIEW-3 F18). Sheet: docs/paper/data/heldout-rules-graded.jsonl. The mechanical branch and call
+  claims were not hand-graded; the mutation bench is their check. Looking at rule claims on
+  bench/heldout does not spend it for model claims, which nothing here read; both faults were
+  reproduced on a synthetic listing and a generic label before the fix.
+- **Tests that found faults** (REVIEW-3, F13 to F17): symex against emulate.py on random code, a
+  recorded run replayed through the pipeline (`--replay-dir`, replaymodel.py), the board under many
+  workers, worker processes and SIGKILL at arbitrary moments, the checker on a Windows x64 fixture.
+
+**Built, off or unmeasured until a graded run** (`bench/ab/ab.sh` runs the arms):
+
+- **`--judge-abstain on|off`.** The abstaining judge was an environment variable; it is now a flag
+  on every model command, carried to worker processes and written to the model pin, so the two arms
+  of an A/B differ in one recorded setting. Default off, as before. Rejected: making it the default
+  on the strength of the 53% figure. That figure says the current judge strikes badly, not that the
+  abstaining one strikes well; the replay job on the PC is the measurement.
+- **`--values on|off`** (values.py). A `values.view` record per function from symbolic execution:
+  what each call receives and where it comes from, which stack buffers are written, what eax holds
+  at return. Only values the executor knows are stated; an argument register is listed only when
+  the code set it since the last call, because a leftover register is not an argument. Default off:
+  it changes what the writer reads. Rejected: adding the facts as rule claims. A rule claim is kept
+  as true, and "eax at return" is true only for the paths followed.
+- **`--ledger-disputes on|off`.** Off keeps a judge dispute out of the refuted ledger (P1). Default
+  on: the change needs the `ledger-off` arm.
+- **The 4B as an abstaining judge for the 9B** needs no code: `--judge-endpoint` with
+  `--judge-abstain on`, the `judge4b-abstain` arm.
+
+**Not done.**
+
+- **More held-out programs.** The review said the held-out bench was four programs. There are
+  seventeen: bench/heldout (4), bench/diverse (10) and bench/stem (3). None is spent for model
+  claims, so adding programs was the wrong fix; running the arms over all three sets is the right
+  one, and the PE, Rust and Go builds need toolchains the PC has.
+- **Held-out run databases in the repository.** They are on the PC. `ab.sh` records every run, so
+  the next ones can be replayed.
+- **A repair turn for the single-instruction gate and the calling convention in the validator**
+  (P2, P3): both strike or keep model claims and want a graded sample.
+- **Lint beyond undefined names.** CI gains a job for syntax errors and undefined names; six unused
+  imports and variables in src are left.
+
 ## Open items
 
 - rizin as a second decompiler source (not installed on this machine).

@@ -149,7 +149,51 @@ kept (F3). That is the honest size of the measurable effect; see "Accuracy" belo
   satisfied "at least one claim cites evidence inside the range".
 - **Fix.** The address counts only when the record's range covers it or its text names it.
 
+## Found by the tests added afterwards
+
+The suite gained a differential test of the two executors, a mutation bench for the gate, a replay of
+recorded runs, stress tests and Windows fixtures (docs/DECISIONS.md, "Accuracy work after the third
+review"). Their first runs found these, each fixed with a test in tests/test_review4.py or
+tests/test_symex_diff.py:
+
+- **F13. Windows x64 code was read with the System V registers.** `symex.py` set `self.win` by
+  comparing `Binary.format` with `"pe"`; the loaders write `"PE32+"` and `"COFF"`. So on every
+  Windows binary the executor took `Sleep` and `ExitProcess` arguments from rdi, treated rdi and rsi
+  as lost across calls, and the pointer check, which is meant to stay silent there, ran. "exits with
+  status 2" for `exit(2)` was unknown; with a stale constant in rdi it would have been a wrong
+  verdict. One helper, `symex.win64`, is now used everywhere.
+- **F14. "Returns the first argument" was refuted for every function.** `claimcheck._returns`
+  removed the space from the phrase before looking it up, found no register called `firstargument`,
+  and concluded no path returns it. A function that returns its first argument had the true claim
+  struck.
+- **F15. The start-up stubs added in iteration 8 were not named on real binaries.** `_fini`'s line
+  has no note; the rule indexed one and raised (`rule _runtime failed: IndexError` on all four
+  held-out programs and on /usr/bin/sort). Once that was fixed, the validator's role list refused
+  the rule's own wording ("the loader calls"). And `frame_dummy` matched any function that is one
+  jump, so a tail-call thunk in /usr/bin/sort was named frame_dummy. It is now the one-jump function
+  that `.init_array` points to.
+- **F16. The interpreter kept the upper half of a register after a 32-bit shift by 0.** A 32-bit
+  operation on a register clears its upper 32 bits even when the count is 0. `emulate.py` and
+  `emufast.py` both skipped the write, and they are only ever compared with each other. Found by
+  running random code through `symex.py` and `emulate.py` and comparing: 21 of 400 programs
+  disagreed, all on this; none of 320 after the fix.
+- **F17. The rules repeated a claim word for word inside one attempt** (three branches worded
+  alike in /usr/bin/sort). A claim already accepted in the attempt is now skipped.
+- **F18. Two rule claims graded false on real code.** A sample of the rules' judgement claims was
+  graded for the first time (below). "Vulnerability: main calls fgets and sscanf" is the specialist
+  review's label on a bounded read; the label is now "Copy, format and command calls". "Calls
+  sleep with 0x1e ... a long delay" was `sleep(30 << tries)`, a retry back-off: the rule cited the
+  immediate loaded before a shift. It now gives no finding when the register is changed between
+  the load and the call.
+
+- **F19. A callee on the wrong side of a branch passed the validator.** "Goes to 0x1189, which
+  calls sub_11e0" was accepted when sub_11e0 is called in another block of the cited control-flow
+  record: rule 6 asked only that some cited call names it. Found by the mutation bench on its third
+  CI-style run (the surviving mutant depends on the seed). Rule 6c reads the block at that address.
+
 ## Not fixed: proposals that need a model run
+
+P1 is now an option (`--ledger-disputes off`), measured by the `ledger-off` arm of `bench/ab/ab.sh`.
 
 - **P1. Judge disputes go to the refuted ledger.** `worker._verify` records every judge dispute as
   refuted; later tasks see it under "ALREADY REFUTED" and restatements are dropped

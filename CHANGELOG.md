@@ -9,6 +9,12 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- Windows x64 code was read with the System V argument registers by the symbolic executor (it
+  compared the format with "pe", which no loader writes). "Returns the first argument" was refuted for
+  every function. `_fini` was never named (the rule raised), and any one-jump function was named
+  `frame_dummy`. The interpreter kept a register's upper half after a 32-bit shift by 0. A long-sleep
+  finding cited an immediate that is shifted before the call. The specialist label "Vulnerability"
+  is "Copy, format and command calls".
 - Third review (docs/REVIEW-3.md). The symbolic executor prunes a branch as an opaque predicate only
   with a proof: sampling had pruned ordinary branches such as `(a >> 8) == 2`, and true claims
   about the code behind them were refuted. The symbolic checker no longer refutes a register-width
@@ -20,6 +26,15 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   retried; `maid accuracy score --log` writes into the table.
 
 ### Added
+
+- `--judge-abstain on|off`: the abstaining judge as a recorded run setting instead of an environment
+  variable. `--ledger-disputes off` keeps judge disputes out of the refuted ledger. `--values on`
+  gives each function task a `values.view` record computed by symbolic execution. All three are off
+  or unchanged by default; `bench/ab/ab.sh` runs the A/B arms that measure them.
+- `maid gatebench`: mutates a run's true rule claims and counts what the validator and the symbolic
+  checks still pass. `--replay-dir DIR`: a recorded run (`--record-dir`) replayed with no model.
+- Four more shapes in the symbolic checker: the compare argument that holds the caller's input, "the
+  same stack buffer", a switch's range and case count, the side of a threshold a value is returned on.
 
 - `maid login` / `maid logout`: save an API key in a 0600 file (the environment wins), sign in to a
   Claude Console account through `ant auth login`, or Sign in with ChatGPT (`--chatgpt`) so

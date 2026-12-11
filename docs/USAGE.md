@@ -7,6 +7,7 @@ maid thread    show one task's thread
 maid worker    run one extra worker process against an existing board
 maid eval      dissect a stripped build and score it against the unstripped build
 maid judgebench  measure the judge: plant false claims with valid citations in a run
+maid gatebench   measure the validator and symbolic checks: mutate a run's true rule claims
 maid accuracy  truth rate of kept claims: sample to grade, score, replay the gate
 maid selfplay  grade claims automatically against a generated program's answer key
 maid compare-agents  one agent against the multi-agent default: accuracy and inference cost
@@ -86,6 +87,10 @@ These apply to `run`, `eval` and `worker`.
 | `--reason-first` | the author writes its reasoning in plain text, then a second call turns it into the JSON step (one more call per step; see [CALIBRATION.md](CALIBRATION.md)) |
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--record-dir DIR` | append every model request and reply to `DIR/<pid>.jsonl`; fine-tuning data ([FINETUNE.md](FINETUNE.md)). The files hold the sample's text |
+| `--replay-dir DIR` | answer every model request from the recording in `DIR` (made with `--record-dir`) instead of a server: a recorded run goes through today's validator, checks, review and report with no model. A request is matched by its messages, else by the same step of the same task; one the recording lacks counts as a bad reply (`replaymodel.py`) |
+| `--judge-abstain on\|off` | `on`: the judge answers supported, contradicted or not shown, and only a contradiction it can point to strikes a claim; "not shown" keeps it, marked unjudged. `off` (default): supported or not. The setting is recorded in the model pin. Default follows `$MAID_JUDGE_ABSTAIN` ([ACCURACY.md](ACCURACY.md), iteration 7) |
+| `--ledger-disputes on\|off` | `off`: a claim the judge disputed is struck in its own task but not written to the refuted ledger, so later tasks are not told it was refuted; computed refutations and the critic's still are. Default `on` ([REVIEW-3.md](REVIEW-3.md), P1) |
+| `--values on\|off` | `on`: each function task also gets a `values.view` record computed by symbolic execution: what each call receives and where the value comes from, which stack buffers are written, what the function returns (`values.py`). Default `off` until a graded run measures it |
 | `--model-wait S` | how long tasks wait for an unavailable model before the run goes on with the rules alone (default 600) |
 | `--skip-model-check` | start even when the model server does not answer; without it `maid run` checks the endpoint once and stops with an error |
 
@@ -284,6 +289,19 @@ model names an alternative reading and a read-only check, and the judge model pi
 the alternative or neither. It reports, for planted and for true claims, how many the critic
 refuted, downgraded to a hypothesis or kept. Give `--binary` (the file the run analysed) so the
 check can run; without it the judge decides on the cited lines alone.
+
+## maid gatebench
+
+```
+maid gatebench --db out/maid.db [--binary FILE] [--seed 1] [--show 3] [--json]
+```
+
+Measures the code-side gate without a model. It takes the rules' accepted claims of a finished run,
+which are read off the code, changes one fact in each (an address, a called function, a string, a
+name, which address goes with which callee, a count) and asks the validator again with the same
+citations; with `--binary`, a mutant the validator passes also goes to the symbolic checks. A mutant
+that survives is a false claim the gate would keep. Prints the catch rate per kind of mutation and
+the first `--show` survivors of each. `maid judgebench` is the same question for the judge.
 
 ## maid accuracy
 

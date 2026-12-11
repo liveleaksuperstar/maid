@@ -38,6 +38,11 @@ Arithmetic, linear sums and the low bits of a sum are simplified exactly, so `le
 | direction | "iterates backwards" | one turn of each loop: do the addresses it reads go up or down |
 | moved | "result moved to ebx" | the first write to ebx after the call: the result, or something made from it |
 | shift | "shifts eax right by 32 bits at 0x129a" | the instruction's shift amount |
+| returns | "returns -1 if rsi is zero", "returns the first argument" | the values the paths that condition allows return; the register a path returns |
+| swapped | "comparing each against the input string in rsi" | at the compare call, whether that register holds a value from the function's own arguments; refuted only when it does not and the other argument does |
+| same buffer | "copies HOME into the same stack buffer" | the copy's destination against the frame offsets earlier calls on the path filled |
+| range, cases | "the index is within [0, 6)", "a switch with 12 cases" | the size of the function's one jump table, when an argument indexes it from 0 (the table's size or one more for the default holds as a count) |
+| threshold | "returns 1 if the gap is within the limit" (of 0x5f5e100) | on sampled inputs, the side of the constant on which that value is returned; no verdict when the value has another cause |
 
 Each statement gets a verdict: **held**, **refuted** (with the instruction addresses and what the
 code computes), or **unknown** (the shape matched, the code could not decide: an unknown value,
@@ -99,7 +104,8 @@ are) and builds the fixtures at `-O0`, `-O1` and `-O2` with the suite's compiler
 - One function at a time, plus callees for the pointer check. Two different address expressions
   are assumed not to alias. Loops are followed twice per block per path; a cut loop makes the
   pointer check answer unknown.
-- x86-64 SysV argument registers for the pointer check; the other checks work on any x86 code
-  maid decodes. Windows x64 is untested.
+- x86-64 SysV argument registers for the pointer and swapped-argument checks, which stay silent on
+  Windows x64. There the executor reads arguments from rcx, rdx, r8 and r9 (it did not before
+  REVIEW-3 F13) and the argument, returns and case checks are tested on a PE fixture.
 - "held" is agreement on samples. A "proved" claim is one whose every readable part held; it is
   not a proof of the whole claim's meaning.
