@@ -62,6 +62,18 @@ TRUE = [
     ("pick", "{pick} returns the byte at that index."),
     ("weigh", "{weigh} returns the sum."),
     ("setter", "{setter} returns the result of {put}."),
+    ("thrice", "{weigh} is called three times from {thrice}."),
+    ("thrice", "{thrice} calls {weigh} three times."),
+    ("spin", "{spin} loops 32 times over the input bytes."),
+    ("readin", "{readin} reads up to 300 bytes with read."),
+    ("dupe", "{dupe} allocates 40 bytes with malloc and copies at most 39 bytes with strncpy."),
+    ("dupe", "{dupe} allocates a buffer via malloc."),
+    ("drop", "{drop} frees the buffer via free."),
+    ("is_big", "{is_big} returns 1 if x is greater than 1000."),
+    ("is_big", "{is_big} returns 0 when the input is small."),
+    ("half", "{half} reads the value at [rdi+8], a pointer to the structure in rdi."),
+    ("weigh", "{weigh} adds rsi to the value in rdi multiplied by 7 and returns it."),
+    ("relay", "{relay} adds nothing and returns the result of {weigh}."),
 ]
 FALSE = [
     ("setter", "{setter} calls {put} with the second argument set to 0."),
@@ -71,6 +83,12 @@ FALSE = [
     ("lookup", "{lookup} loads the string at {table}."),
     ("command", 'It uses strncmp to compare the input against "set" (length 3).'),
     ("command", 'It uses strncmp to compare the input against "sum" (length 4).'),
+    ("thrice", "{weigh} is called twice from {thrice}."),
+    ("spin", "{spin} loops 100 times over the input bytes."),
+    ("readin", "{readin} reads up to 256 bytes with read."),
+    ("drop", "{drop} allocates the buffer via free."),
+    ("dupe", "{dupe} frees the buffer via malloc."),
+    ("is_big", "{is_big} returns -1 if x is small."),
 ]
 
 
