@@ -36,10 +36,11 @@ import sys
 import tempfile
 import time
 import urllib.request
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import cases as casegen  # noqa: E402
+import cases as casegen
 
 # name: (language, optimisation). Varied on purpose: -O0..-O3/-Os, C++, Rust, Go.
 PROGRAMS = {
@@ -92,7 +93,7 @@ def can_unshare() -> bool:
     global _UNSHARE
     if _UNSHARE is None:
         try:
-            _UNSHARE = subprocess.run(["unshare", "-rn", "true"], capture_output=True, timeout=10).returncode == 0
+            _UNSHARE = subprocess.run(["unshare", "-rn", "true"], capture_output=True, timeout=10, check=False).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             _UNSHARE = False
     return _UNSHARE
@@ -122,7 +123,7 @@ def sandboxed(cmd: list[str], stdin: bytes = b"", *, timeout: float = 5, cpu: in
         full = (["unshare", "-rn"] if net_off and can_unshare() else []) + cmd
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C", "HOME": d, "TMPDIR": d}
         try:
-            p = subprocess.run(full, input=stdin, capture_output=True, cwd=d, env=env, timeout=timeout,
+            p = subprocess.run(full, input=stdin, capture_output=True, cwd=d, env=env, timeout=timeout, check=False,
                                preexec_fn=_limits(cpu, mem))
             for name, dest in (fetch or {}).items():
                 if os.path.isfile(os.path.join(d, name)):
@@ -133,6 +134,25 @@ def sandboxed(cmd: list[str], stdin: bytes = b"", *, timeout: float = 5, cpu: in
 
 
 # ---------------------------------------------------------------- build
+
+def _text(path: str) -> bytes:
+    with tempfile.TemporaryDirectory() as d:
+        o = os.path.join(d, "t")
+        subprocess.run(["objcopy", "-O", "binary", "--only-section=.text", path, o], check=True)
+        with open(o, "rb") as f:
+            return f.read()
+
+
+def debug_twin(cmd: list[str], full: str) -> None:
+    """P.dbg: the same compile with -g, the DWARF that calib.py's labels read. Kept only when its code
+    is byte-identical to the .full build's (gcc's -g does not change code generation)."""
+    dbg = full[: -len(".full")] + ".dbg"
+    i = cmd.index(full)
+    subprocess.run(cmd[:i] + [dbg] + cmd[i + 1:] + ["-g"], check=True)
+    if _text(dbg) != _text(full):
+        os.remove(dbg)
+        print(f"{os.path.basename(dbg)}: code differs from the .full build, dropped")
+
 
 def build_real(out: str) -> dict:
     """Clone each real tool at its pinned commit into OUT/src and compile it with gcc/g++ directly."""
@@ -151,11 +171,12 @@ def build_real(out: str) -> dict:
             + [f"-I{os.path.join(HERE, 'real', i)}" for i in r.get("local_inc", [])] \
             + [f"-D{x}" for x in r.get("defs", [])] + srcs + r.get("libs", [])
         subprocess.run(cmd, check=True)
+        debug_twin(cmd, full)
         shutil.copy2(full, strip)
         subprocess.run(["strip", strip], check=True)
         h = hashlib.sha256()
         for x in srcs:
-            h.update(open(x, "rb").read())
+            h.update(Path(x).read_bytes())
         man[p] = {"lang": r["lang"], "opt": r["opt"], "real": True, "git": r["git"], "commit": r["commit"],
                   "full": sha256(full), "strip": sha256(strip), "sources": h.hexdigest(), "files": len(srcs)}
         print(f"{p}: {len(srcs)} source files")
@@ -177,6 +198,8 @@ def build(out: str, real: bool = True) -> None:
         else:
             cmd = ["go", "build", "-trimpath", "-o", os.path.abspath(full), src]
         subprocess.run(cmd, check=True, cwd=os.path.dirname(src), env={**os.environ, "GOFLAGS": "-buildvcs=false"})
+        if lang in ("c", "cpp"):
+            debug_twin(cmd, full)
         shutil.copy2(full, strip)
         subprocess.run(["strip", strip], check=True)
         manifest[p] = {"lang": lang, "opt": opt, "full": sha256(full), "strip": sha256(strip), "source": sha256(src)}
@@ -185,7 +208,7 @@ def build(out: str, real: bool = True) -> None:
     tools = {}
     for t in ("gcc", "g++", "rustc", "go"):
         try:
-            v = subprocess.run([t, "version" if t == "go" else "--version"], capture_output=True, text=True).stdout
+            v = subprocess.run([t, "version" if t == "go" else "--version"], capture_output=True, text=True, check=False).stdout
             tools[t] = v.splitlines()[0] if v else "?"
         except OSError:
             tools[t] = "missing"
@@ -220,8 +243,7 @@ def write_cases(build_dir: str, out: str, seed: int, programs: list[str] | None 
                          "stdin_b64": base64.b64encode(data).decode(),
                          "rc": r["rc"], "out_b64": base64.b64encode(r["out"]).decode()})
         with open(os.path.join(out, p + ".jsonl"), "w") as f:
-            for row in rows:
-                f.write(json.dumps(row) + "\n")
+            f.writelines(json.dumps(row) + "\n" for row in rows)
         rcs = sorted({row["rc"] for row in rows})
         print(f"{p}: {len(rows)} cases, exit codes {rcs}")
 
@@ -252,7 +274,7 @@ def parse_key(p: str) -> list[dict]:
 
 def symbols(full: str) -> dict[str, int]:
     """Demangled function name (no parameters, no Rust hash) -> address, from the .full build."""
-    r = subprocess.run(["nm", "-C", "--defined-only", full], capture_output=True, text=True)
+    r = subprocess.run(["nm", "-C", "--defined-only", full], capture_output=True, text=True, check=False)
     syms = {}
     for line in r.stdout.splitlines():
         parts = line.split(None, 2)
@@ -274,12 +296,12 @@ def locate(fn: str, syms: dict[str, int]) -> int | None:
 
 CATS = {
     "in": re.compile(r"\b(arg(ument)?s?|param(eter)?s?|takes|input|reads?|argv|argc|stdin|e?di|r[ds]i|e?si|r[cd]x|"
-                     r"e[cd]x|r8|r9|first|second|third|given|passed|operand)\b", re.I),
+                     r"e[cd]x|r8|r9|first|second|third|given|passed|operand)\b", re.IGNORECASE),
     "out": re.compile(r"\b(returns?|returning|result|[er]ax|al|exit (status|code)|yields?|produces?|outputs?|"
-                      r"true|false|zero|nonzero|non-zero)\b", re.I),
+                      r"true|false|zero|nonzero|non-zero)\b", re.IGNORECASE),
     "fx": re.compile(r"\b(writes?|prints?|stores?|calls?|frees?|allocat\w*|modif\w*|updates?|increments?|"
                      r"decrements?|sets?|clears?|inserts?|removes?|pushes|pops|swaps?|stdout|stderr|putchar|"
-                     r"puts|printf|fwrite|in place|global)\b", re.I),
+                     r"puts|printf|fwrite|in place|global)\b", re.IGNORECASE),
 }
 STRUCTURAL = re.compile(r"^Function \S+ occupies|^\S+ calls \S+ at 0x|^\S+ is probably the runtime stub")
 
@@ -297,10 +319,10 @@ def is_purpose(text: str) -> bool:
         from maid import purpose
         if purpose.said(text) or purpose.unlisted(text):
             return True
-    except Exception:  # noqa: BLE001 - the bench must work without maid importable
+    except Exception:  # noqa: BLE001, S110 - the bench must work without maid importable
         pass
     return bool(re.search(r"\b(is responsible for|its purpose|is used (to|for)|acts as|serves as|implements|"
-                          r"is the \w+ (loop|handler|parser|check|routine|entry)|main loop|entry point)\b", text, re.I))
+                          r"is the \w+ (loop|handler|parser|check|routine|entry)|main loop|entry point)\b", text, re.IGNORECASE))
 
 
 def own_functions(full: str) -> dict[str, int]:
@@ -395,7 +417,7 @@ def digest(run_dir: str, chars: int) -> str:
     10%, functions 55%, imports 10%, strings 15%, whole-program findings 10%."""
     with open(os.path.join(run_dir, "report.json")) as f:
         rep = json.load(f)
-    md = open(os.path.join(run_dir, "report.md")).read()
+    md = Path(run_dir, "report.md").read_text()
     summ = md.split("## Summary", 1)[-1].split("\n## ", 1)[0].strip() if "## Summary" in md else ""
     by_kind: dict[str, list[dict]] = {}
     for t in rep.get("tasks", []):
@@ -478,7 +500,7 @@ def chat(endpoint: str, messages: list[dict], *, model: str | None, max_tokens: 
         return json.loads(r.read())["choices"][0]["message"]["content"] or ""
 
 
-BLOCK = re.compile(r"```(c|python|py|python3)\s*\n(.*?)```", re.S | re.I)
+BLOCK = re.compile(r"```(c|python|py|python3)\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
 def extract(reply: str) -> tuple[str, str] | None:
@@ -688,7 +710,7 @@ def selftest(a) -> None:
         with open(src_of(p)) as f:
             src = f.read()
 
-        def rate(name, code):
+        def rate(name, code, p=p, cs=cs):
             d = os.path.join(root, name, p)
             os.makedirs(d)
             with open(os.path.join(d, "main.c"), "w") as f:

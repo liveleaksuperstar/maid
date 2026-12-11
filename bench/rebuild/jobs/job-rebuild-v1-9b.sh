@@ -11,9 +11,9 @@
 #  1. unpack binaries, write cases (the originals' outputs, run with no network) and the key
 #  2. Ghidra export of each .strip (before the model server, so the JVM and the server never share RAM)
 #  3. maid on each .strip with the 9B; claim sheets
-#  4. baseline: Ghidra's C + the same 9B, one function at a time, no maid
+#  4. arm B: Ghidra's C + the same 9B, good workflow, held to maid's token use (PROTOCOL.md)
 #  5. rebuild with the 9B as the rewriter: arms none, source, report, then code, report+code, baseline
-#  6. compare, score, coverage, blind grading sheets
+#  6. compare, score, coverage, blind head-to-head sheets, cost, keep-score calibration
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 REPO=${REBUILD_REPO:-${W:-$HOME}/rebuild}
@@ -66,12 +66,19 @@ for p in $P; do
   $PY -m maid accuracy sheet --db "$r/maid.db" --out "$r/claims.jsonl" --size 400 >> "$r.log" 2>&1
 done
 
-# 4
+# 4  arm B (PROTOCOL.md): Ghidra + the same 9B, good workflow, held to the tokens maid used per binary
 if [ $HAVE_GH = 1 ]; then
+  mkdir -p "$O/B" "$O/B0"
   for p in $P; do
-    [ -s "$O/baseline/$p/claims.jsonl" ] || [ ! -s "$O/ghidra/$p.json" ] && continue
-    $PY "$B/baseline.py" describe --ghidra "$O/ghidra/$p.json" --endpoint "$ENDPOINT" --out "$O/baseline/$p" \
-        --program "$p" --functions-from "$O/maid/$p/report.json" > "$O/baseline/$p.log" 2>&1
+    [ -s "$O/B/$p/claims.jsonl" ] || [ ! -s "$O/ghidra/$p.json" ] && continue
+    bud=$($PY "$B/h2h.py" budget --runs "$O/maid" --program "$p")
+    [ "${bud:-0}" -gt 0 ] || { log "rebuild-v1: no maid usage for $p, arm B skipped"; continue; }
+    $PY "$B/baseline.py" describe --ghidra "$O/ghidra/$p.json" --endpoint "$ENDPOINT" --out "$O/B/$p" --arm B \
+        --workflow good --token-budget "$bud" --program "$p" --functions-from "$O/maid/$p/report.json" > "$O/B/$p.log" 2>&1
+    if [ "${B0:-0}" = 1 ] && [ ! -s "$O/B0/$p/claims.jsonl" ]; then
+      $PY "$B/baseline.py" describe --ghidra "$O/ghidra/$p.json" --endpoint "$ENDPOINT" --out "$O/B0/$p" --arm B0 \
+          --workflow simple --token-budget "$bud" --program "$p" --functions-from "$O/maid/$p/report.json" > "$O/B0/$p.log" 2>&1
+    fi
   done
 fi
 
@@ -80,7 +87,7 @@ ARMS="none source report"
 [ $HAVE_GH = 1 ] && ARMS="$ARMS code report+code baseline"
 for arm in $ARMS; do
   $PY "$B/rebuild.py" rebuild --arm "$arm" --programs $P --runs "$O/maid" --code "$O/ghidra/{p}.json" \
-      --baseline "$O/baseline/{p}/report.md" --endpoint "$ENDPOINT" --out "$O/rebuilt" \
+      --baseline "$O/B/{p}/report.md" --endpoint "$ENDPOINT" --out "$O/rebuilt" \
       --prompt-chars 26000 --max-tokens 5000 > "$O/rebuild-$arm.log" 2>&1 || log "rebuild-v1: arm $arm stopped"
 done
 
@@ -92,13 +99,25 @@ done
 $PY "$B/rebuild.py" score $(for a in $ARMS; do [ -s "$O/rebuilt/$a/scores.json" ] && echo "$O/rebuilt/$a"; done) \
     > "$O/score.txt" 2>&1
 for p in $P; do $PY "$B/rebuild.py" coverage --run "$O/maid/$p" --prog "$p" --compact; done > "$O/coverage.jsonl" 2>/dev/null
-if [ $HAVE_GH = 1 ]; then
-  $PY "$B/blind.py" make --arm "maid=$O/maid/{p}/claims.jsonl" --arm "baseline=$O/baseline/{p}/claims.jsonl" \
-      --programs $P --out "$O/blind" > "$O/blind.log" 2>&1
-else
-  $PY "$B/blind.py" make --arm "maid=$O/maid/{p}/claims.jsonl" --programs $P --out "$O/blind" > "$O/blind.log" 2>&1
-fi
+# head-to-head sheets: C = maid, B = Ghidra + 9B (arm A joins when its paid job has run)
+ARMSPEC="--arm C=$O/maid/{p}/claims.jsonl --summary C=$O/maid/{p}"
+[ $HAVE_GH = 1 ] && ARMSPEC="$ARMSPEC --arm B=$O/B/{p}/claims.jsonl --summary B=$O/B/{p}/summary.md"
+[ -d "$O/A" ] && ARMSPEC="$ARMSPEC --arm A=$O/A/{p}/claims.jsonl --summary A=$O/A/{p}/summary.md"
+[ -s "$O/blind/key.json" ] || $PY "$B/blind.py" make $ARMSPEC --programs $P --out "$O/blind" > "$O/blind.log" 2>&1
+$PY "$B/h2h.py" cost --arm "C=$O/maid/{p}" --arm "B=$O/B/{p}" > "$O/cost.txt" 2>&1
+# calibration of maid's keep score against labels from the debug builds
+for p in $P; do
+  r=$O/maid/$p
+  [ -s "$r/claims.jsonl" ] || continue
+  [ -s "$r/replayed.jsonl" ] || $PY -m maid accuracy replay "$r/claims.jsonl" --db "$r/maid.db" \
+      --model heuristic --calibration "$REPO/bench/accuracy/calibration-4b-combo.json" --binary "$B/build/$p.strip" --out "$r/replayed.jsonl" > "$r/replay.log" 2>&1
+  dbg=""; [ -s "$B/build/$p.dbg" ] && dbg="--dbg $B/build/$p.dbg"
+  [ -s "$r/labelled.jsonl" ] || $PY "$B/calib.py" label --sheet "$r/replayed.jsonl" --full "$B/build/$p.full" $dbg \
+      --db "$r/maid.db" --program "$p" --out "$r/labelled.jsonl" >> "$O/calib-label.log" 2>&1
+done
+$PY "$B/calib.py" report "$O"/maid/*/labelled.jsonl --calibration "$REPO/bench/accuracy/calibration-4b-combo.json" \
+    --blind "$O/blind" --json "$O/calib.json" > "$O/calib.txt" 2>&1
 log "rebuild-v1: done (score.txt, coverage.jsonl, blind/ to grade)"
-stage rebuild-v1 "$O/score.txt" "$O/selftest.txt" "$O/coverage.jsonl" "$O"/compare-*.log "$O/blind/claims-to-grade.jsonl" \
+stage rebuild-v1 "$O/score.txt" "$O/selftest.txt" "$O/cost.txt" "$O/calib.txt" "$O/blind/behaviour-to-grade.jsonl" "$O/coverage.jsonl" "$O"/compare-*.log "$O/blind/claims-to-grade.jsonl" \
     "$O/blind/facets-to-grade.jsonl" "$O/blind/key.json"
-# upload for grading: maid/<p>/{claims.jsonl,maid.db,report.json}, baseline/<p>/, rebuilt/*/*/{main.*,log.json}, rebuilt/*/scores.json
+# upload for grading: maid/<p>/{claims.jsonl,maid.db,report.json}, B/<p>/, rebuilt/*/*/{main.*,log.json}, rebuilt/*/scores.json

@@ -116,6 +116,33 @@ frontier rewriter is the stronger test and costs money, so it waits.
 Read the true share and the explained share together. Saying less raises the first and lowers the
 second, so a cautious report cannot look better than it is.
 
+## Head to head (`PROTOCOL.md`, `h2h.py`, `baseline.py`)
+
+`PROTOCOL.md` is written before any run and fixes the comparison: arm A (Ghidra plus a hosted model,
+a good workflow: bottom-up, callee summaries, a verbatim quote per claim, paid, built but not run),
+arm B (Ghidra plus the same local 9B with that workflow, the fair free baseline), arm C (maid) and
+B0 (the plain one-function-at-a-time baseline). Same binaries, same machine, equal model budgets: C
+runs first, `h2h.py budget` reads its tokens per binary, B gets that many, A the same as B. The
+metrics (M1 to M7: function descriptions right, program behaviour named, false and missed claims,
+cost per binary, share of claims independently verifiable, analyst time) and the decision rules are
+in the protocol; anything changed after a run is listed in its Changes section with the reason.
+`h2h.py cost` gives tokens, model seconds and dollars per arm. `behaviour.json` holds five behaviour
+items and one analyst task per program, written from the sources before any run; `blind.py` builds a
+behaviour sheet from each arm's program summary. Analyst time needs people: the protocol gives the
+tasks, the timing and the Latin square, and no figure is made up for it.
+
+## Calibration (`calib.py`)
+
+The keep score promises a true share; `calib.py` checks the promise on these unseen programs, not on
+graded banks. `label` grades each replayed claim against a key derived from the debug build of the
+same source (`.dbg`, built with `-g` and kept only when its `.text` is byte-identical to the
+stripped build): the self-play grader's derived facts, plus the DWARF signature (argument count, an
+Nth argument, returning a value or not). `report` gives the reliability table, ECE, Brier, AUROC and
+the true share of claims kept at the shipped threshold against what the threshold promises, from the
+debug-build labels, the sheet grades and the blind grades, each apart. The derived labels decide few
+claims and mostly true ones, so read their AUROC with care. `fit` refuses any row about a held-out
+program (`heldout_guard.py`): these programs are for measuring, never for fitting.
+
 ## Safety
 
 Rewrites are model-written code, compiled and run on the machine that runs the bench. Every compile

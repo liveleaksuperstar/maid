@@ -672,6 +672,10 @@ the two arms' claims are graded together, blind, with purpose claims scored apar
 ("facets explained") beside the true share, so saying less does not score better. No model run yet: the first round
 (`bench/rebuild/jobs/job-rebuild-v1-9b.sh`, all local, the 9B as rewriter) is queued for the PC.
 The cases tell 77 of 96 single-operator mutants of the C programs apart from the original.
+A pre-registered head-to-head (`bench/rebuild/PROTOCOL.md`) compares maid against Ghidra plus the
+same local 9B with a good prompt, at equal token budgets (and a hosted-model arm, built, not run), and
+`bench/rebuild/calib.py` checks the keep score's calibration on these unseen programs against labels
+from their debug builds (ECE, reliability table).
 
 ## Log
 
