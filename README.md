@@ -3,13 +3,20 @@
 **Hand maid a binary, get back a reverse-engineering report you can check line by line: every
 claim cites the evidence behind it. It runs offline, on an ordinary PC or laptop.**
 
-maid is a local assistant that shows its work. On its own small model it is right most of the
-time, not always, and every claim carries the evidence you need to check it. An opt-in hosted
-mode sends the binary to a frontier model and is right nearly always on the programs measured so
-far. Both are measured below, with their limits.
+maid is an evidence-backed binary analysis automation framework for x86 and x86-64 programs
+(PE, ELF, Mach-O). Explaining a page of assembly is something any capable language model can do;
+maid's value is the system around the model. It extracts evidence from the whole binary
+systematically, works through every function without an analyst orchestrating each step, checks
+every claim against that evidence, tracks what is verified, only interpreted or still unknown,
+and leaves an analysis anyone can audit.
 
-**M**ulti-**a**gent **i**nstrumented **d**issection: a static reverse-engineering toolkit for
-x86 and x86-64 binaries (PE, ELF, Mach-O) that runs on a small local model.
+It runs on a small local model by default, which is right most of the time, not always; an opt-in
+hosted mode sends the binary to a frontier model and is right nearly always on the programs
+measured so far. Both are measured below, with their limits. A head-to-head against a well-built
+Ghidra-plus-LLM workflow, on the same binaries and budget, is in progress; until it is done, maid
+has not been shown to beat that workflow.
+
+(The name: **M**ulti-**a**gent **i**nstrumented **d**issection.)
 
 ## What it does
 

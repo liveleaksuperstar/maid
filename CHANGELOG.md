@@ -9,6 +9,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Documentation
 
+- README positions maid as an evidence-backed binary analysis automation framework, and says
+  plainly that a head-to-head against a Ghidra-plus-LLM workflow is in progress and not yet won.
 - README: a "Correct it" section near the top on marking claims right or wrong from the CLI,
   Ghidra or MCP, and what maid does with the verdicts.
 - README pitches maid as a local assistant that is right most of the time and shows its work,
