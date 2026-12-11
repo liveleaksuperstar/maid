@@ -46,6 +46,7 @@ class Scores:
     model_claims_accepted: int
     model_claims_rejected: int
     model_quote_validity: float | None
+    claims_disputed: int  # passed the validator, then disputed by the judge or the critic (struck from the report)
     model_steps: int
     reworked_tasks: int
     elapsed_s: float | None = None
@@ -100,6 +101,7 @@ def score(con: sqlite3.Connection, truth_path: str, elapsed: float | None = None
             if q and rng[0] <= int(q[1], 16) < rng[1]:
                 found_edges.add((rng[0], int(q[2], 16)))
     acc = rej = steps = macc = mrej = 0
+    mdisp = con.execute("SELECT COUNT(*) n FROM thread WHERE kind = 'disputed'").fetchone()["n"]
     dropped = con.execute("SELECT COUNT(*) n FROM thread WHERE kind = 'dropped'").fetchone()["n"]
     for r in con.execute("SELECT kind, body FROM thread WHERE kind IN ('claim', 'rejected')"):
         by_model = (json.loads(r["body"]) or {}).get("by") != "rules"
@@ -121,7 +123,7 @@ def score(con: sqlite3.Connection, truth_path: str, elapsed: float | None = None
         claims_accepted=acc, claims_rejected=rej, claims_dropped=dropped,
         citation_validity=_ratio(acc, acc + rej),
         model_claims_accepted=macc, model_claims_rejected=mrej,
-        model_quote_validity=_ratio(macc, macc + mrej) if macc + mrej else None,
+        model_quote_validity=_ratio(macc, macc + mrej) if macc + mrej else None, claims_disputed=mdisp,
         model_steps=steps, reworked_tasks=rework, elapsed_s=elapsed,
     )
 
@@ -137,12 +139,20 @@ def claim_sample(con: sqlite3.Connection, n: int = 100, seed: int = 1) -> str:
 
     from .db import get_meta
     store = EvidenceStore(con, get_meta(con, "sha256") or "")
-    rows = [json.loads(r["body"]) for r in con.execute(
-        "SELECT th.body FROM thread th JOIN tasks t ON t.id = th.task_id WHERE th.kind = 'claim' "
-        "AND t.state = 'done' AND json_extract(th.body, '$.attempt') = t.attempts ORDER BY th.rowid")]
-    model = [b["claim"] for b in rows if b.get("by") != "rules"]
+    rows = [(r["task_id"], r["kind"], json.loads(r["body"])) for r in con.execute(
+        "SELECT th.task_id, th.kind, th.body FROM thread th JOIN tasks t ON t.id = th.task_id "
+        "WHERE th.kind IN ('claim', 'disputed') AND t.state = 'done' "
+        "AND json_extract(th.body, '$.attempt') = t.attempts ORDER BY th.rowid")]
+    # a claim the judge or the critic disputed after it passed the validator is struck from the
+    # report: the sample measures what the report presents as accepted
+    gone = {(tid, b["claim"].get("claim")) for tid, kind, b in rows if kind == "disputed"}
+    model = [b["claim"] for tid, kind, b in rows
+             if kind == "claim" and b.get("by") != "rules" and (tid, b["claim"].get("claim")) not in gone]
+    struck = sum(1 for tid, kind, b in rows if kind == "claim" and b.get("by") != "rules"
+                 and (tid, b["claim"].get("claim")) in gone)
     random.Random(seed).shuffle(model)
     out = [f"# Accepted model claims to check ({min(n, len(model))} of {len(model)})", "",
+           f"Claims the judge or the critic disputed ({struck}) are struck from the report and left out here.",
            "Mark each [x] true or [ ] false from the cited lines and, where you have it, the source.", ""]
     for k, c in enumerate(model[:n], 1):
         out += [f"## {k}. {c['claim']}", f"_{c['kind']}, {c.get('confidence', '?')}_", "", "- [ ] true", "", "```"]

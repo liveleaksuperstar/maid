@@ -268,6 +268,7 @@ Keep samples outside the repository (`.gitignore` refuses `*.zip`, and `maid-ben
 
 ```
 maid judgebench out/maid.db --model openai --endpoint http://127.0.0.1:8081/v1 [--judge-endpoint URL] [--limit 200] [--seed 1] [--json FILE]
+                [--critic-bench [--binary FILE]]
 ```
 
 Measures the judge. From a finished run's accepted claims it makes false copies with one fact
@@ -277,6 +278,12 @@ about each, true and false. It prints the catch rate per kind of change and how 
 the judge disputed. The validator cannot see these errors, so this is the number that says
 whether the model half of verification works. Nothing leaves the machine unless an endpoint is
 remote, which needs a grant as usual.
+
+`--critic-bench` also runs the adversarial critic on the same cases, as a run would: the author
+model names an alternative reading and a read-only check, and the judge model picks the claim,
+the alternative or neither. It reports, for planted and for true claims, how many the critic
+refuted, downgraded to a hypothesis or kept. Give `--binary` (the file the run analysed) so the
+check can run; without it the judge decides on the cited lines alone.
 
 ## maid accuracy
 
