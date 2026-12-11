@@ -141,6 +141,32 @@ Data: [docs/paper/data/frontier/](docs/paper/data/frontier/).
   arguments). Claims about what a function is for ("the licence check") rest mostly on the
   model and the judge, and that is where the local model's mistakes concentrate.
 
+## Correct it: mark claims right or wrong
+
+You are the final grader. Every claim in the report has an ID (`c:` and 12 hex digits); mark it
+right or wrong from the command line, from Ghidra (**Tools > maid > Mark claim**), or from an
+MCP client, and maid feeds the verdict back:
+
+```bash
+maid feedback list --db out/maid.db                       # claims with their IDs
+maid feedback mark c:1a2b3c4d5e6f wrong --db out/maid.db \
+    --why "it reads argv, not a file" --correct "It parses the command line." --name parse_args
+maid feedback mark c:1a2b3c4d5e6f right --db out/maid.db
+maid feedback import out/report.verdicts.jsonl --db out/maid.db   # the file Ghidra writes
+maid report --db out/maid.db                              # the report with your verdicts
+```
+
+- A wrong claim moves to the report's struck claims and the ledger's refuted ones; a true claim the judge struck comes back; your correction becomes a claim of its own, citing what
+  you wrote.
+- Verdicts and names on functions go into a local knowledge base, so a later run on any binary
+  with a matching function starts from what you said.
+- `maid feedback export` turns your verdicts into a graded bank for measuring accuracy.
+
+maid asks for a code on your terminal before it applies verdicts, so a model or text in a
+sample cannot apply one; over MCP a verdict is only proposed until you accept it. Details:
+[docs/USAGE.md](docs/USAGE.md#maid-feedback) and
+[integrations/ghidra](integrations/ghidra/README.md).
+
 ## Make it better: train your own model on its mistakes
 
 The model is the weak link, and maid can teach it. `train-own.sh` generates practice programs
