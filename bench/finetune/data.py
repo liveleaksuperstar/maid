@@ -65,6 +65,24 @@ REASONS = {
     "opcodes": "The handler's code does a different operation or reads a different operand size.",
 }
 TRUE_REASON = "The cited lines show this."
+# Planted negatives (--planted): a true claim with one fact changed so its citations no longer support
+# it (judgebench's mutations, plus a callee swapped for another name the binary has), kept only when it
+# still passes the validator. The grader decides few claims false (6% on the open-source corpus), so a
+# judge trained on graded claims alone learns to keep everything; these give it hard negatives.
+PLANT_REASON = {"algorithm": "algos", "register": "args", "count": "numbers", "callee": "sites"}
+_CALL_RE = re.compile(r"\bcalls ([A-Za-z_][\w.]*)")
+
+
+def plant(text: str, known: set[str] | None, rng: random.Random) -> list[tuple[str, str]]:
+    from maid.judgebench import mutations
+    out = mutations(text, rng)
+    m = _CALL_RE.search(text)
+    names = sorted(n for n in (known or ()) if n != (m[1] if m else None) and not n.startswith(("_", "sub_")))
+    if m and names:
+        out.append(("callee", text[:m.start(1)] + rng.choice(names) + text[m.end(1):]))
+    return out
+
+
 GROUP = 6  # claims per judge request; review groups a task's claims, most tasks have fewer
 
 
@@ -187,7 +205,7 @@ def reason(row: dict) -> str:
 
 
 def judge_examples(rows: list[dict], con: sqlite3.Connection, known: set[str] | None, rng: random.Random,
-                   meta: dict, ctx: int | None = None) -> list[dict]:
+                   meta: dict, ctx: int | None = None, planted: float = 0.0) -> list[dict]:
     store = EvidenceStore(con, get_meta(con, "sha256") or "")
     validator = Validator(store, known)
     by_task: dict[int, list[tuple[dict, dict]]] = {}
@@ -197,6 +215,15 @@ def judge_examples(rows: list[dict], con: sqlite3.Connection, known: set[str] | 
         v = validator.check(r["claim"])
         if v.ok:
             by_task.setdefault(r["task"], []).append((r, v.claim))
+            if r["true"] and planted and rng.random() < planted:
+                muts = plant(r["claim"]["claim"], known, rng)
+                if muts:
+                    kind, text = rng.choice(muts)
+                    f = validator.check({**r["claim"], "claim": text})
+                    if f.ok:  # the validator would catch it anyway: not what the judge must learn
+                        fake = {**r, "claim": {**r["claim"], "claim": text}, "true": False, "planted": kind,
+                                "auto": {"checks": [{"name": PLANT_REASON.get(kind, ""), "ok": False}]}}
+                        by_task[r["task"]].append((fake, f.claim))
     out = []
     for task, items in sorted(by_task.items()):
         rng.shuffle(items)
@@ -209,6 +236,7 @@ def judge_examples(rows: list[dict], con: sqlite3.Connection, known: set[str] | 
             verdicts = [{"reason": reason(r), "line": (c.get("cites") or [{}])[0].get("quote", "")[:160],
                          "supported": bool(r["true"])} for r, c in group]
             out.append({"kind": "judge", **meta, "task": task,
+                        "planted": sum(1 for r, _ in group if r.get("planted")),
                         "labels": [bool(r["true"]) for r, _ in group],
                         "messages": rec.calls[0] + [{"role": "assistant", "content": json.dumps(
                             {"verdicts": verdicts}, ensure_ascii=False)}]})
@@ -299,6 +327,9 @@ def main(argv=None) -> int:
     ap.add_argument("--judge-ctx", type=int,
                     help="size each judge request's evidence for a context of this many tokens, as review does "
                          "for a server with that context, so examples fit train.py --max-len (e.g. 2048)")
+    ap.add_argument("--planted", type=float, default=0.0,
+                    help="training split only: for this share of true graded claims, add a planted false copy "
+                         "(one fact changed, still passing the validator) as a judge negative (e.g. 0.5)")
     ap.add_argument("--teacher-runs", action="append", default=[], metavar="NAME",
                     help="a teacher model's recorded runs (selfplay.py run --runs NAME --record, another model "
                          "serving): its claim batches, minus every claim the grader did not mark true, become "
@@ -343,7 +374,8 @@ def main(argv=None) -> int:
                 known = Binary(os.path.join(d, b["path"])).known_names()
             except Exception:  # noqa: BLE001 - names only sharpen the validator; replay runs without them too
                 known = None
-            split[part] += judge_examples(rows, con, known, rng, meta, a.judge_ctx)
+            split[part] += judge_examples(rows, con, known, rng, meta, a.judge_ctx,
+                                          a.planted if part == "train" else 0.0)
             rec = os.path.join(out, "record")
             if not a.no_author:
                 if os.path.isdir(rec):
@@ -404,9 +436,10 @@ def main(argv=None) -> int:
                         "by_pool": {p: sum(1 for x in judge + author if x.get("pool") == p)
                                     for p in sorted({x.get("pool") for x in judge + author})},
                         "judge_claims_true": sum(sum(x["labels"]) for x in judge),
+                        "judge_claims_planted": sum(x.get("planted", 0) for x in judge),
                         "judge_claims_false": sum(len(x["labels"]) - sum(x["labels"]) for x in judge)}
     manifest = {"corpora": [os.path.abspath(c) for c in a.corpus], "seed": a.seed, "test_share": a.test_share,
-                "open": a.open, "pos_ratio": a.pos_ratio, "judge_ctx": a.judge_ctx, "runs": stats["runs"],
+                "open": a.open, "pos_ratio": a.pos_ratio, "judge_ctx": a.judge_ctx, "planted": a.planted, "runs": stats["runs"],
                 "runs_without_recording": stats["no_recording"],
                 "programs": {k: sorted(v) for k, v in stats["programs"].items()},
                 "counts": counts, "author_filter": stats["author"], "teacher_filter": stats.get("teacher", {}), "forbidden_sha256": sorted(bad),

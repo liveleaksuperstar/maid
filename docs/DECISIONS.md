@@ -1692,3 +1692,16 @@ denies, a network or file effect a "does not" claim denies) and prove only what 
 are not in testable shapes, so `--trace-evidence on` (a `trace.view` record per function, and a
 prompt line asking for claims like "sub_X(5) returns 120") is the next measurement; off until a
 graded GPU run shows it helps.
+
+## Planted negatives for the judge fine-tune (2026-12-12)
+
+The third tune (graded claims, `--pos-ratio 4`, judge and author examples) made the 9B judge keep
+almost everything: it struck 24 of 688 true claims (control 163) but caught only 46 of 163 false
+ones (control 106), and none of 24 on the self-play test set. The grader decides few claims false
+(6% on open source), so the training split had 22 false claims. `data.py --planted R` adds, for a
+share R of true graded claims in the training split only, a copy with one fact changed
+(judgebench's algorithm, register, direction, returns and count mutations, plus a callee swapped
+for another name the binary has), kept only if it still passes the validator, labelled
+unsupported. The test split stays the graded claims alone, so the judge replay still measures real
+claims. judgebench uses the same mutation kinds, so after such a tune its score is no longer an
+independent measure of the judge.
