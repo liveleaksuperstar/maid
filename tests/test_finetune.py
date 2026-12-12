@@ -236,3 +236,25 @@ def test_judge_ctx_sizes_requests_to_fit_training(tmp_path, graded, monkeypatch)
         longest[ctx] = max(len(x["messages"][1]["content"]) for x in xs)
         assert json.loads((out / "manifest.json").read_text())["judge_ctx"] == ctx
     assert longest[1024] < longest[None]
+
+
+def test_planted_negatives_only_in_training(tmp_path, graded, monkeypatch):
+    """--planted adds false copies of true claims (one fact changed, still valid citations) as judge
+    negatives in the training split; the test split stays the graded claims alone."""
+    data = _data()
+    monkeypatch.setattr(data, "forbidden_shas", lambda: set())
+    corpus = _corpus(tmp_path, graded)
+    out = tmp_path / "out"
+    assert data.main([corpus, "--out", str(out), "--no-author", "--test-share", "0.4", "--seed", "2",
+                      "--planted", "1", "--pos-ratio", "0"]) == 0
+    man = json.loads((out / "manifest.json").read_text())
+    assert man["counts"]["train"]["judge_claims_planted"] > 0 and man["counts"]["test"]["judge_claims_planted"] == 0
+    assert man["counts"]["train"]["judge_claims_false"] >= man["counts"]["train"]["judge_claims_planted"]
+    true_texts = {data.norm(g["claim"]["claim"]) for g in graded if g["true"]}
+    for x in (json.loads(l) for l in open(out / "train.jsonl")):
+        if not x.get("planted"):
+            continue
+        listed = [ln.split(". ", 1)[1] for ln in x["messages"][1]["content"].split("CLAIMS:")[1].splitlines()
+                  if ln[:1].isdigit() and ". " in ln]
+        fakes = [t for t, ok in zip(listed, x["labels"]) if not ok and data.norm(t) not in true_texts]
+        assert fakes  # a planted claim is a changed text, labelled unsupported
